@@ -409,8 +409,8 @@ function paletteData() {
     if (a.params.trim() === '--gamut--mt-yf') yfProp = a.toString();
     else props.push(a.toString());
   });
-  const bodyDecls = [], noScrollIn0Decls = [], scrollIn0Decls = [], notIfEdgeDecls = [], yesIfEdgeDecls = [], onStepIfDecls = [], parentYfDecls = [], rootDecls = [];
-  let inVar = '';
+  const bodyDecls = [], noScrollIn0Decls = [], scrollIn0Decls = [], rawNotIfEdgeDecls = [], yesIfEdgeDecls = [], onStepIfDecls = [], parentYfDecls = [], rootDecls = [];
+  let inVar = '', yellowVar = '--gamut--mt-yellow';
   root.walkRules((r) => {
     // Skip rules inside @function / @keyframes.
     for (let a = r.parent; a && a.type !== 'root'; a = a.parent) {
@@ -439,15 +439,18 @@ function paletteData() {
       const isNot = /^\s*not\b/i.test(p.params);
       r.each((d) => {
         if (d.type !== 'decl') return;
-        const dst = isNot ? notIfEdgeDecls : (d.prop === '--gamut--mt-yf' || d.prop === '--gamut--mt-yellow') ? onStepIfDecls : yesIfEdgeDecls;
+        if (!isNot && d.value.includes('--gamut--mt-yf')) yellowVar = d.prop;
+        const dst = isNot ? rawNotIfEdgeDecls : (d.prop === '--gamut--mt-yf' || d.prop === yellowVar) ? onStepIfDecls : yesIfEdgeDecls;
         dst.push([d.prop, d.value]);
       });
     } else if (isTop && isStep) {
       r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--gamut--')) rootDecls.push([d.prop, d.value]); });
     }
   });
+  const notIfEdgeDecls = rawNotIfEdgeDecls.filter(([prop]) => prop !== yellowVar);
+  const notIfYellowDecls = rawNotIfEdgeDecls.filter(([prop]) => prop === yellowVar);
   if (!bodyDecls.length || (!noScrollIn0Decls.length && !rootDecls.length)) throw new Error('parts/palette-step.css structure changed');
-  return (palCache = { props, yfProp, bodyDecls, noScrollIn0Decls, scrollIn0Decls, notIfEdgeDecls, yesIfEdgeDecls, inVar, rootDecls, parentYfDecls, onStepIfDecls });
+  return (palCache = { props, yfProp, bodyDecls, noScrollIn0Decls, scrollIn0Decls, notIfEdgeDecls, notIfYellowDecls, yesIfEdgeDecls, inVar, yellowVar, rootDecls, parentYfDecls, onStepIfDecls });
 }
 const resolveFullSelector = (rule) => {
   const chain = [];
@@ -461,7 +464,7 @@ const resolveFullSelector = (rule) => {
   });
 };
 function emitPaletteGroup(sel, items, propsOut, isRoot, fullSel = sel) {
-  const { props, yfProp, bodyDecls, noScrollIn0Decls, scrollIn0Decls, notIfEdgeDecls, yesIfEdgeDecls, inVar, rootDecls, parentYfDecls, onStepIfDecls } = paletteData();
+  const { props, yfProp, bodyDecls, noScrollIn0Decls, scrollIn0Decls, notIfEdgeDecls, notIfYellowDecls, yesIfEdgeDecls, inVar, yellowVar, rootDecls, parentYfDecls, onStepIfDecls } = paletteData();
   const ren = (t, k) => t.replace(/--gamut-[a-zA-Z0-9_-]+/g, (n) => `${n}_${k}`);
   const mainDecls = [], noScrollDecls = [], scrollDecls = [], notIfDecls = [], ifDecls = [], parentDecls = [], contBlocks = [], nthBlocks = [];
   for (const { k, color, scale, step, tone, yellow } of items) {
@@ -484,19 +487,20 @@ function emitPaletteGroup(sel, items, propsOut, isRoot, fullSel = sel) {
       ].join('\n');
       nthBlocks.push(nth);
     }
-    if (yellow === 0 || yellow === 1) mainDecls.push(`--gamut--mt-yellow_${k}: ${yellow};`);
+    if (yellow === 0 || yellow === 1) mainDecls.push(`${yellowVar}_${k}: ${yellow};`);
     for (const [p, v] of bodyDecls) mainDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
     for (const [p, v] of noScrollIn0Decls) noScrollDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
     for (const [p, v] of scrollIn0Decls) scrollDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
     for (const [p, v] of notIfEdgeDecls) notIfDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
     for (const [p, v] of yesIfEdgeDecls) ifDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
     if (yellow === 'dynamic') {
+      for (const [p, v] of notIfYellowDecls) notIfDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
       for (const [p, v] of onStepIfDecls) ifDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
       if (!isRoot && !fullSel.includes('&')) {
         parentDecls.push(`--gamut-in_${k}: ${color};`);
         if (inVar) parentDecls.push(`${inVar}_${k}: var(--gamut-in_${k});`);
         for (const [p, v] of parentYfDecls) parentDecls.push(`${ren(p, k)}: ${ren(v, k)};`);
-        contBlocks.push(`@container style(--gamut--mt-yf_${k}: color(srgb-linear 1 0 0)) { ${fullSel} { --gamut--mt-yellow_${k}: 1; } }`);
+        contBlocks.push(`@container style(--gamut--mt-yf_${k}: color(srgb-linear 1 0 0)) { ${fullSel} { ${yellowVar}_${k}: 1; } }`);
       }
     }
   }
@@ -939,10 +943,10 @@ const cmykArgs = ['c', 'm', 'y', 'k', 'alpha'].map((c) => [`--gamut-cmyk-${c}`, 
 const recArgs = ['r', 'g', 'b', 'alpha'].map((c) => [`--gamut-rec2100-${c}`, 'none']);
 const lutArgs = ['r', 'g', 'b'].map((c) => [`--gamut-lut-${c}`, 'none']);
 const relightVariants = Object.fromEntries([...RELIGHT_ILLS].map((id) => [id, `.gamut-relight-${id}`]));
-const cvdVariants = Object.fromEntries([...CVD_TYPES].map((id) => [id, `.gamut-cvd-sim.gamut-cvd-sim-${id}`]));
+const cvdVariants = Object.fromEntries([...CVD_TYPES].map((id) => [id, `.gamut-cvd-sim-${id}`]));
 const adaptVariants = Object.fromEntries([
-  ...[...ADAPT_ILLS].map((id) => [`from-${id}`, `.gamut-adapt.gamut-adapt-from-${id}`]),
-  ...[...ADAPT_ILLS].map((id) => [`to-${id}`, `.gamut-adapt.gamut-adapt-to-${id}`]),
+  ...[...ADAPT_ILLS].map((id) => [`from-${id}`, `.gamut-adapt-from-${id}`]),
+  ...[...ADAPT_ILLS].map((id) => [`to-${id}`, `.gamut-adapt-to-${id}`]),
 ]);
 
 export const FUNCTIONS = {
@@ -980,16 +984,16 @@ export const FUNCTIONS = {
   '--gamut-hdr-color': part('hdr-color', '.gamut-hdr-color', '--gamut-out', gamutHdrColor, { hoistable: false }),
   '--gamut-bt2390-pq': part('bt2390-pq', '.gamut-bt2390-pq', '--gamut-pq-out', positional('--gamut-bt2390-pq', ['--gamut-pq-signal', ['--gamut-pq-master', 'none'], ['--gamut-pq-display', 'none'], ['--gamut-pq-master-black', 'none'], ['--gamut-pq-display-black', 'none']], 1), { hoistable: true }),
   '--gamut-minde-3d': part('minde-3d', '.gamut-minde-3d', '--gamut-out', positional('--gamut-minde-3d', ['--gamut-in', ['--gamut-wl', 'none']], 1), { hoistable: true }),
-  '--gamut-ciede2000-fit': part('ciede2000-fit', '.gamut-ciede2000-fit', '--gamut-out', positional('--gamut-ciede2000-fit', ['--gamut-c2k-l', '--gamut-c2k-c', '--gamut-c2k-h'], 1), { hoistable: true }),
+  '--gamut-ciede2000-fit': part('ciede2000-fit', '.gamut-ciede2000-fit', '--gamut-out', positional('--gamut-ciede2000-fit', ['--gamut-in'], 1), { hoistable: true }),
   '--gamut-cam16-fit': part('cam16-fit', '.gamut-cam16-fit', '--gamut-out', positional('--gamut-cam16-fit', ['--gamut-in'], 1), { ambient: ['--gamut-target'], hoistable: false }),
   '--gamut-apca-text': part('apca-text', '.gamut-apca-text', '--gamut-text', positional('--gamut-apca-text', ['--gamut-bg', ['--gamut-fg', 'none'], ['--gamut-lc', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true }),
   '--gamut-wcag-cvd': part('wcag-cvd', '.gamut-wcag-cvd', '--gamut-text', positional('--gamut-wcag-cvd', ['--gamut-bg', ['--gamut-fg', 'none'], ['--gamut-ratio', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true }),
   '--gamut-brand-repair': part('brand-repair', '.gamut-brand-repair', '--gamut-out', positional('--gamut-brand-repair', ['--gamut-in', ['--gamut-bg', 'none'], ['--gamut-peer', 'none'], ['--gamut-lc', 'none'], ['--gamut-sep', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true, drop: ['--gamut-dl', '--gamut-dh'] }),
   '--gamut-paint-unmix': part('paint-unmix', '.gamut-paint-unmix', '--gamut-out', positional('--gamut-paint-unmix', ['--gamut-in', ['--gamut-p1', 'none'], ['--gamut-p2', 'none'], ['--gamut-p3', 'none'], ['--gamut-p4', 'none']], 1), { hoistable: true, drop: ['--gamut-w1', '--gamut-w2', '--gamut-w3', '--gamut-w4'] }),
   '--gamut-spectral-mix': part('spectral-mix', '.gamut-spectral-mix', '--gamut-out', positional('--gamut-spectral-mix', ['--gamut-pigment-1', ['--gamut-pigment-2', 'none'], ['--gamut-weight-1', 'none'], ['--gamut-weight-2', 'none']], 1), { hoistable: true }),
-  '--gamut-lut-filmic': part('lut-filmic', '.gamut-lut-filmic', '--gamut-out', positional('--gamut-lut-filmic', lutArgs, 1), { hoistable: true }),
-  '--gamut-lut-cine': part('lut-cine', '.gamut-lut-cine', '--gamut-out', positional('--gamut-lut-cine', lutArgs, 1), { hoistable: true }),
-  '--gamut-lut-kodak': part('lut-kodak', '.gamut-lut-kodak', '--gamut-out', positional('--gamut-lut-kodak', lutArgs, 1), { hoistable: true }),
+  '--gamut-lut-filmic': part('lut-filmic', '.gamut-lut-filmic', '--gamut-out', positional('--gamut-lut-filmic', ['--gamut-in'], 1), { hoistable: true }),
+  '--gamut-lut-cine': part('lut-cine', '.gamut-lut-cine', '--gamut-out', positional('--gamut-lut-cine', ['--gamut-in'], 1), { hoistable: true }),
+  '--gamut-lut-kodak': part('lut-kodak', '.gamut-lut-kodak', '--gamut-out', positional('--gamut-lut-kodak', ['--gamut-in'], 1), { hoistable: true }),
   '--gamut-relight': part('relight', '.gamut-relight', '--gamut-out', gamutRelight, { hoistable: true, variants: relightVariants }),
   '--gamut-kelvin': part('kelvin', '.gamut-kelvin', '--gamut-out', positional('--gamut-kelvin', [['--gamut-temp', 'none'], ['--gamut-duv', 'none']], 0), { hoistable: true }),
 };

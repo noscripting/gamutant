@@ -16,6 +16,9 @@ import { polynomial } from './vendor/v01-train-color-mlp.mjs';
 import { spaces } from './ref/methods.mjs';
 import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
 import { LINEAR_TO_XYZ } from '../src/modules/active-set-gma.mjs';
+import { AGX_IN, AGX_OUT, ACES_IN, ACES_OUT } from '../src/modules/hdr-tone.mjs';
+import { PRESS_PROFILES } from '../src/modules/soft-proof.mjs';
+import { M16 as CAM_M16, mmul as camMmul } from '../src/vendor/v19-cam.mjs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -93,6 +96,23 @@ LMS_TO_OK.forEach((r,i)=>REF.push(['Ottosson LMS->OkLab, row '+i,r]));
 inv(SRGB_TO_LMS).forEach((r, i) => REF.push([`Ottosson LMS->sRGB, row ${i + 1}`, r]));
 const opponent = [[0,1,0],[3.524,-4.066708,0.542708],[0.199076,1.096799,-1.295875]];
 inv(opponent).forEach((r,i)=>REF.push(['Safdar et al. inverse opponent matrix, row '+i,r]));
+// Blender 4.0 AgX & Stephen Hill ACES RRT+ODT tone-mapping matrices (.gamut-hdr-tone)
+for (const [name, m] of [['AgX inset', AGX_IN], ['AgX outset', AGX_OUT], ['ACES inset', ACES_IN], ['ACES outset', ACES_OUT]])
+  m.forEach((r, i) => REF.push([`${name}, row ${i + 1}`, r]));
+// CIECAM16 M16, M16^-1 & Safdar ZCAM fused CONE * M16^-1 / M16 * CONE^-1 (.gamut-zcam, .gamut-cam16-vc, .gamut-hct-vc)
+const ZCAM_CONE = camMmul(
+  [[0.41478972, 0.579999, 0.0146480], [-0.2015100, 1.120649, 0.0531008], [-0.0166008, 0.264800, 0.6684799]],
+  [[1.15, 0, -0.15], [0.34, 0.66, 0], [0, 0, 1]],
+);
+for (const [name, m] of [
+  ['CAM16 M16', CAM_M16],
+  ['CAM16 M16^-1', inv(CAM_M16)],
+  ['ZCAM CONE * M16^-1', camMmul(ZCAM_CONE, inv(CAM_M16))],
+  ['ZCAM M16 * CONE^-1', camMmul(CAM_M16, inv(ZCAM_CONE))],
+]) m.forEach((r, i) => REF.push([`${name}, row ${i + 1}`, r]));
+// Multi-substrate FOGRA39 / Uncoated / Newsprint Yule-Nielsen Neugebauer Jacobian warm-start inverses (.gamut-soft-proof)
+for (const [id, prof] of Object.entries(PRESS_PROFILES))
+  prof.Minv.forEach((r, i) => REF.push([`Press ${id} YN Minv, row ${i + 1}`, r]));
 // The spectral integrator groups three successive wavelengths per color, then
 // halves the terms in a balanced mix tree. Recover its rows from CIE weights.
 const groupCount=Math.ceil(spectralBands.length/3), leaves=2**Math.ceil(Math.log2(groupCount));
@@ -125,18 +145,32 @@ for (let k=0; k<samples.length; k+=3) {
 for(const row of combine(spaces.srgb.fromXYZ,polynomial))
   networkRows.push(['spectral coefficients in linear sRGB',row]);
 networkRows.push(['WCAG 2 relative luminance',[.2126,.7152,.0722]]);
-// APCA W3 0.0.98G-4g luminance weights scaled by 1000^-2.4 for the 0-pow() scaled sRGB transfer in contrast-score
+// APCA W3 0.0.98G-4g luminance weights scaled by 1000^-2.4 for sRGB, Display P3, and Rec. 2020
 networkRows.push(['APCA W3 0.0.98G-4g luminance / 1000^2.4',[0.2126729,0.7151522,0.072175].map((w)=>w/(1000**2.4))]);
-// Machado, Oliveira & Fernandes (2009) severity-1.0 linear-sRGB CVD simulation matrices
-for (const [kind, mat] of [
+for (const sp of ['display-p3', 'rec2020']) {
+  networkRows.push([`APCA ${sp} luminance / 1000^2.4`, LINEAR_TO_XYZ[sp][1].map((w) => w / (1000 ** 2.4))]);
+}
+// Machado, Oliveira & Fernandes (2009) severity-1.0 linear-sRGB CVD simulation matrices (and basis-transformed P3 / Rec. 2020)
+const X2S_M = inv(LINEAR_TO_XYZ.srgb);
+const MACHADO_LIST = [
   ['Machado 2009 protan', [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]],
   ['Machado 2009 deutan', [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]]],
   ['Machado 2009 tritan', [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.3039]]],
-]) mat.forEach((r, i) => {
-  REF.push([`${kind}, row ${i + 1}`, r]);
-  // the solvers blend by severity as c + s (M - I) c, so they write the row less the identity's
-  REF.push([`${kind}, row ${i + 1} less the identity's`, r.map((x, j) => +(x - (i === j ? 1 : 0)).toFixed(6))]);
-});
+];
+for (const [kind, mat] of MACHADO_LIST) {
+  mat.forEach((r, i) => {
+    REF.push([`${kind}, row ${i + 1}`, r]);
+    REF.push([`${kind}, row ${i + 1} less the identity's`, r.map((x, j) => +(x - (i === j ? 1 : 0)).toFixed(6))]);
+  });
+  for (const sp of ['display-p3', 'rec2020']) {
+    const OUT = combine(X2S_M, LINEAR_TO_XYZ[sp]), IN = inv(OUT);
+    const MD = combine(IN, combine(mat, OUT));
+    MD.forEach((r, i) => {
+      REF.push([`${kind} (${sp}), row ${i + 1}`, r]);
+      REF.push([`${kind} (${sp}), row ${i + 1} less the identity's`, r.map((x, j) => +(x - (i === j ? 1 : 0)).toFixed(6))]);
+    });
+  }
+}
 // Bradford chromatic adaptation cone matrix, inverse, and composed D65->D50 / D65->A XYZ matrices (CSS Color 4 §19 / Lindbloom)
 for (const [kind, mat] of [
   ['Bradford XYZ->LMS', [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]]],

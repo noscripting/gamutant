@@ -57,6 +57,8 @@ export const LINEAR_TO_XYZ = {
   srgb: [[506752 / 1228815, 87881 / 245763, 12673 / 70218], [87098 / 409605, 175762 / 245763, 12673 / 175545], [7918 / 409605, 87881 / 737289, 1001167 / 1053270]],
   'display-p3': [[608311 / 1250200, 189793 / 714400, 198249 / 1000160], [35783 / 156275, 247089 / 357200, 198249 / 2500400], [0, 32229 / 714400, 5220557 / 5000800]],
   rec2020: [[63426534 / 99577255, 20160776 / 139408157, 47086771 / 278816314], [26158966 / 99577255, 472592308 / 697040785, 8267143 / 139408157], [0, 19567812 / 697040785, 295819943 / 278816314]],
+  'a98-rgb': [[0.57666904291, 0.185558237907, 0.188228646235], [0.297344975251, 0.627363566255, 0.075291458494], [0.0270313613864, 0.0706888525358, 0.991337536838]],
+  'prophoto-rgb': [[0.755590742297, 0.112719842659, 0.0821453420953], [0.268321843579, 0.715115256662, 0.0165628997596], [0.00391597276243, -0.0129334428368, 1.09807522083]],
 };
 const XYZ_TO_LMS = [[0.8190224379967030, 0.3619062600528904, -0.1288737815209879], [0.0329836539323885, 0.9292868615863434, 0.0361446663506424], [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]];
 const LMS_TO_OKLAB = [[0.2104542683093140, 0.7936177747023054, -0.0040720430116193], [1.9779985324311684, -2.4285922420485799, 0.4505937096174110], [0.0259040424655478, 0.7827717124575296, -0.8086757549230774]];
@@ -370,7 +372,7 @@ const BAND_AT = 45; // band = floor((sum + 45) / 60): sums of two logarithms lie
 const MAG_FLOOR = 0.000001;
 const TINY = '1e-12'; // floor for unsigned-log products (log(1e-12) = -27.6, keeping 20+ units of band separation)
 
-function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight = null, broken = false, warmStart = false, barrierD = true, barrierS = true, barrierDx = true, unregLocals = false, workSpace = 'srgb-linear' } = {}) {
+function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight = null, broken = false, warmStart = false, barrierD = true, barrierS = true, barrierDx = true, unregLocals = false, workSpace = 'srgb-linear', paramTarget = false } = {}) {
   if (!Number.isInteger(steps) || steps < 1 || steps > 8) throw new RangeError(`active-set-gma: steps must be 1..8 (got ${steps})`);
   const S = gamutSpace(dest);
   const { M1, N } = S;
@@ -397,8 +399,45 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
     helperDecls.push([name, (ref) => emitBody(ch, alpha, ref)]);
     return name;
   };
+  const linP = (row, vars) => add(...row.map((k, i) => mulE(k, vars[i])));
+  const M1S = S.M1S;
+  const NS = inv3(M1S);
+  const IE = paramTarget ? [0, 1, 2].map((i) => [0, 1, 2].map((j) => tpl(`i${i}${j}`))) : null;
+  const OE = paramTarget ? [0, 1, 2].map((i) => [0, 1, 2].map((j) => tpl(`o${i}${j}`))) : null;
+  if (paramTarget) {
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const iv = isSrgb ? (i === j ? 1 : 0) : k8(S.IN[i][j]);
+      tpls.set(`i${i}${j}`, iv);
+      helperDecls.push([`i${i}${j}`, () => num(iv)]);
+    }
+    const cof = [
+      [[1, 1, 2, 2], [1, 2, 2, 1]], [[0, 2, 2, 1], [0, 1, 2, 2]], [[0, 1, 1, 2], [0, 2, 1, 1]],
+      [[1, 2, 2, 0], [1, 0, 2, 2]], [[0, 0, 2, 2], [0, 2, 2, 0]], [[0, 2, 1, 0], [0, 0, 1, 2]],
+      [[1, 0, 2, 1], [1, 1, 2, 0]], [[0, 1, 2, 0], [0, 0, 2, 1]], [[0, 0, 1, 1], [0, 1, 1, 0]],
+    ];
+    const m2 = ([[a, b, c, d], [e, f, g, h]], r) => `(var(${r(`i${a}${b}`)}) * var(${r(`i${c}${d}`)}) - var(${r(`i${e}${f}`)}) * var(${r(`i${g}${h}`)}))`;
+    const dtVal = isSrgb ? 1 : k8(det3(S.IN));
+    tpls.set('dt', dtVal);
+    helperDecls.push(['dt', (r) => `(var(${r('i00')}) * ${m2(cof[0], r)} + var(${r('i01')}) * ${m2(cof[3], r)} + var(${r('i02')}) * ${m2(cof[6], r)})`]);
+    const diVal = isSrgb ? 1 : k8(det3(S.IN) ** 2);
+    tpls.set('di', diVal);
+    helperDecls.push(['di', (r) => `(var(${r('dt')}) * var(${r('dt')}))`]);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const ov = isSrgb ? (i === j ? 1 : 0) : k8(S.OUT[i][j]);
+      tpls.set(`o${i}${j}`, ov);
+      helperDecls.push([`o${i}${j}`, (r) => `(${m2(cof[i * 3 + j], r)} / var(${r('dt')}))`]);
+    }
+  }
+  const inCh = paramTarget ? [0, 1, 2].map((i) => linP(IE[i], KW)) : null;
+  const outCh = paramTarget ? [0, 1, 2].map((i) => linP(OE[i], KW)) : null;
+  const outTCh = paramTarget ? [0, 1, 2].map((i) => linP([OE[0][i], OE[1][i], OE[2][i]], KW)) : null;
+  const inBody = paramTarget ? addBodyTpl('in', inCh, undefined) : null;
+  const outBody = paramTarget ? addBodyTpl('ot', outCh, undefined) : null;
+  const outTBody = paramTarget ? addBodyTpl('ott', outTCh, undefined) : null;
 
-  const lms = [0, 1, 2].map((m) => lin(M1[m], KW));
+  const M1Use = paramTarget ? M1S : M1;
+  const NUse = paramTarget ? NS : N;
+  const lms = [0, 1, 2].map((m) => lin(M1Use[m], KW));
   const lmcbCh = lms.map(cbrtF);
   // Single shared cbrt(M1 * x) template (3 pow() total across t, d_k, s_k, and sClipNeg)
   const lmcbBody = addBodyTpl('lm', lmcbCh, undefined);
@@ -414,13 +453,17 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
   const xSrc = isXyz && isSrgb
     ? pushUnreg('xr', { rel: IN, ch: [0, 1, 2].map((i) => lin(XYZ_TO_LIN_SRGB[i], KW)), alpha: 1 })
     : IN;
-  // t: minus the target's cube-rooted LMS, read once (reuses lmcbBody on srgb -> 0 extra pow/exp)
-  const tExpr = isSrgb
+  // t: minus the target's cube-rooted LMS, read once (reuses sRGB lmcbBody when paramTarget is true!)
+  const tExpr = isSrgb || paramTarget
     ? { rel: { rel: xSrc, ch: lmcbCh, alpha: 1, body: lmcbBody, bodyAlpha: 1 }, ch: KW.map((c) => mulE(-1, c)), alpha: 1 }
     : { rel: IN, ch: [0, 1, 2].map((m) => mulE(-1, cbrtF(lin(S.M1S[m], KW)))), alpha: 1 };
   pushReg('t', tExpr);
   // x0: the colour clipped into the destination's linear RGB (or diagonal-GN warm-start when warmStart is set).
-  const xClip = { rel: xSrc, ch: (isSrgb ? [...KW] : [0, 1, 2].map((i) => lin(S.IN[i], KW))).map(clampCh), alpha: 1 };
+  const xClipCh = (paramTarget ? inCh : (isSrgb ? [...KW] : [0, 1, 2].map((i) => lin(S.IN[i], KW)))).map(clampCh);
+  const xClipBody = paramTarget ? addBodyTpl('x0t', xClipCh, 1) : null;
+  const xClip = paramTarget
+    ? { rel: xSrc, ch: xClipCh, alpha: 1, body: xClipBody }
+    : { rel: xSrc, ch: xClipCh, alpha: 1 };
   if (!warmStart) pushReg('x0', xClip);
 
   const W = weight ? `var(${weight.prop},${num(weight.initial)})` : null;
@@ -463,19 +506,19 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
   const expHalfBody = addBodyTpl('eh', expHalfCh, undefined);
 
   // dx_free = -6 * N * (c^2 * D_half), preserving alpha = freeAlpha (factor -6 out so N rows stay exact published constants)
-  const dxMatCh = [0, 1, 2].map((i) => mulE(-6, lin(N[i], KW)));
+  const dxMatCh = [0, 1, 2].map((i) => mulE(-6, lin(NUse[i], KW)));
   const dxMatBody = addBodyTpl('dxm', dxMatCh, undefined);
 
-  // G * D_half = M2^T diag(W, 1, 1) M2 D_half factored through M2 (uses published 2 * M2^T rows; factor 2 cancels in gMatCh = 3 * M1^T!)
+  // G * D_half = M2^T diag(W, 1, 1) M2 D_half factored through M2 (factor 2 outside so M2 isn't emitted twice)
   const okD = [0, 1, 2].map((k) => addChanTpl(`ok${k}`, lin(M2[k], KW)));
-  const gdCh = [0, 1, 2].map((m) => add(
-    mulW(mulE(k8(2 * M2[0][m]), okD[0])),
-    mulE(k8(2 * M2[1][m]), okD[1]),
-    mulE(k8(2 * M2[2][m]), okD[2]),
-  ));
+  const gdCh = [0, 1, 2].map((m) => mulE(2, add(
+    mulW(mulE(k8(M2[0][m]), okD[0])),
+    mulE(k8(M2[1][m]), okD[1]),
+    mulE(k8(M2[2][m]), okD[2]),
+  )));
   const gdBody = addBodyTpl('hd', gdCh, 1);
   // g = 3 * M1^T * ((2 * G * D_half) / c^2), cancelling 2*3 = 6 with mii (9x larger without /3 -> gVec/mii is exact!)
-  const gMatCh = [0, 1, 2].map((i) => mulE(3, lin([0, 1, 2].map((m) => M1[m][i]), KW)));
+  const gMatCh = [0, 1, 2].map((i) => mulE(3, lin([0, 1, 2].map((m) => M1Use[m][i]), KW)));
   const gMatBody = addBodyTpl('gm', gMatCh, undefined);
 
   // op = 2 * opFace + 2 * opEdge (mixed 50/50 -> opFace + opEdge)
@@ -492,8 +535,15 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
 
   // Gram-factored Schur-complement quadratic forms + Cramer-adjoint 1/M_ii = det(S) / (S_jj*S_ll - S_jl^2):
   // eliminates all nine u00..u22 Jacobian linear forms (27 constants) and shares `sc` verbatim with ciede2000-fit!
-  const vLin = [0, 1, 2].map((a) => [0, 1, 2].map((k) =>
-    addChanTpl(`v${a}${k}`, add(...[0, 1, 2].map((n) => mulE(k3(V[n][k] * N[a][n]), C2[n]))))));
+  const vLin = paramTarget
+    ? (() => {
+        const uSrgb = [0, 1, 2].map((b) => [0, 1, 2].map((k) =>
+          addChanTpl(`u${b}${k}`, add(...[0, 1, 2].map((n) => mulE(k3(V[n][k] * NS[b][n]), C2[n]))))));
+        return [0, 1, 2].map((a) => [0, 1, 2].map((k) =>
+          addChanTpl(`v${a}${k}`, add(...[0, 1, 2].map((b) => mulE(IE[a][b], uSrgb[b][k]))))));
+      })()
+    : [0, 1, 2].map((a) => [0, 1, 2].map((k) =>
+        addChanTpl(`v${a}${k}`, add(...[0, 1, 2].map((n) => mulE(k3(V[n][k] * N[a][n]), C2[n]))))));
   const quadV = (a, b) => add(
     mulE(vLin[a][0], vLin[b][0]),
     mulW(add(mulE(vLin[a][1], vLin[b][1]), mulE(vLin[a][2], vLin[b][2]))),
@@ -504,7 +554,8 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
   const m12 = addChanTpl('m12', quadV(1, 2));
   const mPair = (a, b) => (a === 0 && b === 1) || (a === 1 && b === 0) ? m01
     : (a === 0 && b === 2) || (a === 2 && b === 0) ? m02 : m12;
-  const detK = k8((det3(N) * det3(V)) ** 2);
+  const detKVal = k8((det3(NUse) * det3(V)) ** 2);
+  const detK = paramTarget ? mulE(tpl('di'), detKVal) : detKVal;
   const detS = addChanTpl('ds', mulW(mulE(detK, KW[0], KW[0], KW[1], KW[1], KW[2], KW[2])));
   const scaleCh = [0, 1, 2].map((i) => {
     const [j, l] = [0, 1, 2].filter((q) => q !== i);
@@ -537,16 +588,22 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
   });
   const dxKeepBody = addBodyTpl('dk', dxKeepCh, 1);
 
+  const lmOf = (src, alpha, bodyAlpha) => (paramTarget
+    ? { rel: { rel: src, ch: outCh, alpha, body: outBody, bodyAlpha }, ch: lmcbCh, body: lmcbBody }
+    : { rel: src, ch: lmcbCh, alpha, body: lmcbBody, bodyAlpha });
+  const toDest = (src) => (paramTarget ? { rel: src, ch: inCh, body: inBody } : src);
+  const toOutT = (src) => (paramTarget ? { rel: src, ch: outTCh, body: outTBody } : src);
+
   if (warmStart) {
     // 1-step diagonal projected Gauss-Newton warm-start reusing lmcbBody & existing templates (0 extra @property, 0 pow()):
     // scaling sClipNeg by -0.5 halves scale*gClip identically so x0 = j(mix(xc, corr0)) drops the extra mix(0, corr0)!
     const xc = unregLocals ? pushUnreg('xc', xClip) : xClip;
     const negSqCh = KW.map((c) => mulE(-0.5, c, c));
-    const sClipNegExpr = { rel: { rel: xc, ch: lmcbCh, alpha: 1, body: lmcbBody, bodyAlpha: 1 }, ch: negSqCh, alpha: 1 };
+    const sClipNegExpr = { rel: lmOf(xc, 1, 1), ch: negSqCh, alpha: 1 };
     const sClipNeg = unregLocals ? pushUnreg('snw', sClipNegExpr) : sClipNegExpr;
-    const dClipExpr = { mix: [{ rel: xc, ch: lmcbCh, alpha: 1, body: lmcbBody, bodyAlpha: 1 }, { v: 't' }] };
+    const dClipExpr = { mix: [lmOf(xc, 1, 1), { v: 't' }] };
     const dClip = unregLocals ? pushUnreg('dw', dClipExpr) : dClipExpr;
-    const gClip = {
+    const gClip = toOutT({
       rel: {
         rel: {
           mix: [
@@ -559,7 +616,7 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
       },
       ch: gMatCh,
       body: gMatBody,
-    };
+    });
     const logOp0 = { rel: gClip, ch: logSignedCh, alpha: null, body: logSignedNoneBody };
     const logScale0 = { rel: { rel: sClipNeg, ch: scaleCh, alpha: 1, body: scaleBody }, ch: logScaleCh, alpha: 1, body: logScaleBody };
     const corr0 = { rel: { mix: [logScale0, logOp0] }, ch: corr2Ch, alpha: 1, body: corr2Body };
@@ -568,35 +625,51 @@ function buildProgram({ dest = 'srgb', steps = 3, input = '--gamut-in', weight =
 
   for (let k = 0; k < steps; k++) {
     const X = { v: `x${k}` };
-    const C = { rel: X, ch: lmcbCh, alpha: 1, body: lmcbBody, bodyAlpha: 1 };
+    const C = lmOf(X, 1, 1);
     const dExpr = { mix: [C, { v: 't' }] };
     const Dk = barrierD ? pushReg(`d${k}`, dExpr) : pushUnreg(`d${k}`, dExpr);
-    const sExpr = { rel: { rel: X, ch: lmcbCh, alpha: freeAlphaX, body: lmcbBody, bodyAlpha: freeAlphaX }, ch: sbSqCh, alpha: 1, body: sbSqBody };
+    const sExpr = { rel: lmOf(X, freeAlphaX, freeAlphaX), ch: sbSqCh, alpha: 1, body: sbSqBody };
     const Sk = barrierS ? pushReg(`s${k}`, sExpr) : pushUnreg(`s${k}`, sExpr);
     const logS = { rel: Sk, ch: logSCh, alpha: freeAlpha, body: logSBody };
     const logD = { rel: Dk, ch: logSignedCh, alpha: null, body: logSignedNoneBody };
     const c2d = { rel: { mix: [logS, logD] }, ch: expHalfCh, body: expHalfBody };
-    const dxExpr = { rel: c2d, ch: dxMatCh, body: dxMatBody };
+    const dxExpr = toDest({ rel: c2d, ch: dxMatCh, body: dxMatBody });
     const DXk = barrierDx ? pushReg(`dx${k}`, dxExpr) : pushUnreg(`dx${k}`, dxExpr);
     const logInv2 = { rel: Sk, ch: logInv2Ch, alpha: freeAlpha, body: logInv2Body };
     const gd = { rel: Dk, ch: gdCh, alpha: 1, body: gdBody };
     const logGd = { rel: gd, ch: logSignedCh, alpha: null, body: logSignedNoneBody };
     const gScaled = { rel: { mix: [logInv2, logGd] }, ch: expHalfCh, body: expHalfBody };
-    const gVec = { rel: gScaled, ch: gMatCh, body: gMatBody };
+    const gVec = toOutT({ rel: gScaled, ch: gMatCh, body: gMatBody });
     const opFace = { rel: DXk, ch: opFaceCh, alpha: 1, body: opFaceBody };
     const opEdge = { rel: gVec, ch: opEdgeCh, alpha: 1, body: opEdgeBody };
     const logOp = { rel: { mix: [opFace, opEdge] }, ch: logSignedCh, alpha: null, body: logSignedNoneBody };
     const logScale = { rel: { rel: Sk, ch: scaleCh, alpha: 1, body: scaleBody }, ch: logScaleCh, alpha: 1, body: logScaleBody };
     const corr2 = { rel: { mix: [logScale, logOp] }, ch: corr2Ch, alpha: 1, body: corr2Body };
     const dxKeep = { rel: DXk, ch: dxKeepCh, alpha: 1, body: dxKeepBody };
-    pushReg(`x${k + 1}`, { rel: { mix: [X, { mix: [dxKeep, corr2] }] }, ch: jCh, alpha: 1, ...(jBody ? { body: jBody } : {}) });
+    const nextX = { rel: { mix: [X, { mix: [dxKeep, corr2] }] }, ch: jCh, alpha: 1, ...(jBody ? { body: jBody } : {}) };
+    if (k < steps - 1) pushReg(`x${k + 1}`, nextX); else pushUnreg(`x${k + 1}`, nextX);
   }
   const toXyzBody = isXyz && isSrgb ? addBodyTpl('ox', [0, 1, 2].map((i) => lin(LIN_SRGB_TO_XYZ[i], KW)), 1) : null;
   const out = isXyz && isSrgb
     ? { rel: { v: `x${steps}` }, ch: [0, 1, 2].map((i) => lin(LIN_SRGB_TO_XYZ[i], KW)), alpha: 1, body: toXyzBody }
-    : isSrgb ? { v: `x${steps}` } : { rel: { v: `x${steps}` }, ch: [0, 1, 2].map((i) => lin(S.OUT[i], KW)), alpha: 1 };
+    : paramTarget
+      ? { rel: { v: `x${steps}` }, ch: outCh, alpha: 1, body: outBody, bodyAlpha: 1 }
+      : isSrgb ? { v: `x${steps}` } : { rel: { v: `x${steps}` }, ch: [0, 1, 2].map((i) => lin(S.OUT[i], KW)), alpha: 1 };
   return { S, regs, unregColors, colorSteps, out, steps, W, tpls, helperDecls, workSpace, KW };
 }
+
+export function gamutTransformDecls(dest, prefix = '--gamut--as-') {
+  const { IN } = gamutSpace(dest);
+  const isSrgb = dest === 'srgb';
+  const decls = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    const iv = isSrgb ? (i === j ? 1 : 0) : Math.abs(IN[i][j]) < 1e-9 ? 0 : k8(IN[i][j]);
+    if (!isSrgb && iv === (i === j ? 1 : 0)) continue;
+    decls.push({ name: `${prefix}i${i}${j}`, expr: num(iv) });
+  }
+  return decls;
+}
+export const minde3dTargetDecls = gamutTransformDecls;
 
 const brotli11 = (s) => brotliCompressSync(Buffer.from(s), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } }).length;
 export const sheetStats = (css) => ({
@@ -618,7 +691,13 @@ export const sheetStats = (css) => ({
 // The class reads --gamut-in and sets --gamut-out, a colour in srgb-linear inside the destination's gamut.
 // evaluate([r, g, b] linear sRGB, { f32 }) runs the same expression tree in JS and returns the colour in the
 // destination's linear RGB.
-const SHARED_TPLS = new Set(['fr0', 'fr1', 'fr2', 'hh0', 'hh1', 'hh2', 'fh0', 'fh1', 'fh2', 'hf0', 'hf1', 'hf2', 'ac', 'af0', 'af1', 'af2', 'ls', 'li2', 'ld', 'eh', 'of', 'oe', 'sc', 'la', 'cr', 'dk', 'j', 'ox']);
+const SHARED_TPLS = new Set([
+  'fr0', 'fr1', 'fr2', 'hh0', 'hh1', 'hh2', 'fh0', 'fh1', 'fh2', 'hf0', 'hf1', 'hf2',
+  'ac', 'af0', 'af1', 'af2', 'ls', 'li2', 'ld', 'eh', 'of', 'oe', 'sc', 'la', 'cr', 'dk', 'j', 'ox',
+  'i00', 'i01', 'i02', 'i10', 'i11', 'i12', 'i20', 'i21', 'i22',
+  'o00', 'o01', 'o02', 'o10', 'o11', 'o12', 'o20', 'o21', 'o22',
+  'di', 'dt', 'in', 'ot', 'ott', 'x0t', 'fx',
+]);
 const SHARED_SLOT_TPLS = new Set(['sh0', 'sh1', 'sh2', 'm01', 'm02', 'm12', 'ds']);
 const SHARED_KERNEL_SLOTS = new Set(['dxm', 'hd', 'gm', 's0', 's1', 'd1', 'x1', 'dx0', 'dx1', 'x2']);
 const SHARED_KERNEL_ALIASED = new Set(['x0', 'd0']);
@@ -724,9 +803,9 @@ function compileActiveSetClosedForm({ cls, prefix, dest, steps = 1, standalone, 
   };
 }
 
-export function compileActiveSetGma({ cls = '.active-set-gma', prefix = '--gamut--as-', sharedPrefix = null, sharedCls = null, shareStepKernel = false, dest = 'srgb', steps = 3, standalone = true, input = '--gamut-in', output = '--gamut-out', weight = null, broken = false, mode = 'active-set', warmStart = false, barrierD = true, barrierS = true, barrierDx = true, unregLocals = false, workSpace = 'srgb-linear' } = {}) {
+export function compileActiveSetGma({ cls = '.active-set-gma', prefix = '--gamut--as-', sharedPrefix = null, sharedCls = null, shareStepKernel = false, dest = 'srgb', steps = 3, standalone = true, input = '--gamut-in', output = '--gamut-out', weight = null, broken = false, mode = 'active-set', warmStart = false, barrierD = true, barrierS = true, barrierDx = true, unregLocals = false, workSpace = 'srgb-linear', paramTarget = false } = {}) {
   if (mode === 'closed-form') return compileActiveSetClosedForm({ cls, prefix, dest, steps: 1, standalone, input, output, weight });
-  const prog = buildProgram({ dest, steps, input, weight, broken, warmStart, barrierD, barrierS, barrierDx, unregLocals, workSpace });
+  const prog = buildProgram({ dest, steps, input, weight, broken, warmStart, barrierD, barrierS, barrierDx, unregLocals, workSpace, paramTarget });
   const ws = prog.workSpace;
   const useKernel = Boolean(shareStepKernel && sharedPrefix && sharedCls);
   const ref = (n) => `${sharedPrefix && (SHARED_TPLS.has(n) || SHARED_SLOT_TPLS.has(n) || (useKernel && SHARED_KERNEL_SLOTS.has(n))) ? sharedPrefix : prefix}${n}`;

@@ -4,6 +4,9 @@
 import { coreSmallDirectFunctions } from './core.mjs';
 import { contrastColorDirectFunction, readableTextDirectFunctions } from './contrast.mjs';
 import { hdrDirectFunctions } from './hdr.mjs';
+import { hdrToneDirectFunction } from './hdr-tone.mjs';
+import { zcamDirectFunctions } from './zcam.mjs';
+import { softProofDirectFunctions } from './soft-proof.mjs';
 import { cmykDirectFunction, okhslDirectFunctions } from './spaces.mjs';
 import { kelvinDirectFunction } from './kelvin.mjs';
 import { relightDirectFunction } from './relight.mjs';
@@ -27,6 +30,8 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
   const gmaDirect = gmaDirectFunctions(pool);
   const solveDirect = solveDirectFunctions(pool);
   const spectralDirect = spectralMixDirectFunctions(pool);
+  const zcamDirect = zcamDirectFunctions(pool);
+  const softProofDirect = softProofDirectFunctions(pool);
 
   const directByPart = new Map([
     ...coreSmallDirectFunctions(pool),
@@ -37,6 +42,8 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...paletteDirect.byPart,
     ...okhslDirect.byPart,
     ...hdrDirect.byPart,
+    ['hdr-tone', hdrToneDirectFunction(pool)],
+    ...zcamDirect,
     ['device-cmyk', cmykDirectFunction(pool)],
     ['kelvin', kelvinDirectFunction(pool)],
     ['relight', relightDirectFunction(pool)],
@@ -48,6 +55,7 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...gmaDirect.byPart,
     ...solveDirect.byPart,
     ...spectralDirect.byPart,
+    ['soft-proof', softProofDirect.softProofFn],
   ]);
 
   const helpersBefore = {

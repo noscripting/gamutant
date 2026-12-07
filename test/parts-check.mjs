@@ -113,6 +113,16 @@ const CASES = {
   'lut-filmic': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
   'lut-cine': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
   'lut-kodak': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
+  'pipe-v2': '--gamut-in: color(display-p3 1 0.2 0.1); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb); background: var(--gamut-pipe-out)',
+  'target-fit': '--gamut-in: oklch(0.75 0.35 145); --gamut-target: srgb; background: var(--gamut-out)',
+  'hdr-tone': '--gamut-in: color(srgb-linear 2.5 0.8 0.2); --gamut-headroom: 1; background: var(--gamut-out)',
+  zcam: '--gamut-in: #3b82f6; --gamut-zcam-dj: 5; background: var(--gamut-out)',
+  surround: '--gamut-in: #3b82f6; --gamut-to-surround: dark; background: var(--gamut-out)',
+  'dark-adapt': '--gamut-in: #3b82f6; background: var(--gamut-out)',
+  'hk-match': '--gamut-in: #ef4444; --gamut-hk-ref: #94a3b8; background: var(--gamut-out)',
+  'cam16-vc': '--gamut-in: #3b82f6; --gamut-to-surround: dim; background: var(--gamut-out)',
+  'hct-vc': '--gamut-hct-h: 260; --gamut-hct-c: 55; --gamut-hct-t: 45; background: var(--gamut-out)',
+  'soft-proof': '--gamut-in: #ff2040; --gamut-gcr: 0.5; --gamut-tac: 3; background: var(--gamut-out)',
 };
 const missingCase = Object.keys(PARTS).filter((p) => !CASES[p]);
 if (missingCase.length) say(false, `order: no case for ${missingCase.join(', ')}`);

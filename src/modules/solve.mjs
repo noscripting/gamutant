@@ -7,43 +7,82 @@
 //   .paint-unmix   1-element 24-bit 3D 4-pigment physical Kubelka-Munk inverse paint unmixer (lab/solve)
 import { stageColor, dot3, mix4Channel } from './ir.mjs';
 import { IF_SUPPORTS, MACHADO_MATRICES as MACHADO, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP } from './common.mjs';
+import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
 import { emitBitReadback } from './metrics.mjs';
-import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr } from './part-ir.mjs';
+import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
 
 // 0-animation, 0-frame, 0-timeline 24-bit RGB extractor using self-masked bit readback (zero sentinel @property).
-// Exposes exact 0..255 integers --gamut-r, --gamut-g, --gamut-b on the element (where if() parses) and
-// synchronously on children across Chrome, WebKit, and Firefox with live invalidation.
 export function extract24Part() {
-  const res = '--gamut--x24-c';
+  const res = '--gamut--e24-c';
   const rb = emitBitReadback({
     cls: '.extract-24',
     resVar: `var(${res})`,
     space: 'srgb',
     specs: [
-      { outProp: '--gamut-r', bits: 8, min: 0, max: 255, chExpr: 'r', rawInt: true },
-      { outProp: '--gamut-g', bits: 8, min: 0, max: 255, chExpr: 'g', rawInt: true },
-      { outProp: '--gamut-b', bits: 8, min: 0, max: 255, chExpr: 'b', rawInt: true },
+      { outProp: '--gamut-r', bits: 8, chExpr: 'r', rawInt: true },
+      { outProp: '--gamut-g', bits: 8, chExpr: 'g', rawInt: true },
+      { outProp: '--gamut-b', bits: 8, chExpr: 'b', rawInt: true },
     ],
   });
-  return compilePartClass({
-    name: 'extract-24',
-    publicRegisters: [
+  return compileFamilyClass({
+    registers: [
       { name: '--gamut-r', syntax: '<integer>', inherits: true, initial: '0' },
       { name: '--gamut-g', syntax: '<integer>', inherits: true, initial: '0' },
       { name: '--gamut-b', syntax: '<integer>', inherits: true, initial: '0' },
+      { name: res, syntax: '<color>', initial: 'color(srgb 0 0 0 / 1)', pin: true },
     ],
-    registers: [{ name: res, syntax: '<color>', initial: 'color(srgb 0 0 0 / 1)', pin: true }],
-    steps: [
-      { name: res, expr: 'color(from var(--gamut-in, rgb(0 0 0)) srgb round(clamp(0, r, 1) * 255, 1) round(clamp(0, g, 1) * 255, 1) round(clamp(0, b, 1) * 255, 1) / 1)' },
-      ...rb.ifDecls.map((s) => ({ ...s, when: 'if' })),
+    rules: [
+      {
+        selector: '.extract-24',
+        decls: [
+          { name: res, expr: 'color(from var(--gamut-in, rgb(0 0 0)) srgb round(clamp(0, r, 1) * 255, 1) round(clamp(0, g, 1) * 255, 1) round(clamp(0, b, 1) * 255, 1) / 1)' },
+        ],
+      },
     ],
-    skipOutDecl: true,
-    blocks: rb.fallbackBlocks,
+    blocks: [
+      { at: IF_SUPPORTS, rules: [{ selector: '.extract-24', decls: rb.ifDecls }] },
+      ...rb.fallbackBlocks,
+    ],
   });
 }
 
 const RGB = ['r', 'g', 'b'];
 const OBSERVERS = [null, MACHADO.protan, MACHADO.deutan, MACHADO.tritan];
+const WIDE_TARGETS = ['display-p3', 'rec2020'];
+const mul3 = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+const inv3 = (m) => {
+  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [[A / det, (c * h - b * i) / det, (b * f - c * e) / det], [B / det, (a * i - c * g) / det, (c * d - a * f) / det], [C / det, (b * g - a * h) / det, (a * e - b * d) / det]];
+};
+const X2S = inv3(LINEAR_TO_XYZ.srgb);
+const r6 = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(6));
+function wideContrastSpec(dest, sevExpr = severity) {
+  const isSrgb = dest === 'srgb';
+  const D2X = LINEAR_TO_XYZ[dest];
+  const OUT = isSrgb ? null : mul3(X2S, D2X);
+  const IN = isSrgb ? null : inv3(OUT);
+  const Y = isSrgb ? WCAG_WEIGHTS : D2X[1].map(r6);
+  const YAP = isSrgb ? APCA_WEIGHTS : D2X[1];
+  const apSc = YAP.map((w) => +(w / (1000 ** 2.4)).toPrecision(6));
+  const obsMats = OBSERVERS.map((m) => (m ? (isSrgb ? m : mul3(IN, mul3(m, OUT))) : null));
+  const c01 = isSrgb
+    ? 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1'
+    : `${IN.map((row) => `clamp(0, ${dot3(row.map(r6), RGB)}, 1)`).join(' ')} / 1`;
+  const dout = isSrgb
+    ? 'srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1'
+    : `srgb-linear ${OUT.map((row) => `calc(${dot3(row.map(r6), RGB)})`).join(' ')} / 1`;
+  const lin = isSrgb
+    ? 'r g b / alpha'
+    : `${OUT.map((row) => `calc(${dot3(row.map(r6), RGB)})`).join(' ')} / alpha`;
+  const apw = `calc(${dot3(apSc, RGB)})`;
+  const wy = `calc(${dot3(Y, RGB)})`;
+  const wab0 = `calc(${dot3(Y, RGB, { dropZero: true })}) calc(${dot3([0, Y[1], Y[2]], RGB, { dropZero: true })}) none / 1`;
+  const wf0 = `clamp(0, max(b / max(0.000001, 2 * r), (b - ${Y[0]}) / max(0.000001, 2 * g)), 1)`;
+  const obs = obsMats.map((m) => (m ? `${observedChannels(m, true, sevExpr).map((e) => (e.startsWith('clamp(') ? e : `calc(${e})`)).join(' ')} / alpha` : null));
+  return { dest, Y, IN, OUT, obsMats, decls: { c01, dout, lin, apw, wy, wab0, wf0, obs1: obs[1], obs2: obs[2], obs3: obs[3] } };
+}
 const BLACK_Y = APCA_SOFT_CLAMP.blackY;
 const BLACK_POW57 = +(BLACK_Y ** 0.57).toFixed(10);
 const BLACK_POW65 = +(BLACK_Y ** 0.65).toFixed(10);
@@ -52,7 +91,8 @@ const positive = (x) => `max(0, sign(${x}))`;
 const select = (p, a, b) => `((${b}) + ${p} * ((${a}) - (${b})))`;
 const rgb = (src, channels, space = 'srgb-linear', alpha = '1') => stageColor(src, channels, { space, alpha });
 const mix = (a, b, space) => `color-mix(in ${space}, ${a}, ${b})`;
-const srgb = (src, rule = null) => (rule ? rgbTpl(rule, 'c01', src, RGB.map((ch) => `clamp(0, ${ch}, 1)`), 'srgb') : rgb(src, RGB.map((ch) => `clamp(0, ${ch}, 1)`), 'srgb'));
+const destOut = (src, rule) => `color(from ${src} ${rule.tpl('dout', 'srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1')})`;
+const destLin = (src, rule) => `color(from ${src} srgb-linear ${rule.tpl('lin', 'r g b / alpha')})`;
 const linear = (src, rule = null) => (rule ? rgbTpl(rule, 'c01', src, RGB.map((ch) => `clamp(0, ${ch}, 1)`)) : rgb(src, RGB.map((ch) => `clamp(0, ${ch}, 1)`)));
 const soften = (y) => `(${y} + exp(1.414 * log(max(0, ${APCA_SOFT_CLAMP.threshold} - ${y}))))`;
 
@@ -73,7 +113,7 @@ const observer = (rule, src, m, upper = true, key = null) => (m
   : src);
 
 const SHARED_APCA_KEYS = new Set([
-  'sev', 'q', 'c01', 'obs1', 'obs2', 'obs3', 'apenc', 'apw', 'apy0', 'apy1', 'apy2', 'apy3',
+  'sev', 'q', 'c01', 'dout', 'lin', 'obs1', 'obs2', 'obs3', 'apenc', 'apw', 'wy', 'apy0', 'apy1', 'apy2', 'apy3',
   'soft', 'aimb', 'rawb', 'rng', 'pass',
   'p56', 'p57', 'p62', 'p65',
   'wflp', 'wab0', 'wf0',
@@ -218,13 +258,17 @@ const APCA_Y_MASKS = [
   [APCA_DOT, '0', '0'],
 ];
 
-// Shared APCA luminance (--sv-la0/1) helpers for fn/gamutant-fn.css.
+// Shared APCA luminance (--sv-la0/1) helpers for fn/gamutant-fn.css (supports --gamut-target: srgb | display-p3 | rec2020).
 export function apcaSharedFunctions() {
   const space = 'srgb-linear';
+  const specs = ['srgb', ...WIDE_TARGETS].map((d) => wideContrastSpec(d, 'var(--gamut--sv-s)'));
+  const selKey = (k) => selectIf('--gamut-target', specs.map((s) => [s.dest, s.decls[k]]), 'srgb');
+  const apw = 'var(--gamut--sv-apw)';
+  const masks = [[apw, 'none', '0'], ['none', apw, '0'], ['none', 'none', `2 * ${apw}`], [apw, '0', '0']];
   const yObs = OBSERVERS.map((m, i) => {
-    const o = m ? rgb('var(--gamut--sv-c)', observedChannels(m, true, 'var(--gamut--sv-s)'), space) : 'var(--gamut--sv-c)';
+    const o = m ? `color(from var(--gamut--sv-c) ${space} var(--gamut--sv-obs${i}))` : 'var(--gamut--sv-c)';
     const enc = rgb(o, APCA_ENC_CHANNELS, 'srgb');
-    return rgb(enc, APCA_Y_MASKS[i], space);
+    return rgb(enc, masks[i], space);
   });
   const la0 = mix(mix(yObs[0], yObs[1], space), yObs[2], space);
   const la1 = yObs[3];
@@ -232,11 +276,20 @@ export function apcaSharedFunctions() {
     compileHelperFunction({
       fnName: '--gamut--sv-la0',
       args: ['--gamut--sv-c <color>: transparent', '--gamut--sv-s <number>: 1'],
+      steps: [
+        { name: '--gamut--sv-apw', expr: selKey('apw') },
+        { name: '--gamut--sv-obs1', expr: selKey('obs1') },
+        { name: '--gamut--sv-obs2', expr: selKey('obs2') },
+      ],
       result: la0,
     }),
     compileHelperFunction({
       fnName: '--gamut--sv-la1',
       args: ['--gamut--sv-c <color>: transparent', '--gamut--sv-s <number>: 1'],
+      steps: [
+        { name: '--gamut--sv-apw', expr: selKey('apw') },
+        { name: '--gamut--sv-obs3', expr: selKey('obs3') },
+      ],
       result: la1,
     }),
   ].join('\n');
@@ -354,7 +407,7 @@ function fromNeutral(halfSeedOffset, retain, pole, rule, { shared = false } = {}
   const bl = rgb(mix(rgb(halfSeedOffset, ['b', 'none', 'none'], space), uB, space), ['none', 'none', '2 * r * b'], space);
   const scaled = mix(rg, bl, space);
   const pd = shared ? 'var(--gamut--sv-ray-pd)' : poleDirOf(rule, pole, space);
-  return srgb(rgbTpl(rule, 'wflp', mix(rgb(scaled, RGB, space, 'none'), pd, space), RGB.map(flipCh), space), rule);
+  return destOut(rgbTpl(rule, 'wflp', mix(rgb(scaled, RGB, space, 'none'), pd, space), RGB.map(flipCh), space), rule);
 }
 
 function solveLinearRay(rule, seed, pole, limits, keep, uRegName = 'off') {
@@ -422,7 +475,7 @@ export function apcaTextPart({ sampleFn = false, shared = null } = {}) {
   const sSoft = luminances(rule, 'f', seed, true, { soft: true, register: sampleFn ? true : 'unreg' });
   const keep = apcaPreserve(rule, sSoft, ys, q, target, space);
   // Pinning pole/bound0/t0 catches invalid --gamut-bg (transparent fallback), so mix --gamut-bg at 0% for FL5 IACVT.
-  rule.write('--gamut-text', `color-mix(in srgb, ${solveLinearRay(rule, seed, pole, limits, keep, 't0')} 100%, var(--gamut-bg, #12161e) 0%)`);
+  rule.write('--gamut-text', `color-mix(in srgb-linear, ${solveLinearRay(rule, seed, pole, limits, keep, 't0')} 100%, var(--gamut-bg, #12161e) 0%)`);
   return sampleFn ? { css: rule.css(), fn: null, rule } : rule.css();
 }
 
@@ -467,7 +520,8 @@ function brandAt(rule, chroma, pose, outSpace = 'srgb-linear') {
   const gray = rgbTpl(rule, 'gry', pose, RGB.map(() => 'r * r * r'), 'srgb-linear', 'calc(0.5 + 0.5 * g)');
   const focus = rgb(gray, ['l', 'none', 'none'], 'oklch', 'alpha');
   const poseColor = rgbTpl(rule, 'bat', mix(focus, chroma, 'oklch'), ['l', `c * ${taper('l')}`, `h + ${brandHue('2 * alpha - 1')}`], 'oklch', '1');
-  return outSpace === 'srgb' ? srgb(poseColor, rule) : linear(poseColor, rule);
+  const clamped = linear(poseColor, rule);
+  return outSpace === 'srgb' ? destOut(clamped, rule) : clamped;
 }
 
 // Publish the four lightness bits and one hue bit synchronously on the host (where if() parses)
@@ -499,7 +553,7 @@ export function brandRepairPart(readback = brandReadback, { projFn = false, shar
   const bg = unreg('bg', linear('var(--gamut-bg, #fff)', rule));
   const peer = unreg('peer', linear('var(--gamut-peer, #eab308)', rule));
   const pole = apcaPole(rule, luminances(rule, 'bgY', bg, true, { soft: true, register: projFn ? true : 'unreg' }), target, { pinPole: !projFn, wantHard: true });
-  const invPeer = OBSERVERS.map((m, i) => unreg('peer' + i, rgbTpl(rule, 'invp', observer(rule, peer, m, true, i ? `obs${i}` : null), ['1 - l', '-1 * a', '-1 * b'], 'oklab', 'none')));
+  const invPeer = OBSERVERS.map((m, i) => unreg('peer' + i, rgbTpl(rule, 'invp', destLin(observer(rule, peer, m, true, i ? `obs${i}` : null), rule), ['1 - l', '-1 * a', '-1 * b'], 'oklab', 'none')));
   const seedL = rgb(rgb(seed, [0, 0, 0], 'oklch', 'l'), ['alpha', 'none', 'none'], space);
   const seedChr = unreg('chr', rgb(seed, ['none', 'c', 'h'], 'oklch', 'none'));
   // Pick hue bit (0 or +16.875 deg) directly in oklch via mod(h_seed - h_peer + 1, 1) < 0.5 (no sin/deg or srgb-linear bounce).
@@ -520,7 +574,7 @@ export function brandRepairPart(readback = brandReadback, { projFn = false, shar
     // When violates=1, rem > l^2 => sqrt(rem) > |l| >= s*l, so the product is strictly >= 0 (no clamp needed).
     const exVal = rule.tpl('exv', `calc(${violates} * (${needed} - (4 * alpha - 3) * ${l}))`);
     const exit = OBSERVERS.map((m, i) => {
-      const o = m ? observer(rule, cand, m, true, `obs${i}`) : cand;
+      const o = destLin(m ? observer(rule, cand, m, true, `obs${i}`) : cand, rule);
       const d = mix(o, invPeer[i], 'oklab');
       return rgb(d, i % 2 ? ['none', exVal, 0] : [exVal, 'none', 0], 'oklab');
     });
@@ -589,15 +643,15 @@ export function themeSolvePart({ shared = null } = {}) {
   const coupledRay = (seed, reverse = false) => {
     const bridge = rgb(direction, [0, 0, 0], space, reverse ? 'calc(0.5 - r)' : 'calc(0.5 + r)');
     const joined = mix(seed, rgb(bridge, ['none', 'none', 'none'], 'oklab', 'alpha'), 'oklab');
-    return srgb(rgbTpl(rule, 'rayp', joined, [
+    return destOut(linear(rgbTpl(rule, 'rayp', joined, [
       'max(0, 2 * alpha - 1) + 2 * l * min(alpha, 1 - alpha)', '4 * a * alpha * (1 - alpha)', '4 * b * alpha * (1 - alpha)',
-    ], 'oklab'), rule);
+    ], 'oklab'), rule), rule);
   };
   rule.property('--gamut-fg-out', '<color>', 'transparent', true);
   rule.property('--gamut-bg-out', '<color>', 'transparent', true);
   // Pinning --th-pole catches invalid fg/bg (transparent fallback), so mix the opposite input at 0% for FL5 IACVT.
-  rule.write('--gamut-fg-out', `color-mix(in srgb, ${coupledRay(fp)} 100%, ${bg} 0%)`);
-  rule.write('--gamut-bg-out', `color-mix(in srgb, ${coupledRay(bp, true)} 100%, ${fg} 0%)`);
+  rule.write('--gamut-fg-out', `color-mix(in srgb-linear, ${coupledRay(fp)} 100%, ${bg} 0%)`);
+  rule.write('--gamut-bg-out', `color-mix(in srgb-linear, ${coupledRay(bp, true)} 100%, ${fg} 0%)`);
   return rule.css();
 }
 
@@ -745,10 +799,45 @@ export function apcaSolveParts({ includeCvd = false } = {}) {
     if (!bySel.has(sel)) bySel.set(sel, []);
     bySel.get(sel).push({ name, expr: body });
   }
+  // Wide-gamut --gamut-target: display-p3 | rec2020 overrides grouped by the exact same selector list as base (0 FL4 conflicts).
+  const wideBlocks = WIDE_TARGETS.map((dest) => {
+    const { decls } = wideContrastSpec(dest, 'var(--gamut--sv-sev)');
+    const wBySel = new Map();
+    for (const [k, expr] of Object.entries(decls)) {
+      const entry = shared.get(`--gamut--sv-${k}`);
+      if (!entry) continue;
+      const sel = [...entry.classes].sort().join(', ');
+      if (!wBySel.has(sel)) wBySel.set(sel, []);
+      wBySel.get(sel).push({ name: `--gamut--sv-${k}`, expr });
+    }
+    return {
+      at: `@container style(--gamut-target: ${dest})`,
+      rules: [...wBySel.entries()].map(([selector, d]) => ({ selector, decls: d })),
+    };
+  });
   const sharedCss = compileFamilyClass({
     rules: [...bySel.entries()].map(([selector, decls]) => ({ selector, decls })),
+    blocks: wideBlocks,
   });
   return { sharedCss, ap, wc, br, th };
+}
+
+function applyWideContrastTargets(ir, stem) {
+  const prefix = `--gamut--${stem}-`;
+  const sevExpr = `var(${prefix}sev)`;
+  const specs = ['srgb', ...WIDE_TARGETS].map((d) => wideContrastSpec(d, sevExpr));
+  const byKey = Object.fromEntries(Object.keys(specs[0].decls).map((k) => [
+    k,
+    selectIf('--gamut-target', specs.map((s) => [s.dest, s.decls[k]]), 'srgb'),
+  ]));
+  return {
+    ...ir,
+    steps: ir.steps.map((s) => {
+      if (!s.name.startsWith(prefix)) return s;
+      const k = s.name.slice(prefix.length);
+      return byKey[k] ? { name: s.name, expr: byKey[k] } : s;
+    }),
+  };
 }
 
 // Direct @function bundle for all 4 solver parts + shared APCA / projection helpers (0 PostCSS scraping, 0 applyBank).
@@ -763,22 +852,22 @@ export function solveDirectFunctions(pool) {
       ...(brSrc.fn ? { 'brand-repair': [brSrc.fn] } : {}),
     },
     byPart: new Map([
-      ['apca-text', compilePartFunction(schedulePartIr(apSrc.rule.toIr({
+      ['apca-text', compilePartFunction(schedulePartIr(applyWideContrastTargets(apSrc.rule.toIr({
         name: 'apca-text',
         args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'],
         outProp: '--gamut-text',
-      }), { aggressive: true }), pool)],
-      ['wcag-cvd', compilePartFunction(schedulePartIr(wcRule.toIr({
+      }), 'ap'), { aggressive: true }), pool)],
+      ['wcag-cvd', compilePartFunction(schedulePartIr(applyWideContrastTargets(wcRule.toIr({
         name: 'wcag-cvd',
         args: ['--gamut-bg', '--gamut-fg none', '--gamut-ratio none', '--gamut-severity none'],
         outProp: '--gamut-text',
-      }), { aggressive: true }), pool)],
-      ['brand-repair', compilePartFunction(schedulePartIr(brSrc.rule.toIr({
+      }), 'wc'), { aggressive: true }), pool)],
+      ['brand-repair', compilePartFunction(schedulePartIr(applyWideContrastTargets(brSrc.rule.toIr({
         name: 'brand-repair',
         args: ['--gamut-in', '--gamut-bg none', '--gamut-peer none', '--gamut-lc none', '--gamut-sep none', '--gamut-severity none'],
         outProp: '--gamut-out',
         fallback: 'var(--gamut-in)',
-      }), { aggressive: true }), pool)],
+      }), 'br'), { aggressive: true }), pool)],
       ['paint-unmix', compilePartFunction(schedulePartIr(puRule.toIr({
         name: 'paint-unmix',
         args: ['--gamut-in', '--gamut-p1 none', '--gamut-p2 none', '--gamut-p3 none', '--gamut-p4 none'],

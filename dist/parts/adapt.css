@@ -1,38 +1,38 @@
-/*! gamutant.css 0.0.3, adapt.css: the adapt part alone
+/*! gamutant.css 0.0.4, adapt.css: the adapt part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-adapt{--gamut--st:.94138;--gamut--su:1.0898;--gamut--sv:.99637;--gamut--sw:.81854;--gamut-out:color(from color(from var(--gamut-in,black) xyz-d65 calc((.8951*x + .2664*y - .1614*z)*var(--gamut--sv)/var(--gamut--st)) calc((-.7502*x + 1.7135*y + .0367*z)*(1.9292 - .83399*var(--gamut--sv) - .09509*var(--gamut--sw))/(1.9292 - .83399*var(--gamut--st) - .09509*var(--gamut--su))) calc((.0389*x - .0685*y + 1.0296*z)*var(--gamut--sw)/var(--gamut--su))/alpha) xyz-d65 calc(.98699*x - .14705*y + .15996*z) calc(.43231*x + .51836*y + .049291*z) calc(-.0085287*x + .040043*y + .96849*z)/alpha)}
+.gamut-adapt{--gamut--sa:.94138;--gamut--sb:1.0898;--gamut--sk:.99637;--gamut--sl:.81854;--gamut-out:color(from color(from var(--gamut-in,black) xyz-d65 calc((.8951*x + .2664*y - .1614*z)*var(--gamut--sk)/var(--gamut--sa)) calc((-.7502*x + 1.7135*y + .0367*z)*(1.9292 - .83399*var(--gamut--sk) - .09509*var(--gamut--sl))/(1.9292 - .83399*var(--gamut--sa) - .09509*var(--gamut--sb))) calc((.0389*x - .0685*y + 1.0296*z)*var(--gamut--sl)/var(--gamut--sb))/alpha) xyz-d65 calc(.98699*x - .14705*y + .15996*z) calc(.43231*x + .51836*y + .049291*z) calc(-.0085287*x + .040043*y + .96849*z)/alpha)}
 @container style(--gamut-to:d65){
-.gamut-adapt{--gamut--sv:.94138;--gamut--sw:1.0898}}
+.gamut-adapt{--gamut--sk:.94138;--gamut--sl:1.0898}}
 @container style(--gamut-from:d50){
-.gamut-adapt{--gamut--st:.99637;--gamut--su:.81854}}
+.gamut-adapt{--gamut--sa:.99637;--gamut--sb:.81854}}
 @container style(--gamut-from:a){
-.gamut-adapt{--gamut--st:1.1922;--gamut--su:.34061}}
+.gamut-adapt{--gamut--sa:1.1922;--gamut--sb:.34061}}
 @container style(--gamut-to:a){
-.gamut-adapt{--gamut--sv:1.1922;--gamut--sw:.34061}}
+.gamut-adapt{--gamut--sk:1.1922;--gamut--sl:.34061}}
 @container style(--gamut-from:fl2){
-.gamut-adapt{--gamut--st:1.0454;--gamut--su:.66396}}
+.gamut-adapt{--gamut--sa:1.0454;--gamut--sb:.66396}}
 @container style(--gamut-to:fl2){
-.gamut-adapt{--gamut--sv:1.0454;--gamut--sw:.66396}}
+.gamut-adapt{--gamut--sk:1.0454;--gamut--sl:.66396}}
 @container style(--gamut-from:e){
-.gamut-adapt{--gamut--st:1;--gamut--su:1}}
+.gamut-adapt{--gamut--sa:1;--gamut--sb:1}}
 @container style(--gamut-to:e){
-.gamut-adapt{--gamut--sv:1;--gamut--sw:1}}
+.gamut-adapt{--gamut--sk:1;--gamut--sl:1}}
 @container style(--gamut-from:d75){
-.gamut-adapt{--gamut--st:.91856;--gamut--su:1.2311}}
+.gamut-adapt{--gamut--sa:.91856;--gamut--sb:1.2311}}
 @container style(--gamut-to:d75){
-.gamut-adapt{--gamut--sv:.91856;--gamut--sw:1.2311}}
-.gamut-adapt-from-d65{--gamut--st:.94138;--gamut--su:1.0898}
-.gamut-adapt-to-d65{--gamut--sv:.94138;--gamut--sw:1.0898}
-.gamut-adapt-from-d50{--gamut--st:.99637;--gamut--su:.81854}
-.gamut-adapt-to-d50{--gamut--sv:.99637;--gamut--sw:.81854}
-.gamut-adapt-from-a{--gamut--st:1.1922;--gamut--su:.34061}
-.gamut-adapt-to-a{--gamut--sv:1.1922;--gamut--sw:.34061}
-.gamut-adapt-from-fl2{--gamut--st:1.0454;--gamut--su:.66396}
-.gamut-adapt-to-fl2{--gamut--sv:1.0454;--gamut--sw:.66396}
-.gamut-adapt-from-e{--gamut--st:1;--gamut--su:1}
-.gamut-adapt-to-e{--gamut--sv:1;--gamut--sw:1}
-.gamut-adapt-from-d75{--gamut--st:.91856;--gamut--su:1.2311}
-.gamut-adapt-to-d75{--gamut--sv:.91856;--gamut--sw:1.2311}}
+.gamut-adapt{--gamut--sk:.91856;--gamut--sl:1.2311}}
+.gamut-adapt-from-d65{--gamut--sa:.94138;--gamut--sb:1.0898}
+.gamut-adapt-to-d65{--gamut--sk:.94138;--gamut--sl:1.0898}
+.gamut-adapt-from-d50{--gamut--sa:.99637;--gamut--sb:.81854}
+.gamut-adapt-to-d50{--gamut--sk:.99637;--gamut--sl:.81854}
+.gamut-adapt-from-a{--gamut--sa:1.1922;--gamut--sb:.34061}
+.gamut-adapt-to-a{--gamut--sk:1.1922;--gamut--sl:.34061}
+.gamut-adapt-from-fl2{--gamut--sa:1.0454;--gamut--sb:.66396}
+.gamut-adapt-to-fl2{--gamut--sk:1.0454;--gamut--sl:.66396}
+.gamut-adapt-from-e{--gamut--sa:1;--gamut--sb:1}
+.gamut-adapt-to-e{--gamut--sk:1;--gamut--sl:1}
+.gamut-adapt-from-d75{--gamut--sa:.91856;--gamut--sb:1.2311}
+.gamut-adapt-to-d75{--gamut--sk:.91856;--gamut--sl:1.2311}}

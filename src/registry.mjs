@@ -33,6 +33,8 @@ export const REGISTRY = [
     fn: { args: ['--gamut-in', '--gamut-rel', '--gamut: var(--gamut-target, screen)'], container: { '--gamut-target': '--gamut' }, defer: true }, checks: ['mapper-check.mjs', 'targets-check.mjs', 'mappers-check.mjs', 'current-parts-check.mjs'] },
   { part: 'pipe', module: 'core', file: 'modules/pipe.mjs', more: all(/\.gamut-(pipe-from-out|s[1-4]-[a-z0-9-]+)\b/g), from: [MAPPING],
     checks: ['substrate-v2-check.mjs'] },
+  { part: 'pipe-v2', module: 'core', file: 'modules/stage-mux.mjs', checks: ['stage-mux-check.mjs'] },
+  { part: 'target-fit', module: 'core', file: 'modules/stage-mux.mjs', checks: ['stage-mux-check.mjs'] },
   { part: 'palette-step', module: 'mix', file: 'modules/palette.mjs', more: ['current'], from: [['2021 Google LLC', 'Ported to CSS from material-color-utilities 0.4.0 (Apache-2.0) and changed: TonalPalette.tone(), HctSolver, Cam16', 'Apache-2.0']],
     fn: { args: ['--gamut-in gate', '--gamut-chroma-scale', '--gamut-step none', '--gamut-tone none'], defer: true }, checks: ['material-check.mjs', 'mappers-check.mjs', 'current-parts-check.mjs'] },
   { part: 'alpha', module: 'spaces', file: 'modules/core.mjs', fn: { args: ['--gamut-in', '--gamut-alpha-value none'] }, checks: ['alpha-check.mjs'] },
@@ -61,9 +63,16 @@ export const REGISTRY = [
   hdrSpace('jzazbz', 'jz az bz'), hdrSpace('jzczhz', 'jz cz hz'), hdrSpace('ictcp', 'i ct cp'),
   { part: 'hdr-color', module: 'spaces', file: 'modules/hdr.mjs', fn: { args: ['--gamut-hdr-1', '--gamut-hdr-h1', '--gamut-hdr-2', '--gamut-hdr-h2', '--gamut-headroom'] }, checks: ['hdr-color-check.mjs'] },   // the draft's pairs, then the screen's headroom
   { part: 'bt2390-pq', module: 'spaces', file: 'modules/hdr.mjs', fn: { out: '--gamut-pq-out', args: ['--gamut-pq-signal', '--gamut-pq-master none', '--gamut-pq-display none', '--gamut-pq-master-black none', '--gamut-pq-display-black none'], number: true }, checks: ['live-media-check.mjs'] },
+  { part: 'hdr-tone', module: 'spaces', file: 'modules/hdr-tone.mjs', more: ['hdr-agx', 'hdr-bt2390', 'hdr-pbr-neutral', 'hdr-aces', 'hdr-ictcp', 'hdr-inv-pbr', 'hdr-target-srgb', 'hdr-target-p3', 'hdr-target-rec2020'], fn: { args: ['--gamut-in', '--gamut-method none', '--gamut-headroom none', '--gamut-target none'], container: { '--gamut-method': '--gamut-method', '--gamut-target': '--gamut-target' } }, checks: ['hdr-tone-check.mjs'] },
+  { part: 'zcam', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(zcam-[a-z0-9-]+|surround-[a-z0-9-]+|to-(?:average|dim|dark|d65|d50|a)|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-zcam-dj none', '--gamut-zcam-dc none', '--gamut-zcam-dh none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
+  { part: 'surround', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(surround-[a-z0-9-]+|to-(?:average|dim|dark|d65|d50|a)|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-to-surround none', '--gamut-to-la none', '--gamut-to-white none', '--gamut-zcam-mode none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
+  { part: 'dark-adapt', module: 'spaces', file: 'modules/zcam.mjs', more: ['dark-adapt-on', 'dark-adapt-dim', 'dark-adapt-relative'], checks: ['zcam-direct-check.mjs'] },
+  { part: 'hk-match', module: 'spaces', file: 'modules/zcam.mjs', fn: { args: ['--gamut-in', '--gamut-hk-ref none', '--gamut-hk-j none', '--gamut-hk-strength none'] }, checks: ['zcam-direct-check.mjs'] },
+  { part: 'cam16-vc', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(surround-[a-z0-9-]+|to-(?:average|dim|dark|d65|d50|a)|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-to-surround none', '--gamut-to-la none', '--gamut-to-white none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
+  { part: 'hct-vc', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(surround-[a-z0-9-]+|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
   { part: 'color-extract', module: 'analysis', file: 'modules/extract.mjs', more: (sheet) => ['color-extract-read', ...all(/\.gamut-(extract-(?!24\b)[a-z0-9-]+)/g)(sheet)], from: [COLOR4], checks: ['extract-check.mjs'] },
   { part: 'minde-3d', module: 'analysis', file: 'modules/gma.mjs', from: [MAPPING], fn: { args: ['--gamut-in', '--gamut-wl none'] }, checks: ['gma-parts-check.mjs'] },
-  { part: 'ciede2000-fit', module: 'analysis', file: 'modules/gma.mjs', fn: { args: ['--gamut-c2k-l', '--gamut-c2k-c', '--gamut-c2k-h'] }, checks: ['gma-parts-check.mjs'] },
+  { part: 'ciede2000-fit', module: 'analysis', file: 'modules/gma.mjs', fn: { args: ['--gamut-in'] }, checks: ['gma-parts-check.mjs'] },
   { part: 'cam16-fit', module: 'mix', file: 'modules/gma.mjs', fn: { args: ['--gamut-in'] }, checks: ['v003-core-check.mjs'] },
   { part: 'extract-24', module: 'analysis', file: 'modules/solve.mjs', checks: ['solve-parts-check.mjs'] },
   { part: 'apca-text', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
@@ -71,9 +80,9 @@ export const REGISTRY = [
   { part: 'brand-repair', module: 'contrast', file: 'modules/solve.mjs', fn: { args: ['--gamut-in', '--gamut-bg none', '--gamut-peer none', '--gamut-lc none', '--gamut-sep none', '--gamut-severity none'], drop: ['--gamut-dl', '--gamut-dh'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'theme-solve', module: 'contrast', file: 'modules/solve.mjs', checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'paint-unmix', module: 'spectral', file: 'modules/solve.mjs', fn: { args: ['--gamut-in', '--gamut-p1 none', '--gamut-p2 none', '--gamut-p3 none', '--gamut-p4 none'], drop: ['--gamut-w1', '--gamut-w2', '--gamut-w3', '--gamut-w4'] }, checks: ['solve-parts-check.mjs'] },
-  { part: 'lut-filmic', module: 'spectral', file: 'modules/lut.mjs', fn: { args: ['--gamut-lut-r', '--gamut-lut-g', '--gamut-lut-b'] }, checks: ['lut-spectral-photo-check.mjs', 'lut-crush-check.mjs'] },
-  { part: 'lut-cine', module: 'spectral', file: 'modules/lut.mjs', more: ['lut-cine-65'], fn: { args: ['--gamut-lut-r', '--gamut-lut-g', '--gamut-lut-b'] }, checks: ['lut-spectral-photo-check.mjs', 'residual-lut-check.mjs', 'lut-crush-check.mjs'] },
-  { part: 'lut-kodak', module: 'spectral', file: 'modules/lut.mjs', fn: { args: ['--gamut-lut-r', '--gamut-lut-g', '--gamut-lut-b'] }, checks: ['lut-spectral-photo-check.mjs', 'lut-crush-check.mjs'] },
+  { part: 'lut-filmic', module: 'spectral', file: 'modules/lut.mjs', fn: { args: ['--gamut-in'] }, checks: ['lut-spectral-photo-check.mjs', 'lut-crush-check.mjs'] },
+  { part: 'lut-cine', module: 'spectral', file: 'modules/lut.mjs', more: ['lut-cine-65'], fn: { args: ['--gamut-in'] }, checks: ['lut-spectral-photo-check.mjs', 'residual-lut-check.mjs', 'lut-crush-check.mjs'] },
+  { part: 'lut-kodak', module: 'spectral', file: 'modules/lut.mjs', fn: { args: ['--gamut-in'] }, checks: ['lut-spectral-photo-check.mjs', 'lut-crush-check.mjs'] },
   { part: 'spectral-mix', module: 'spectral', file: 'modules/spectral-upsample.mjs', more: all(/\.gamut-(spectral-mix-[a-z0-9-]+|illuminant-(?:d65|a|f11|fl11))\b/g), from: [['2019 International Commission on Illumination (CIE)', 'CIE observer weights, DOI 10.25039/CIE.DS.xvudnb9b', 'CC-BY-SA-4.0']], fn: { args: ['--gamut-pigment-1', '--gamut-pigment-2 none', '--gamut-weight-1 none', '--gamut-weight-2 none'], drop: ['--gamut-spectral-reflectance'] }, checks: ['companions-check.mjs', 'css-mlp-check.mjs'] },
   { part: 'icc-cmyk', module: 'spaces', file: 'modules/icc-cmyk.mjs', fn: { args: ['c', 'm', 'y', 'k', 'alpha'].map((c) => `--gamut-cmyk-${c}`) }, checks: ['colorimetry-parts-check.mjs'] },
   { part: 'relight', module: 'spectral', file: 'modules/relight.mjs', more: all(/\.gamut-(relight-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-illuminant none'], container: { '--gamut-illuminant': '--gamut-illuminant' } }, checks: ['colorimetry-parts-check.mjs'] },
@@ -83,6 +92,7 @@ export const REGISTRY = [
   { part: 'hct', module: 'mix', file: 'modules/palette.mjs', from: [['2021 Google LLC', 'Ported to CSS from material-color-utilities 0.4.0 (Apache-2.0) and changed: HctSolver, Cam16', 'Apache-2.0']], fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none'], defer: true }, checks: ['v004-api-check.mjs'] },
   { part: 'delta-e', module: 'analysis', file: 'modules/metrics.mjs', fn: { out: '--gamut-de2000', args: ['--gamut-de-a', '--gamut-de-b', '--gamut-metric: de2000'], result: 'if(style(--gamut-metric: ok): var(--gamut-deok); style(--gamut-metric: 76): var(--gamut-de76); else: var(--gamut-de2000))', number: true }, checks: ['v004-api-check.mjs'] },
   { part: 'contrast-score', module: 'contrast', file: 'modules/metrics.mjs', fn: { out: '--gamut-wcag', args: ['--gamut-fg', '--gamut-bg', '--gamut-metric: wcag'], result: 'if(style(--gamut-metric: apca): var(--gamut-apca); else: var(--gamut-wcag))', number: true }, checks: ['v004-api-check.mjs'] },
+  { part: 'soft-proof', module: 'spectral', file: 'modules/soft-proof.mjs', more: ['cmyk-from', 'press-uncoated', 'press-newsprint', 'soft-proof-alarm', 'soft-proof-heatmap', 'cmyk-plate-c', 'cmyk-plate-m', 'cmyk-plate-y', 'cmyk-plate-k', 'soft-proof-ecg', 'ecg-orange', 'ecg-green', 'ecg-violet'], fn: { args: ['--gamut-in', '--gamut-gcr none', '--gamut-tac none', '--gamut-bpc none', '--gamut-paper-sim none', '--gamut-press: fogra39'], container: { '--gamut-press': '--gamut-press' } }, checks: ['soft-proof-check.mjs'] },
 ];
 
 // Standalone SVG GPU pixel filter kit (dist/filters/filters.css + dist/filters/*.svg), kept separate from pure-CSS color-value parts.
@@ -100,12 +110,12 @@ export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = { coreBrotli: 8500, coreRegisters: 26, allRegisters: 155, maxBundleBrotli: 12000 };
 export const BUNDLES = {
-  core: { file: 'gamutant.css', what: 'the core, gamut mapping and 4-slot composition pipeline', parts: ['fit-screen', 'screen-edge', 'pipe'] },
-  spaces: { file: 'dist/spaces.css', what: 'color spaces, HDR and utilities', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'adapt', 'hdr-color', 'bt2390-pq', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'alpha', 'color-equal', 'light-dark'] },
+  core: { file: 'gamutant.css', what: 'the core, gamut mapping, same-element target dispatch and composition pipelines', parts: ['fit-screen', 'screen-edge', 'pipe', 'pipe-v2', 'target-fit'] },
+  spaces: { file: 'dist/spaces.css', what: 'color spaces, HDR tone mapping, ZCAM viewing-condition appearance and utilities', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'adapt', 'hdr-color', 'bt2390-pq', 'hdr-tone', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'zcam', 'surround', 'dark-adapt', 'hk-match', 'cam16-vc', 'hct-vc', 'alpha', 'color-equal', 'light-dark'] },
   mix: { file: 'dist/mix.css', what: 'mixing, gradients, palettes and CAM16-UCS mapping', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct', 'cam16-fit'] },
   analysis: { file: 'dist/analysis.css', what: '3D gamut solvers, channel extraction and color difference', parts: ['minde-3d', 'ciede2000-fit', 'color-extract', 'extract-24', 'delta-e'] },
-  contrast: { file: 'dist/contrast.css', what: 'readable text and contrast', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim'] },
-  spectral: { file: 'dist/spectral.css', what: 'spectra, pigments, lighting and lookup tables', parts: ['paint-unmix', 'spectral-mix', 'relight', 'kelvin', 'lut-filmic', 'lut-cine', 'lut-kodak'] },
+  contrast: { file: 'dist/contrast.css', what: 'readable text and wide-gamut contrast solvers', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim'] },
+  spectral: { file: 'dist/spectral.css', what: 'spectra, pigments, press soft-proofing, lighting and lookup tables', parts: ['paint-unmix', 'spectral-mix', 'relight', 'kelvin', 'lut-filmic', 'lut-cine', 'lut-kodak', 'soft-proof'] },
 };
 export const BUNDLE_OF = Object.fromEntries(Object.entries(BUNDLES).flatMap(([k, b]) => b.parts.map((p) => [p, k])));
 { const placed = Object.values(BUNDLES).flatMap((b) => b.parts), names = REGISTRY.map((r) => r.part);

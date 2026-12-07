@@ -66,8 +66,16 @@ const CASES = [
   ['hct', '--gamut-hct-h: foo; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 0; --gamut-hct-c: 0; --gamut-hct-t: 50'],
   ['theme-solve', '--gamut-fg: foo; --gamut-bg: #0f172a', P],
   ['bt2390-pq', '--gamut-pq-signal: foo', P],
+  ['target-fit', '--gamut-in: foo', P],
+  ['hdr-tone', '--gamut-in: foo', P],
+  ['zcam', '--gamut-in: foo', P],
+  ['surround', '--gamut-in: foo', P],
+  ['dark-adapt', '--gamut-in: foo', P],
+  ['hk-match', '--gamut-in: foo', P],
+  ['cam16-vc', '--gamut-in: foo', P],
+  ['soft-proof', '--gamut-in: foo', '--gamut-in: black'],
 ];
-// Extra CSS-wide-keyword-only parts (disjoint / child-readback / asymptotic-0 outputs) so 100% of REGISTRY (45/45) is covered for FL5 keywords.
+// Extra CSS-wide-keyword-only parts (disjoint / child-readback / asymptotic-0 outputs) so 100% of REGISTRY is covered for FL5 keywords.
 const KW_EXTRA = [
   ['kelvin', '--gamut-temp: foo', '--gamut-out'],
   ['fit-gradient', '--gamut-gradient-from: foo; --gamut-gradient-to: blue', '--gamut-gradient-stops'],
@@ -78,6 +86,8 @@ const KW_EXTRA = [
   ['extract-24', '--gamut-in: foo', 'child:--gamut-r'],
   ['color-equal', '--gamut-equal-a: foo; --gamut-equal-b: blue', 'child:--gamut-equal'],
   ['pipe', '--gamut-pipe-in: foo', '--gamut-pipe-out'],
+  ['pipe-v2', '--gamut-pipe-in: foo', '--gamut-pipe-out'],
+  ['hct-vc', '--gamut-hct-h: foo; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-out'],
 ];
 const covered = new Set([...CASES.map(([p]) => p), ...KW_EXTRA.map(([p]) => p)]);
 const missingReg = REGISTRY.map((r) => r.part).filter((p) => !covered.has(p));
@@ -104,8 +114,9 @@ const FN_CASES = [
   ['--gamut-palette-step(foo, 1, none, 40)', '--gamut-palette-step(black, 1, none, 40)'],
   ['--gamut-hct(foo, 60, 50)', '--gamut-hct(0, 0, 50)'],
   ['--gamut-minde-3d(foo)', 'parent'],
+  ['--gamut-ciede2000-fit(foo)', 'parent'],
   ['--gamut-cam16-fit(foo)', 'parent'],
-  ['--gamut-lut-filmic(foo, 0.4, 0.2)', '--gamut-lut-filmic(0, 0.4, 0.2)'],
+  ['--gamut-lut-filmic(foo)', 'parent'],
 ];
 const liKid = (p) => (p === 'color-extract' ? '<b class="gamut-color-extract-read gamut-extract-oklch"></b>' : '<b></b>');
 const html = `<div style="color: teal; --gamut-out: teal; --gamut-text: teal; --gamut-fg-out: teal; --gamut-pq-out: 99"><b></b>${

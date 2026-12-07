@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.3, light-dark.css: the light-dark part alone
+/*! gamutant.css 0.0.4, light-dark.css: the light-dark part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut-dark{syntax:'<color>';inherits:true;initial-value:transparent}

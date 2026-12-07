@@ -1,4 +1,5 @@
 // Pure PostCSS AST optimization, compaction, @supports coalescing, and @layer wrapping passes for build.mjs.
+import { brotliCompressSync, constants as zc } from 'node:zlib';
 import { extractParamNames, optimizeFnSheet, orderFnForBrotli, runAstHopOpt, stripNestedCalc } from './functions.mjs';
 
 export const topRules = (body) => {
@@ -138,6 +139,7 @@ function inlineSingleUseScope(scope, baseUnsafe, { skipInFnOrKf = false, allowCa
       }
       const re = new RegExp(`var\\(\\s*${k.replace(/-/g, '\\-')}\\s*\\)`, 'g');
       const uniqReaders = new Set(rs);
+      if (u > 1 && [...uniqReaders].some((rd) => rd.value.length + rhs.length * (rd.value.match(re)?.length ?? 1) > 16000)) continue;
       let replaced = false;
       for (const rd of uniqReaders) {
         if (re.test(rd.value)) {
@@ -915,6 +917,140 @@ export function compactFnLocals(root, { localPrefix = '--gamut---', samePrefix =
   }
 }
 
+// Pool purely-local unregistered private variables across mutually exclusive same-bank parts.
+// A variable is eligible iff every occurrence belongs to one exclusive unit, it is unregistered/unpinned,
+// has no fallback/style()/@-rule reference, and every read rule is dominated by a non-keyword definition on the same unit.
+export function poolPrivateLocals(root, exclusiveGroups, { pin = null } = {}) {
+  if (!exclusiveGroups || exclusiveGroups.size < 2) return;
+  const isPinnedByCaller = typeof pin === 'function' ? pin : pin ? (n) => pin.has(n) : () => false;
+  const isPinned = (n) => n.startsWith('--gamut---')
+    || isPinnedByCaller(n)
+    || /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n)
+    || n.startsWith('--gamut--b4-q')
+    || n === '--gamut--mt-yf'
+    || n === '--gamut--mx-c1';
+  const regs = new Set();
+  const unsafe = new Set();
+  root.walkAtRules((a) => {
+    if (a.name === 'property') regs.add(a.params.trim());
+    if (a.name === 'container' || a.name === 'media' || a.name === 'supports') {
+      for (const m of a.params.matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    }
+    if (a.name === 'keyframes' || a.name === 'function') {
+      for (const m of a.toString().matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    }
+  });
+  const unitOfRule = (selector) => {
+    const sels = selector.split(',').map((s) => s.trim());
+    const units = new Set();
+    const classes = new Set();
+    for (const s of sels) {
+      if (/[\s>+~]/.test(s)) return null;
+      const ms = [...s.matchAll(/\.(gamut-[a-z0-9-]+)(?![\w-])/g)].map((m) => m[1]).filter((c) => exclusiveGroups.has(c));
+      if (!ms.length) return null;
+      const uSet = new Set(ms.map((c) => exclusiveGroups.get(c)[1]));
+      if (uSet.size !== 1) return null;
+      const u = [...uSet][0];
+      units.add(u);
+      for (const c of ms) classes.add(c);
+    }
+    if (units.size !== 1) return null;
+    const cls0 = [...classes][0];
+    return { bank: exclusiveGroups.get(cls0)[0], unit: [...units][0], classes };
+  };
+  const CSS_WIDE = /^(?:initial|inherit|unset|revert|revert-layer)$/i;
+  const touches = new Map();
+  const hasFallback = new Set();
+  const addTouch = (p, u) => { if (!touches.has(p)) touches.set(p, new Set()); touches.get(p).add(u); };
+  const ruleInfos = [];
+  const bareDefs = new Map(); // unit -> Map<prop, Array<{ classes: Set, chain: string[] }>>
+  root.walkRules((r) => {
+    for (let p = r.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+    }
+    const info = unitOfRule(r.selector);
+    const chain = atChainOf(r).filter((c) => !c.startsWith('layer:'));
+    const defs = new Set();
+    const reads = new Set();
+    const sels = r.selector.split(',').map((s) => s.trim());
+    const bareClasses = new Set();
+    const allBare = sels.every((s) => {
+      const m = s.match(/^\.(gamut-[a-z0-9-]+)$/);
+      if (!m) return false;
+      bareClasses.add(m[1]);
+      return true;
+    });
+    r.walkDecls((d) => {
+      if (d.prop.startsWith('--gamut--')) {
+        addTouch(d.prop, info ? info.unit : null);
+        if (!CSS_WIDE.test(d.value.trim()) && !d.important) {
+          defs.add(d.prop);
+          if (info && allBare) {
+            if (!bareDefs.has(info.unit)) bareDefs.set(info.unit, new Map());
+            const m = bareDefs.get(info.unit);
+            if (!m.has(d.prop)) m.set(d.prop, []);
+            m.get(d.prop).push({ classes: bareClasses, chain });
+          }
+        }
+      }
+      for (const m of d.value.matchAll(/style\(\s*(--gamut--[\w-]+)/g)) unsafe.add(m[1]);
+      for (const m of d.value.matchAll(/var\(\s*(--gamut--[\w-]+)\s*(,?)/g)) {
+        if (m[2] === ',') hasFallback.add(m[1]);
+        addTouch(m[1], info ? info.unit : null);
+        reads.add(m[1]);
+      }
+      const stripped = d.value.replace(/var\(\s*--gamut--[\w-]+\s*(?:,|\))/g, '');
+      for (const m of stripped.matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    });
+    if (info) ruleInfos.push({ r, info, chain, chainSet: new Set(chain), defs, reads });
+  });
+  const countIn = new Map();
+  for (const { r } of ruleInfos) {
+    for (const m of r.toString().matchAll(/--gamut--[\w-]+/g)) countIn.set(m[0], (countIn.get(m[0]) ?? 0) + 1);
+  }
+  const byBankUnit = new Map(); // bank -> Map<unit, string[]>
+  for (const [prop, unitSet] of touches) {
+    if (regs.has(prop) || unsafe.has(prop) || hasFallback.has(prop) || isPinned(prop)) continue;
+    if (unitSet.size !== 1) continue;
+    const unit = [...unitSet][0];
+    if (!unit) continue;
+    let bank = null;
+    let ok = true;
+    const bds = bareDefs.get(unit)?.get(prop) ?? [];
+    for (const ri of ruleInfos) {
+      if (ri.info.unit !== unit) continue;
+      bank = ri.info.bank;
+      if (!ri.reads.has(prop) || ri.defs.has(prop)) continue;
+      const dom = [...ri.info.classes].every((c) => bds.some((d) => d.classes.has(c) && d.chain.every((a) => ri.chainSet.has(a))));
+      if (!dom) { ok = false; break; }
+    }
+    if (!ok || !bank) continue;
+    if (!byBankUnit.has(bank)) byBankUnit.set(bank, new Map());
+    const uMap = byBankUnit.get(bank);
+    if (!uMap.has(unit)) uMap.set(unit, []);
+    uMap.get(unit).push(prop);
+  }
+  const renameByUnit = new Map();
+  for (const [bank, uMap] of byBankUnit) {
+    if (uMap.size < 2) continue;
+    for (const [unit, props] of uMap) {
+      props.sort((a, b) => (countIn.get(b) ?? 0) - (countIn.get(a) ?? 0) || (a < b ? -1 : 1));
+      const m = new Map();
+      props.forEach((p, i) => m.set(p, `--gamut--lp_${bank}_${i}`));
+      renameByUnit.set(unit, m);
+    }
+  }
+  if (!renameByUnit.size) return;
+  for (const { r, info } of ruleInfos) {
+    const map = renameByUnit.get(info.unit);
+    if (!map) continue;
+    r.walkDecls((d) => {
+      if (map.has(d.prop)) d.prop = map.get(d.prop);
+      if (d.value.includes('--gamut--')) d.value = d.value.replace(/--gamut--[\w-]+/g, (m) => map.get(m) ?? m);
+    });
+  }
+}
+
 // Deterministic Huffman- and locality-aware bijective compaction of private --gamut--* identifiers.
 export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, boost = null, pin = null } = {}) {
   const isPinnedByCaller = typeof pin === 'function' ? pin : pin ? (n) => pin.has(n) : () => false;
@@ -934,7 +1070,7 @@ export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, b
   const A1 = 'abcdefghijklmnopqrstuvwxyz0123456789', A2A = 'abcdefghijklmnopqrstuvwxyz', A2B = 'abcdefghijklmnopqrstuvwxyz0123456789';
   const score = (n, c) => (boost?.has(n) ? c * 3 : c);
   const byFreq = [...freq.entries()].sort((a, b) => score(b[0], b[1]) - score(a[0], a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  const sorted = [
+  const byHybrid = [
     ...byFreq.slice(0, A1.length).sort((a, b) => firstPos.get(a[0]) - firstPos.get(b[0])),
     ...byFreq.slice(A1.length).sort((a, b) => firstPos.get(a[0]) - firstPos.get(b[0])),
   ];
@@ -946,27 +1082,41 @@ export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, b
     idx -= m2;
     return A2A[Math.floor(idx / m2)] + A2B[Math.floor((idx % m2) / A2B.length)] + A2B[idx % A2B.length];
   };
-  const map = new Map();
-  let k = 0;
-  for (const [name] of sorted) {
-    let short;
-    do { short = `${outPrefix}${enc(k++)}`; } while (pinned.has(short));
-    map.set(name, short);
+  const applyOrder = (ordered) => {
+    const map = new Map();
+    let k = 0;
+    for (const [name] of ordered) {
+      let short;
+      do { short = `${outPrefix}${enc(k++)}`; } while (pinned.has(short));
+      map.set(name, short);
+    }
+    const renamed = css.replace(/--gamut--[a-zA-Z0-9_-]+/g, (n) => map.get(n) ?? n);
+    const { rules, tail } = topRules(renamed);
+    const propIdxs = rules.map((r, i) => (/^\s*@property\b/.test(r) ? i : -1)).filter((i) => i >= 0);
+    const propSorted = propIdxs.slice().sort((a, b) => {
+      const ra = rules[a], rb = rules[b];
+      return ra.slice(ra.indexOf('{')).localeCompare(rb.slice(rb.indexOf('{'))) || ra.localeCompare(rb);
+    });
+    const out = rules.slice();
+    propIdxs.forEach((pos, idx) => { out[pos] = rules[propSorted[idx]]; });
+    return { map, text: out.join('') + tail };
+  };
+  let best = applyOrder(byHybrid);
+  if (css.length >= 2000 && byFreq.length > A1.length) {
+    const brLen = (s) => brotliCompressSync(Buffer.from(s), { params: { [zc.BROTLI_PARAM_QUALITY]: 11 } }).length;
+    let bestBr = brLen(best.text);
+    const byFirstPos = [...freq.entries()].sort((a, b) => firstPos.get(a[0]) - firstPos.get(b[0]) || (a[0] < b[0] ? -1 : 1));
+    for (const candOrder of [byFirstPos, byFreq]) {
+      const cand = applyOrder(candOrder);
+      const sz = brLen(cand.text);
+      if (sz < bestBr) { best = cand; bestBr = sz; }
+    }
   }
   if (mapOut) {
-    for (const [k0, v0] of map) mapOut.set(k0, v0);
+    for (const [k0, v0] of best.map) mapOut.set(k0, v0);
     for (const n of pinned) if (!mapOut.has(n)) mapOut.set(n, n);
   }
-  const renamed = css.replace(/--gamut--[a-zA-Z0-9_-]+/g, (n) => map.get(n) ?? n);
-  const { rules, tail } = topRules(renamed);
-  const propIdxs = rules.map((r, i) => (/^\s*@property\b/.test(r) ? i : -1)).filter((i) => i >= 0);
-  const propSorted = propIdxs.slice().sort((a, b) => {
-    const ra = rules[a], rb = rules[b];
-    return ra.slice(ra.indexOf('{')).localeCompare(rb.slice(rb.indexOf('{'))) || ra.localeCompare(rb);
-  });
-  const out = rules.slice();
-  propIdxs.forEach((pos, idx) => { out[pos] = rules[propSorted[idx]]; });
-  return out.join('') + tail;
+  return best.text;
 }
 
 export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } = {}) {

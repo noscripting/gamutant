@@ -1,32 +1,36 @@
-/*! gamutant.css 0.0.3, contrast-score.css: the contrast-score part alone
+/*! gamutant.css 0.0.4, contrast-score.css: the contrast-score part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut--ka{syntax:'<color>';inherits:false;initial-value:color(srgb-linear 0 0 0/1)}
 @property --gamut-apca{syntax:'<number>';inherits:true;initial-value:0}
 @property --gamut-wcag{syntax:'<number>';inherits:true;initial-value:1}
 @layer gamutant{
-.gamut-contrast-score{--gamut--ka:color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color(from var(--gamut-fg,black) srgb-linear calc(.2126*r + .7152*g + .0722*b) none 0/1),color(from var(--gamut-bg,white) srgb-linear none calc(.2126*r + .7152*g + .0722*b) 0/1)) srgb-linear round(progress((max(r,g) + .05)/(min(r,g) + .05),1,21)*1023) none 0/1),color(from color(from color(from color-mix(in srgb-linear,color(from color(from var(--gamut-fg,black) srgb clamp(0,1055*r - .055,1054.9) clamp(0,1055*g - .055,1054.9) clamp(0,1055*b - .055,1054.9)/1) srgb-linear calc(1.34188e-8*r + 4.51231e-8*g + 4.55393e-9*b) none 0/1),color(from color(from var(--gamut-bg,white) srgb clamp(0,1055*r - .055,1054.9) clamp(0,1055*g - .055,1054.9) clamp(0,1055*b - .055,1054.9)/1) srgb-linear none calc(1.34188e-8*r + 4.51231e-8*g + 4.55393e-9*b) 0/1)) srgb-linear calc(r + max(0,.022 - r)*(1.198*sqrt(max(0,.022 - r)) + .0285)) calc(g + max(0,.022 - g)*(1.198*sqrt(max(0,.022 - g)) + .0285)) 0/1) srgb-linear calc((exp((.65 - .09*max(0,sign(g - r)))*log(g)) - exp((.62 - .05*max(0,sign(g - r)))*log(r)))*1.14) abs(g - r) 0/1) srgb-linear none round(progress(max(0,sign(g - .0005))*max(0,sign(abs(r) - .1))*(r - .027*sign(r))*100,-108,108)*1023) 0/1))}
+.gamut-contrast-score{--gamut--ka:color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color(from color(from var(--gamut-fg,black) srgb-linear var(--gamut--ko)) srgb-linear var(--gamut--kp) none 0/1),color(from color(from var(--gamut-bg,white) srgb-linear var(--gamut--ko)) srgb-linear none var(--gamut--kp) 0/1)) srgb-linear round(progress((max(r,g) + .05)/(min(r,g) + .05),1,21)*1023) none 0/1),color(from color(from color(from color-mix(in srgb-linear,color(from color(from color(from var(--gamut-fg,black) srgb-linear var(--gamut--ko)) srgb clamp(0,1055*r - .055,1054.9) clamp(0,1055*g - .055,1054.9) clamp(0,1055*b - .055,1054.9)/1) srgb-linear var(--gamut--kq) none 0/1),color(from color(from color(from var(--gamut-bg,white) srgb-linear var(--gamut--ko)) srgb clamp(0,1055*r - .055,1054.9) clamp(0,1055*g - .055,1054.9) clamp(0,1055*b - .055,1054.9)/1) srgb-linear none var(--gamut--kq) 0/1)) srgb-linear calc(r + max(0,.022 - r)*(1.198*sqrt(max(0,.022 - r)) + .0285)) calc(g + max(0,.022 - g)*(1.198*sqrt(max(0,.022 - g)) + .0285)) 0/1) srgb-linear calc((exp((.65 - .09*max(0,sign(g - r)))*log(g)) - exp((.62 - .05*max(0,sign(g - r)))*log(r)))*1.14) abs(g - r) 0/1) srgb-linear none round(progress(max(0,sign(g - .0005))*max(0,sign(abs(r) - .1))*(r - .027*sign(r))*100,-108,108)*1023) 0/1));--gamut--ko:clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1;--gamut--kp:calc(.2126*r + .7152*g + .0722*b);--gamut--kq:calc(1.34188e-8*r + 4.51231e-8*g + 4.55393e-9*b)}
 @supports (color:if(style(--a:b):red)){
 .gamut-contrast-score{--gamut-apca:calc(-108 + .21114*(if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(g,2))):1;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,4) - 1))):2;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,8) - 3))):4;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,16) - 7))):8;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,32) - 15))):16;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,64) - 31))):32;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,128) - 63))):64;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,256) - 127))):128;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,512) - 255))):256;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(g - 511))):512;else:0)));--gamut-wcag:calc(1 + .01955*(if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(r,2))):1;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,4) - 1))):2;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,8) - 3))):4;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,16) - 7))):8;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,32) - 15))):16;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,64) - 31))):32;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,128) - 63))):64;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,256) - 127))):128;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,512) - 255))):256;else:0) + if(style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(r - 511))):512;else:0)))}}
 @supports not (color:if(style(--a:b):red)){
-.gamut-contrast-score > :not(.gamut-contrast-score){--gamut-apca:calc(-108 + .21114*(var(--gamut--kar,0) + var(--gamut--kas,0) + var(--gamut--kat,0) + var(--gamut--kau,0) + var(--gamut--kav,0) + var(--gamut--kaw,0) + var(--gamut--kax,0) + var(--gamut--kay,0) + var(--gamut--kaz,0) + var(--gamut--ka0,0)));--gamut-wcag:calc(1 + .01955*(var(--gamut--kah,0) + var(--gamut--kai,0) + var(--gamut--kaj,0) + var(--gamut--kak,0) + var(--gamut--kal,0) + var(--gamut--kam,0) + var(--gamut--kan,0) + var(--gamut--kao,0) + var(--gamut--kap,0) + var(--gamut--kaq,0)));
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(r,2))){--gamut--kah:1}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,4) - 1))){--gamut--kai:2}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,8) - 3))){--gamut--kaj:4}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,16) - 7))){--gamut--kak:8}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,32) - 15))){--gamut--kal:16}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,64) - 31))){--gamut--kam:32}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,128) - 63))){--gamut--kan:64}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,256) - 127))){--gamut--kao:128}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,512) - 255))){--gamut--kap:256}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(r - 511))){--gamut--kaq:512}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(g,2))){--gamut--kar:1}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,4) - 1))){--gamut--kas:2}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,8) - 3))){--gamut--kat:4}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,16) - 7))){--gamut--kau:8}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,32) - 15))){--gamut--kav:16}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,64) - 31))){--gamut--kaw:32}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,128) - 63))){--gamut--kax:64}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,256) - 127))){--gamut--kay:128}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,512) - 255))){--gamut--kaz:256}
-@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(g - 511))){--gamut--ka0:512}}}}
+.gamut-contrast-score > :not(.gamut-contrast-score){--gamut-apca:calc(-108 + .21114*(var(--gamut--kak,0) + var(--gamut--kal,0) + var(--gamut--kam,0) + var(--gamut--kan,0) + var(--gamut--kao,0) + var(--gamut--kap,0) + var(--gamut--kr,0) + var(--gamut--ks,0) + var(--gamut--kaq,0) + var(--gamut--kar,0)));--gamut-wcag:calc(1 + .01955*(var(--gamut--kaa,0) + var(--gamut--kab,0) + var(--gamut--kac,0) + var(--gamut--kad,0) + var(--gamut--kae,0) + var(--gamut--kaf,0) + var(--gamut--kag,0) + var(--gamut--kah,0) + var(--gamut--kai,0) + var(--gamut--kaj,0)));
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(r,2))){--gamut--kaa:1}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,4) - 1))){--gamut--kab:2}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,8) - 3))){--gamut--kac:4}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,16) - 7))){--gamut--kad:8}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,32) - 15))){--gamut--kae:16}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,64) - 31))){--gamut--kaf:32}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,128) - 63))){--gamut--kag:64}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,256) - 127))){--gamut--kah:128}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(r,512) - 255))){--gamut--kai:256}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(r - 511))){--gamut--kaj:512}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/mod(g,2))){--gamut--kak:1}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,4) - 1))){--gamut--kal:2}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,8) - 3))){--gamut--kam:4}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,16) - 7))){--gamut--kan:8}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,32) - 15))){--gamut--kao:16}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,64) - 31))){--gamut--kap:32}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,128) - 63))){--gamut--kr:64}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,256) - 127))){--gamut--ks:128}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(mod(g,512) - 255))){--gamut--kaq:256}
+@container style(--gamut--ka:color(from var(--gamut--ka) srgb-linear r g b/calc(g - 511))){--gamut--kar:512}}}
+@container style(--gamut-target:display-p3){
+.gamut-contrast-score{--gamut--ko:clamp(0,.82246*r + .17754*g + 0*b,1) clamp(0,.033194*r + .96681*g + 0*b,1) clamp(0,.017083*r + .072397*g + .91052*b,1)/1;--gamut--kp:calc(.22898*r + .69174*g + .079287*b);--gamut--kq:calc(1.44473e-8*r + 4.36458e-8*g + 5.00267e-9*b)}}
+@container style(--gamut-target:rec2020){
+.gamut-contrast-score{--gamut--ko:clamp(0,.6274*r + .32928*g + .043313*b,1) clamp(0,.069097*r + .91954*g + .011362*b,1) clamp(0,.016391*r + .088013*g + .8956*b,1)/1;--gamut--kp:calc(.2627*r + .678*g + .059302*b);--gamut--kq:calc(1.65753e-8*r + 4.27788e-8*g + 3.74169e-9*b)}}}

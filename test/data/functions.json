@@ -225,6 +225,76 @@
   "number": true
  },
  {
+  "cls": "hdr-tone",
+  "args": [
+   "--gamut-in",
+   "--gamut-method none",
+   "--gamut-headroom none",
+   "--gamut-target none"
+  ],
+  "container": {
+   "--gamut-method": "--gamut-method",
+   "--gamut-target": "--gamut-target"
+  }
+ },
+ {
+  "cls": "zcam",
+  "args": [
+   "--gamut-in",
+   "--gamut-zcam-dj none",
+   "--gamut-zcam-dc none",
+   "--gamut-zcam-dh none",
+   "--gamut-surround none",
+   "--gamut-hdr-la none",
+   "--gamut-white none"
+  ]
+ },
+ {
+  "cls": "surround",
+  "args": [
+   "--gamut-in",
+   "--gamut-to-surround none",
+   "--gamut-to-la none",
+   "--gamut-to-white none",
+   "--gamut-zcam-mode none",
+   "--gamut-surround none",
+   "--gamut-hdr-la none",
+   "--gamut-white none"
+  ]
+ },
+ {
+  "cls": "hk-match",
+  "args": [
+   "--gamut-in",
+   "--gamut-hk-ref none",
+   "--gamut-hk-j none",
+   "--gamut-hk-strength none"
+  ]
+ },
+ {
+  "cls": "cam16-vc",
+  "args": [
+   "--gamut-in",
+   "--gamut-to-surround none",
+   "--gamut-to-la none",
+   "--gamut-to-white none",
+   "--gamut-surround none",
+   "--gamut-hdr-la none",
+   "--gamut-white none"
+  ]
+ },
+ {
+  "cls": "hct-vc",
+  "args": [
+   "--gamut-hct-h none",
+   "--gamut-hct-c none",
+   "--gamut-hct-t none",
+   "--gamut-surround none",
+   "--gamut-hdr-la none",
+   "--gamut-white none"
+  ]
+ },
+ {
   "cls": "minde-3d",
   "args": [
    "--gamut-in",
@@ -234,9 +304,7 @@
  {
   "cls": "ciede2000-fit",
   "args": [
-   "--gamut-c2k-l",
-   "--gamut-c2k-c",
-   "--gamut-c2k-h"
+   "--gamut-in"
   ]
  },
  {
@@ -289,25 +357,19 @@
  {
   "cls": "lut-filmic",
   "args": [
-   "--gamut-lut-r",
-   "--gamut-lut-g",
-   "--gamut-lut-b"
+   "--gamut-in"
   ]
  },
  {
   "cls": "lut-cine",
   "args": [
-   "--gamut-lut-r",
-   "--gamut-lut-g",
-   "--gamut-lut-b"
+   "--gamut-in"
   ]
  },
  {
   "cls": "lut-kodak",
   "args": [
-   "--gamut-lut-r",
-   "--gamut-lut-g",
-   "--gamut-lut-b"
+   "--gamut-in"
   ]
  },
  {
@@ -396,5 +458,19 @@
   ],
   "out": "--gamut-wcag",
   "number": true
+ },
+ {
+  "cls": "soft-proof",
+  "args": [
+   "--gamut-in",
+   "--gamut-gcr none",
+   "--gamut-tac none",
+   "--gamut-bpc none",
+   "--gamut-paper-sim none",
+   "--gamut-press: fogra39"
+  ],
+  "container": {
+   "--gamut-press": "--gamut-press"
+  }
  }
 ]

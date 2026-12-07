@@ -81,6 +81,8 @@ const P3_TO_SRGB = mul3(inv3(LINEAR_TO_XYZ.srgb), LINEAR_TO_XYZ['display-p3']);
 const REC_TO_SRGB = mul3(inv3(LINEAR_TO_XYZ.srgb), LINEAR_TO_XYZ.rec2020);
 const SRGB_TO_P3 = mul3(inv3(LINEAR_TO_XYZ['display-p3']), LINEAR_TO_XYZ.srgb);
 const SRGB_TO_REC = mul3(inv3(LINEAR_TO_XYZ.rec2020), LINEAR_TO_XYZ.srgb);
+const SRGB_TO_A98 = mul3(inv3(LINEAR_TO_XYZ['a98-rgb']), LINEAR_TO_XYZ.srgb);
+const SRGB_TO_PRO = mul3(inv3(LINEAR_TO_XYZ['prophoto-rgb']), LINEAR_TO_XYZ.srgb);
 const XYZ_TO_LMS = [[0.8190224379967030, 0.3619062600528904, -0.1288737815209879], [0.0329836539323885, 0.9292868615863434, 0.0361446663506424], [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]];
 const LMS_TO_OKLAB = [[0.2104542683093140, 0.7936177747023054, -0.0040720430116193], [1.9779985324311684, -2.4285922420485799, 0.4505937096174110], [0.0259040424655478, 0.7827717124575296, -0.8086757549230774]];
 const exactOklab3D = (dest, rgbSrgbLin) => {
@@ -283,6 +285,18 @@ ${GMA_P3_IN.map((c, i) => `
   <i id="cmr0" class="gamut-cam16-fit" style="--gamut-in:color(xyz-d65 0.9 0.1 0.05);color:color(from var(--gamut-out) srgb-linear r g b)"></i>
   <ul style="--gamut-in:#ff0000"><li id="p7" class="gamut-palette-step" style="--gamut-tone:50;color:color(from var(--gamut-out) srgb r g b)"></li></ul>
 </div>
+<div style="--gamut-target:a98-rgb">
+  <i id="m3a0" class="gamut-minde-3d" style="--gamut-in:${GMA_REC_IN[0].css};color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="c2a0" class="gamut-ciede2000-fit" style="--gamut-in:${GMA_REC_IN[0].css};color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="cma0" class="gamut-cam16-fit" style="--gamut-in:${GMA_REC_IN[0].css};color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="ha0" class="gamut-hct" style="--gamut-hct-h:142;--gamut-hct-c:115;--gamut-hct-t:70;color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+</div>
+<div style="--gamut-target:prophoto-rgb">
+  <i id="m3pr0" class="gamut-minde-3d" style="--gamut-in:color(xyz-d65 0.9 0.1 0.05);color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="c2pr0" class="gamut-ciede2000-fit" style="--gamut-in:color(xyz-d65 0.9 0.1 0.05);color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="cmpr0" class="gamut-cam16-fit" style="--gamut-in:color(xyz-d65 0.9 0.1 0.05);color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+  <i id="hpr0" class="gamut-hct" style="--gamut-hct-h:142;--gamut-hct-c:140;--gamut-hct-t:70;color:color(from var(--gamut-out) srgb-linear r g b)"></i>
+</div>
 ${HCT_WIDE_CASES.map(([tgt, h, c, t], i) => `<div style="--gamut-target:${tgt}"><i id="hw${i}" class="gamut-hct" style="--gamut-hct-h:${h};--gamut-hct-c:${c};--gamut-hct-t:${t};color:color(from var(--gamut-out) srgb-linear r g b)"></i></div>`).join('')}
 </body>`;
 
@@ -324,6 +338,8 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (eng)
         cmp: Array.from({ length: nRec }, (_, i) => c(`cmp${i}`)),
         cmr0: c('cmr0'),
         p7: c('p7'),
+        a98: { m3: c('m3a0'), c2: c('c2a0'), cm: c('cma0'), h: c('ha0') },
+        pro: { m3: c('m3pr0'), c2: c('c2pr0'), cm: c('cmpr0'), h: c('hpr0') },
         hw: Array.from({ length: nHct }, (_, i) => c(`hw${i}`)),
       };
     }, { nLut: LUT_COLORS.length, nKm: KM6_CASES.length, nP3: GMA_P3_IN.length, nRec: GMA_REC_IN.length, nHct: HCT_WIDE_CASES.length });
@@ -371,6 +387,18 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (eng)
     });
     const cmrGot = mv(SRGB_TO_REC, parseLin(data.cmr0));
     if (cmrGot.some((v) => !Number.isFinite(v) || v < -0.01 || v > 1.01)) bad.push(`cam16-rec2020 out of bounds ${cmrGot}`);
+    // 5-gamut a98-rgb & prophoto-rgb verification across minde-3d, ciede2000-fit, cam16-fit, and hct
+    const eM3a = byteDiff(mv(SRGB_TO_A98, parseLin(data.a98.m3)), exactOklab3D('a98-rgb', GMA_REC_IN[0].rgbS));
+    const eC2a = byteDiff(mv(SRGB_TO_A98, parseLin(data.a98.c2)), exactMinDe2000('a98-rgb', labOfLinear('srgb', GMA_REC_IN[0].rgbS)).x);
+    const eCma = byteDiff(mv(SRGB_TO_A98, parseLin(data.a98.cm)), exactCam16Ucs('a98-rgb', GMA_REC_IN[0].rgbS));
+    const eHa = byteDiff(mv(SRGB_TO_A98, parseLin(data.a98.h)), exactWideHct('a98-rgb', 142, 115, 70));
+    if (eM3a > 0.5 || eC2a > 1.1 || eCma > 0.15 || eHa > 1.2) {
+      bad.push(`a98-rgb m3=${eM3a.toFixed(2)} c2=${eC2a.toFixed(2)} cam=${eCma.toFixed(2)} hct=${eHa.toFixed(2)}`);
+    }
+    for (const [k, raw] of Object.entries(data.pro)) {
+      const pGot = mv(SRGB_TO_PRO, parseLin(raw));
+      if (pGot.some((v) => !Number.isFinite(v) || v < -0.02 || v > 1.02)) bad.push(`prophoto-rgb[${k}] out of bounds ${pGot}`);
+    }
 
     // P7 invariant: .gamut-palette-step stays sRGB under --gamut-target: rec2020
     const p7Got = parseLin(data.p7).map((v) => v * 255), p7Ref = srgbHctTone(27.408, 113.357, 50);

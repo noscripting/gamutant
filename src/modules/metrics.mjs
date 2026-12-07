@@ -6,7 +6,9 @@
 //   - directly on the element itself (and inside @function) where CSS if() parses
 //   - on ::before (with WebKit 0-frame anchor resume) and child elements via @container style() across all 3 engines.
 import { NOT_IF_SUPPORTS, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP, evalApcaLc } from './common.mjs';
-import { compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr } from './part-ir.mjs';
+import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
+import { dot3 } from './ir.mjs';
+import { compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const G7 = 6103515625; // 25^7
@@ -183,15 +185,16 @@ function deltaEIr({ useFn = false } = {}) {
   const de00Alpha = `lab(from color-mix(in lab, ${tlExpr}, ${ch2}) 0 0 0 / calc(sqrt(max(0, a * a + b)) / 128))`;
   const okDiff = `color-mix(in oklab, oklab(from ${A} l a b / 1), oklab(from ${B} calc(1 - l) calc(-1 * a) calc(-1 * b) / 1))`;
   const deOkAlpha = `oklab(from ${okDiff} 0 0 0 / calc(hypot(l - .5, a, b) / .7))`;
-  const resSpace = useFn ? 'srgb-linear' : 'xyz';
-  const [l0, l1, l2] = useFn ? ['r', 'g', 'b'] : ['x', 'y', 'z'];
+  const resSpace = 'srgb-linear';
+  const resName = `${pre}res`;
+  const [l0, l1, l2] = ['r', 'g', 'b'];
   const rLane = `color(from ${de00Alpha} ${resSpace} round(alpha * 2047, 1) none 0 / 1)`;
   const gLane = `color(from ${deOkAlpha} ${resSpace} none round(alpha * 255, 1) 0 / 1)`;
   const bLane = `color(from lab(from ${v('dl')} 0 0 0 / calc(b / 80)) ${resSpace} none none calc(2 * round(alpha * 255, 1)) / 1)`;
   const resExpr = `color-mix(in ${resSpace}, color-mix(in ${resSpace}, ${rLane}, ${gLane}), ${bLane})`;
   const rb = emitBitReadback({
     cls: '.delta-e',
-    resVar: v('res'),
+    resVar: `var(${resName})`,
     space: resSpace,
     useFn,
     specs: [
@@ -210,13 +213,13 @@ function deltaEIr({ useFn = false } = {}) {
     { name: `${pre}dl`, expr: dlExpr },
     { name: `${pre}cs`, expr: csExpr },
     { name: `${pre}tr`, expr: trExpr },
-    { name: `${pre}res`, expr: resExpr },
+    { name: resName, expr: resExpr },
   ];
-  return { pre, baseSteps, rb };
+  return { pre, resName, resSpace, baseSteps, rb };
 }
 
 export function deltaEPart({ useFn = false } = {}) {
-  const { pre, baseSteps, rb } = deltaEIr({ useFn });
+  const { resName, resSpace, baseSteps, rb } = deltaEIr({ useFn });
   return compilePartClass(schedulePartIr({
     name: 'delta-e',
     publicRegisters: [
@@ -225,7 +228,7 @@ export function deltaEPart({ useFn = false } = {}) {
       { name: '--gamut-de76', syntax: '<number>', inherits: true, initial: '0' },
     ],
     registers: [
-      { name: `${pre}res`, syntax: '<color>', initial: `color(${useFn ? 'srgb-linear' : 'xyz'} 0 0 0 / 1)`, pin: true },
+      { name: resName, syntax: '<color>', initial: `color(${resSpace} 0 0 0 / 1)`, pin: true },
     ],
     steps: [
       ...baseSteps,
@@ -236,18 +239,50 @@ export function deltaEPart({ useFn = false } = {}) {
   }));
 }
 
+const mul3M = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+const inv3M = (m) => {
+  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [[A / det, (c * h - b * i) / det, (b * f - c * e) / det], [B / det, (a * i - c * g) / det, (c * d - a * f) / det], [C / det, (b * g - a * h) / det, (a * e - b * d) / det]];
+};
+const CS_X2S = inv3M(LINEAR_TO_XYZ.srgb);
+const r6M = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(6));
+function contrastTargetDecls(dest, pre) {
+  const isSrgb = dest === 'srgb';
+  const D2X = LINEAR_TO_XYZ[dest];
+  const IN = isSrgb ? null : inv3M(mul3M(CS_X2S, D2X));
+  const Y = isSrgb ? WCAG_WEIGHTS : D2X[1].map(r6M);
+  const YAP = isSrgb ? APCA_WEIGHTS : D2X[1];
+  const apSc = YAP.map((w) => +(w / (1000 ** 2.4)).toPrecision(6));
+  return {
+    [`${pre}in`]: isSrgb ? 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1' : `${IN.map((row) => `clamp(0, ${dot3(row.map(r6M), ['r', 'g', 'b'])}, 1)`).join(' ')} / 1`,
+    [`${pre}yw0`]: `calc(${dot3(Y, ['r', 'g', 'b'])})`,
+    [`${pre}ya0`]: `calc(${dot3(apSc, ['r', 'g', 'b'])})`,
+  };
+}
+
 function contrastScoreIr({ useFn = false } = {}) {
   const pre = '--gamut--cs-';
   const v = (k) => `var(${pre}${k})`;
   const FG = 'var(--gamut-fg, black)', BG = 'var(--gamut-bg, white)';
-  const yWcag = `(${WCAG_WEIGHTS[0]} * r + ${WCAG_WEIGHTS[1]} * g + ${WCAG_WEIGHTS[2]} * b)`;
-  const ywExpr = `color-mix(in srgb-linear, color(from ${FG} srgb-linear calc(${yWcag}) none 0 / 1), color(from ${BG} srgb-linear none calc(${yWcag}) 0 / 1))`;
-  const apcaScaled = APCA_WEIGHTS.map((w) => +(w / (1000 ** 2.4)).toPrecision(6));
-  const yApcaRaw = `(${apcaScaled[0]} * r + ${apcaScaled[1]} * g + ${apcaScaled[2]} * b)`;
+  const tSrgb = contrastTargetDecls('srgb', pre);
+  const tP3 = contrastTargetDecls('display-p3', pre);
+  const tRec = contrastTargetDecls('rec2020', pre);
+  const targetSteps = useFn
+    ? Object.keys(tSrgb).map((name) => ({ name, expr: selectIf('--gamut-target', [['srgb', tSrgb[name]], ['display-p3', tP3[name]], ['rec2020', tRec[name]]], 'srgb') }))
+    : Object.entries(tSrgb).map(([name, expr]) => ({ name, expr }));
+  const targetBlocks = useFn ? [] : [
+    { at: '@container style(--gamut-target: display-p3)', rules: [{ selector: '.contrast-score', decls: Object.entries(tP3).map(([name, expr]) => ({ name, expr })) }] },
+    { at: '@container style(--gamut-target: rec2020)', rules: [{ selector: '.contrast-score', decls: Object.entries(tRec).map(([name, expr]) => ({ name, expr })) }] },
+  ];
+  const fgLin = `color(from ${FG} srgb-linear ${v('in')})`;
+  const bgLin = `color(from ${BG} srgb-linear ${v('in')})`;
+  const ywExpr = `color-mix(in srgb-linear, color(from ${v('fg')} srgb-linear ${v('yw0')} none 0 / 1), color(from ${v('bg')} srgb-linear none ${v('yw0')} 0 / 1))`;
   const softCh = (ch) => `(${ch} + max(0, ${APCA_SOFT_CLAMP.threshold} - ${ch}) * (1.198 * sqrt(max(0, ${APCA_SOFT_CLAMP.threshold} - ${ch})) + 0.0285))`;
   const scaledSrgb = (src) => `color(from ${src} srgb clamp(0, 1055 * r - 0.055, 1054.945) clamp(0, 1055 * g - 0.055, 1054.945) clamp(0, 1055 * b - 0.055, 1054.945) / 1)`;
-  const yaFg = `color(from ${scaledSrgb(FG)} srgb-linear calc(${yApcaRaw}) none 0 / 1)`;
-  const yaBg = `color(from ${scaledSrgb(BG)} srgb-linear none calc(${yApcaRaw}) 0 / 1)`;
+  const yaFg = `color(from ${scaledSrgb(v('fg'))} srgb-linear ${v('ya0')} none 0 / 1)`;
+  const yaBg = `color(from ${scaledSrgb(v('bg'))} srgb-linear none ${v('ya0')} 0 / 1)`;
   const yaExpr = `color(from color-mix(in srgb-linear, ${yaFg}, ${yaBg}) srgb-linear calc(${softCh('r')}) calc(${softCh('g')}) 0 / 1)`;
   const wcagNorm = `progress((max(r, g) + 0.05) / (min(r, g) + 0.05), 1, 21)`;
   const isBow = 'clamp(0, sign(g - r), 1)';
@@ -267,15 +302,18 @@ function contrastScoreIr({ useFn = false } = {}) {
     ],
   });
   const baseSteps = [
+    ...targetSteps,
+    { name: `${pre}fg`, expr: fgLin },
+    { name: `${pre}bg`, expr: bgLin },
     { name: `${pre}yw`, expr: ywExpr },
     { name: `${pre}ya`, expr: yaExpr },
     { name: `${pre}res`, expr: resExpr },
   ];
-  return { pre, baseSteps, rb };
+  return { pre, baseSteps, rb, targetBlocks };
 }
 
 export function contrastScorePart({ useFn = false } = {}) {
-  const { pre, baseSteps, rb } = contrastScoreIr({ useFn });
+  const { pre, baseSteps, rb, targetBlocks } = contrastScoreIr({ useFn });
   return compilePartClass(schedulePartIr({
     name: 'contrast-score',
     publicRegisters: [
@@ -290,7 +328,7 @@ export function contrastScorePart({ useFn = false } = {}) {
       ...rb.ifDecls.map((s) => ({ ...s, when: 'if' })),
     ],
     skipOutDecl: true,
-    blocks: rb.fallbackBlocks,
+    blocks: [...rb.fallbackBlocks, ...targetBlocks],
   }));
 }
 

@@ -47,8 +47,9 @@ const DISJOINT = {
   'extract-24': [['--gamut-in: rgb(210 90 45)', '--gamut-in: rgb(30 140 220)'], ['child:--gamut-r', 'child:--gamut-g', 'child:--gamut-b']],
   'color-equal': [['--gamut-equal-a: red; --gamut-equal-b: rgb(255 0 0)', '--gamut-equal-a: red; --gamut-equal-b: blue'], ['child:--gamut-equal']],
   pipe: [['--gamut-pipe-in: oklch(0.75 0.35 145)', '--gamut-pipe-in: color(display-p3 1 0.1 0.05)'], ['--gamut-pipe-out']],
+  'pipe-v2': [['--gamut-pipe-in: oklch(0.75 0.35 145); --gamut-op-1: var(--gamut-op-fit-srgb); --gamut-op-2: var(--gamut-op-relight-a)', '--gamut-pipe-in: color(display-p3 1 0.1 0.05); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb)'], ['--gamut-pipe-out']],
 };
-// Remaining 14 --gamut-out writers and 2 --gamut-text writers tested across PRIMARY_CTX so all 45 of 45 pure-CSS parts are FL4-verified.
+// Remaining --gamut-out writers and --gamut-text writers tested across PRIMARY_CTX so 100% of pure-CSS parts are FL4-verified.
 const W_EXT = {
   'brand-repair': ['--gamut-in: #ef4444; --gamut-bg: #0f172a; --gamut-peer: #3b82f6; --gamut-lc: 60', '--gamut-in: #10b981; --gamut-bg: #f8fafc; --gamut-lc: 75'],
   'paint-unmix': ['--gamut-in: #2d6a4f; --gamut-p1: #002185; --gamut-p2: #fcd300; --gamut-p3: #ff2702; --gamut-p4: #ffffff', '--gamut-in: #7b2cbf; --gamut-p1: #002185; --gamut-p2: #ff2702; --gamut-p3: #ffffff'],
@@ -65,6 +66,15 @@ const W_EXT = {
   'cvd-sim': ['--gamut-in: #ef4444; --gamut-cvd: deutan', '--gamut-in: #22c55e; --gamut-cvd: protan; --gamut-severity: 0.7'],
   adapt: ['--gamut-in: #e07040; --gamut-from: d65; --gamut-to: d50', '--gamut-in: #4080e0; --gamut-from: a; --gamut-to: d65'],
   hct: ['--gamut-hct-h: 25; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 240; --gamut-hct-c: 45; --gamut-hct-t: 75'],
+  'target-fit': ['--gamut-in: oklch(0.75 0.35 145); --gamut-target: srgb', '--gamut-in: color(rec2020 0.9 0.2 0.1); --gamut-target: display-p3'],
+  'hdr-tone': ['--gamut-in: color(srgb-linear 2.5 0.8 0.2); --gamut-headroom: 1', '--gamut-in: color(srgb-linear 4 1.5 0.4); --gamut-headroom: 2'],
+  zcam: ['--gamut-in: #3b82f6; --gamut-zcam-dj: 5', '--gamut-in: #ef4444; --gamut-zcam-dh: 15'],
+  surround: ['--gamut-in: #3b82f6; --gamut-to-surround: dark', '--gamut-in: #10b981; --gamut-to-surround: dim'],
+  'dark-adapt': ['--gamut-in: #3b82f6', '--gamut-in: #f59e0b'],
+  'hk-match': ['--gamut-in: #ef4444; --gamut-hk-ref: #94a3b8', '--gamut-in: #3b82f6; --gamut-hk-j: 60'],
+  'cam16-vc': ['--gamut-in: #3b82f6; --gamut-to-surround: dim', '--gamut-in: #ef4444; --gamut-to-surround: dark'],
+  'hct-vc': ['--gamut-hct-h: 25; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 240; --gamut-hct-c: 45; --gamut-hct-t: 75'],
+  'soft-proof': ['--gamut-in: #ff2040; --gamut-gcr: 0.5', '--gamut-in: #00d0ff; --gamut-tac: 2.8'],
 };
 const O_EXT = {
   'apca-text': [['--gamut-bg: #1e293b; --gamut-fg: #94a3b8; --gamut-lc: 75', '--gamut-bg: #f8fafc; --gamut-fg: #64748b; --gamut-lc: 60'], ['--gamut-text']],
@@ -105,7 +115,7 @@ for (const [ai, a] of baseNames.entries()) for (const b of baseNames.slice(ai + 
 if (PRIMARY_CTX.has(ctx)) {
   const djPairs = [];
   for (const a of primaryWriters) for (const b of disjointNames) djPairs.push([a, b]);
-  for (let i = 0; i < disjointNames.length; i++) for (let j = i + 1; j < disjointNames.length; j++) djPairs.push([disjointNames[i], disjointNames[j]]);
+  for (let i = 0; i < disjointNames.length; i++) for (let j = i + 1; j < disjointNames.length; j++) if (group(disjointNames[i]) !== group(disjointNames[j])) djPairs.push([disjointNames[i], disjointNames[j]]);
   // Pair every extended --gamut-out writer with readable-text, contrast-color, fit-gradient, bt2390-pq, delta-e
   // and every extended --gamut-text writer (apca-text, wcag-cvd) with primary --gamut-out writers + disjoint parts.
   for (const w of Object.keys(W_EXT)) {

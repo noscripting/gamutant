@@ -10,7 +10,7 @@ import { linkSheet } from './css-linker.mjs';
 import {
   colocateFitGradient, inlineSingleUse, inlineSingleUseFn, colocateShared,
   mergeReadbackContainers, coalesceSupports, mergeSameSelectorRules, pruneDeadPrivates, pruneDeadFunctions,
-  hoistProperties, minifyAst, compactFnLocals, compactPrivates, wrapInLayer,
+  hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, wrapInLayer,
 } from './build-passes.mjs';
 
 const req = createRequire(import.meta.url);
@@ -113,11 +113,12 @@ function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pi
   }
   const postRoot = postcss.parse(css);
   mergeSameSelectorRules(postRoot);
-  inlineSingleUse(postRoot, { maxNet: 80, maxLen2: 360, maxLen3: 160, allowCrossRule: true });
+  inlineSingleUse(postRoot, { maxNet: 900, maxLen: 600, maxLen2: 1400, maxLen3: 800, allowCrossRule: true });
   pruneDeadPrivates(postRoot);
   minifyAst(postRoot);
   css = postRoot.toString().replace(/\n\s*\n/g, '\n').trim();
   const hopRoot = postcss.parse(optimizeAstAndHops(css).css);
+  poolPrivateLocals(hopRoot, exclusiveGroupsFor(css), { pin });
   minifyAst(hopRoot);
   css = hopRoot.toString().replace(/\n\s*\n/g, '\n').trim();
   if (css === body || !recompact) return css;

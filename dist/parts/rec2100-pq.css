@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.3, rec2100-pq.css: the rec2100-pq part alone
+/*! gamutant.css 0.0.4, rec2100-pq.css: the rec2100-pq part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
@@ -6,7 +6,6 @@
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-rec2100-pq{--gamut--v0:color(xyz-d65 var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--sx) xyz-d65 calc(.63696*x + .14462*y + .16888*z) calc(.2627*x + .678*y + .059302*z) calc(.028073*y + 1.061*z)/alpha)}
-.gamut-rec2100-pq{--gamut--sy:color(from color(from color(from var(--gamut--sz) xyz-d65 calc(sign(x)*exp(var(--gamut--s0)*log(max(1e-30,abs(x)))) - 1) calc(sign(y)*exp(var(--gamut--s0)*log(max(1e-30,abs(y)))) - 1) calc(sign(z)*exp(var(--gamut--s0)*log(max(1e-30,abs(z)))) - 1)/alpha) xyz-d65 calc(max(var(--gamut--s1),21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(var(--gamut--s1),21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(var(--gamut--s1),21/128 + z)/max(1e-9,21/128 - 299/16*z))/alpha) xyz-d65 calc(sign(x)*exp(8192/1305*log(max(1e-30,abs(x))))*10000/203) calc(sign(y)*exp(8192/1305*log(max(1e-30,abs(y))))*10000/203) calc(sign(z)*exp(8192/1305*log(max(1e-30,abs(z))))*10000/203)/alpha)}
-.gamut-rec2100-pq{--gamut--sx:var(--gamut--sy);--gamut--sz:var(--gamut--v0)}
-.gamut-rec2100-pq{--gamut--s0:(32/2523);--gamut--s1:0}}
+.gamut-rec2100-pq{--gamut--v0:color(xyz-d65 var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--sa) xyz-d65 calc(.63696*x + .14462*y + .16888*z) calc(.2627*x + .678*y + .059302*z) calc(.028073*y + 1.061*z)/alpha)}
+.gamut-rec2100-pq{--gamut--sa:color(from color(from color(from var(--gamut--sal) xyz-d65 calc(sign(x)*exp(var(--gamut--sm)*log(max(1e-30,abs(x)))) - 1) calc(sign(y)*exp(var(--gamut--sm)*log(max(1e-30,abs(y)))) - 1) calc(sign(z)*exp(var(--gamut--sm)*log(max(1e-30,abs(z)))) - 1)/alpha) xyz-d65 calc(max(var(--gamut--sn),21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(var(--gamut--sn),21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(var(--gamut--sn),21/128 + z)/max(1e-9,21/128 - 299/16*z))/alpha) xyz-d65 calc(sign(x)*exp(8192/1305*log(max(1e-30,abs(x))))*10000/203) calc(sign(y)*exp(8192/1305*log(max(1e-30,abs(y))))*10000/203) calc(sign(z)*exp(8192/1305*log(max(1e-30,abs(z))))*10000/203)/alpha);--gamut--sal:var(--gamut--v0)}
+.gamut-rec2100-pq{--gamut--sm:(32/2523);--gamut--sn:0}}

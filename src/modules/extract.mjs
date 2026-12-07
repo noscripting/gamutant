@@ -88,12 +88,7 @@ export function extractPart() {
   const qhBits = {};
   for (const c of ['x', 'y', 'z']) {
     reg(`--gamut--cx-p2${c}`, '<number>', false, 0);
-    const seTerms = [];
-    for (let j = 0; j < 8; j++) {
-      const ref = digit(`${c}s${j}`, '--gamut--cx-p1', c, j, 1, 'xyz', false, 1 / (2 ** j));
-      seTerms.push(j === 0 ? ref : `${2 ** j} * ${ref}`);
-    }
-    const seBits = seTerms.join(' + ');
+    const seBits = digitsRange(`${c}s`, '--gamut--cx-p1', c, 0, 8, 'xyz', false, 1);
     qhBits[c] = c === 'y'
       ? [digitsRange('yh', '--gamut--cx-p2', 'y', 0, 6, 'xyz', false), digitsRange('yh', '--gamut--cx-p2', 'y', 6, 12, 'xyz', false)]
       : digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
@@ -101,7 +96,7 @@ export function extractPart() {
     readNoIf.push(
       { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits})` },
       { name: `--gamut--cx-E${c}`, expr: `mod(var(--gamut--cx-p2${c}), 128)` },
-      { name: `--gamut--cx-sg${c}`, expr: `var(--gamut--cx-b${c}s7, 0)` },
+      { name: `--gamut--cx-sg${c}`, expr: `mod(round(down, var(--gamut--cx-p2${c}) / 128, 1), 2)` },
       { name: `--gamut--cx-ql${c}`, expr: `round(down, var(--gamut--cx-p2${c}) / 256, 1)` },
     );
   }
@@ -129,42 +124,17 @@ export function extractPart() {
     { name: '--gamut--cx-s', expr: `color(from var(--gamut--cx-in-s) srgb ${S8.map((c) => `clamp(0, round(${c} * 255), 255)`).join(' ')} / ${s8Flag})` },
   ];
   // the numbers' spaces, from x, y, z (raw expressions, so each output is one calc() in doubles)
-  // --gamut-x/y/z and --gamut--cx-x0{x,y,z}: exact 2^(2^j) bit-weight products on existing b{c}s0..b{c}s7 (0 ULP, 0 pow(), 0 extra @property).
-  const expAll = (c) => `sign(var(--gamut--cx-E${c})) * (1 - 2 * var(--gamut--cx-sg${c})) * (1 + var(--gamut--cx-b${c}s0, 0)) * (1 + 3 * var(--gamut--cx-b${c}s1, 0)) * (1 + 15 * var(--gamut--cx-b${c}s2, 0)) * (1 + 255 * var(--gamut--cx-b${c}s3, 0)) * (1 + 65535 * var(--gamut--cx-b${c}s4, 0)) * (1 + 4294967295 * var(--gamut--cx-b${c}s5, 0)) * (5.421010862427522e-20 + var(--gamut--cx-b${c}s6, 0))`;
+  const expAll = (c) => `sign(var(--gamut--cx-E${c})) * (1 - 2 * var(--gamut--cx-sg${c})) * pow(2, var(--gamut--cx-E${c}) - 64)`;
   const X24 = ['x', 'y', 'z'].map((c) => `(${expAll(c)} * (1 + (var(--gamut--cx-qh${c}) * 2048 + var(--gamut--cx-ql${c})) / 8388608))`);
-  // 8-bit sRGB linear light (t^2.4 = t^2 * t^0.4):
-  //   - --gamut--cx-e8{r,g,b} uses native exp(2.4 * log(...)) for all 13 space outputs (tiny varBytes);
-  //   - --gamut--cx-l8{r,g,b} packs 0..9999 seeds y0 = (e8 / t^2 - 0.38) * 16127 into existing qa/qb (<= 999,999, exact
-  //     6-digit <number> serialization, 0 extra @property) and refines by 1 pure-arithmetic Halley step (maxAbs <= 4.8e-14).
-  const l8Y0 = {
-    r: '(0.38 + mod(var(--gamut--cx-qa), 10000) / 16127)',
-    g: '(0.38 + (round(down, var(--gamut--cx-qa) / 10000, 1) + 100 * round(down, var(--gamut--cx-qb) / 10000, 1)) / 16127)',
-    b: '(0.38 + mod(var(--gamut--cx-qb), 10000) / 16127)',
-  };
-  const l8Decls = [
-    ...S8.flatMap((c) => {
-      const n = `var(--gamut--cx-8${c})`, t = `var(--gamut--cx-t8${c})`, e = `var(--gamut--cx-e8${c})`;
-      return [
-        { name: `--gamut--cx-t8${c}`, expr: `((${n} + 14.025) / 269.025)` },
-        { name: `--gamut--cx-e8${c}`, expr: `calc(clamp(0, 11 - ${n}, 1) * ${n} / 3294.6 + clamp(0, ${n} - 10, 1) * exp(2.4 * log(${t})))` },
-        { name: `--gamut--cx-q8${c}`, expr: `clamp(0, round((${e} / (${t} * ${t}) - 0.38) * 16127, 1), 9999)` },
-      ];
-    }),
-    { name: '--gamut--cx-qa', expr: 'calc(var(--gamut--cx-q8r) + 10000 * mod(var(--gamut--cx-q8g), 100))' },
-    { name: '--gamut--cx-qb', expr: 'calc(var(--gamut--cx-q8b) + 10000 * round(down, var(--gamut--cx-q8g) / 100, 1))' },
-    ...S8.flatMap((c) => {
-      const n = `var(--gamut--cx-8${c})`, t = `var(--gamut--cx-t8${c})`, y = `var(--gamut--cx-y8${c})`;
-      return [
-        { name: `--gamut--cx-y8${c}`, expr: l8Y0[c] },
-        { name: `--gamut--cx-l8${c}`, expr: `calc(clamp(0, 11 - ${n}, 1) * ${n} / 3294.6 + clamp(0, ${n} - 10, 1) * ${t} * ${t} * ${y} * (1.5 - 2.5 / (3 + 2 * ${t} * ${t} / (${y} * ${y} * ${y} * ${y} * ${y}))))` },
-      ];
-    }),
-  ];
+  // 8-bit sRGB linear light via exact native pow((n + 14.025) / 269.025, 2.4) (strictly positive base >= 0.052 -> exact across all 3 engines + CSSMATH).
+  const l8Decls = S8.map((c) => {
+    const n = `var(--gamut--cx-8${c})`;
+    return { name: `--gamut--cx-e8${c}`, expr: `calc(clamp(0, 11 - ${n}, 1) * ${n} / 3294.6 + clamp(0, ${n} - 10, 1) * pow((${n} + 14.025) / 269.025, 2.4))` };
+  });
   // a matrix's zero terms left out and its ones written as the value alone
   const mul = (M, v) => M.map((r) => `(${r.flatMap((m, i) => (m === 0 ? [] : [m === 1 ? v[i] : `${m} * ${v[i]}`])).join(' + ').replace(/\+ -/g, '- ')})`);
-  // Continuous join at exact intersection x = 0.003130668442500563 (12.92 * x === 1.055 * x^(5/12) - 0.055):
-  // exact (0 jump) for all |v| <= 0.003130668 and all |v| >= 0.0031308, dropping 1 abs(v) ref (-25% varBytes) and 0 sign().
-  const gamExp = (v) => `(sign(${v}) * (12.92 * min(abs(${v}), 0.003130668442500563) + 1.055 * exp(5 / 12 * log(max(0.003130668442500563, abs(${v})))) - 0.09544823627710727))`;
+  // Continuous join at exact intersection x = 0.003130668442500563 (12.92 * x === 1.055 * x^(5/12) - 0.055)
+  const gamExp = (v) => `(sign(${v}) * (12.92 * min(abs(${v}), 0.003130668442500563) + 1.055 * pow(max(0.003130668442500563, abs(${v})), 5 / 12) - 0.09544823627710727))`;
   const hue = (b, a) => `mod(atan2(${b}, ${a}) / 1deg + 360, 360)`;
   const LIN_SRGB = [['25662 / 7918', '-12173 / 7918', '-3948 / 7918'], ['-851781 / 878810', '1648619 / 878810', '36519 / 878810'], ['705 / 12673', '-2585 / 12673', '13395 / 12673']];
   const LIN_P3 = [['892248 / 357830', '-333277 / 357830', '-144102 / 357830'], ['-29704 / 35810', '63121 / 35810', '846 / 35810'], ['23688 / 660830', '-50337 / 660830', '632338 / 660830']];
@@ -174,27 +144,24 @@ export function extractPart() {
   const D50 = ['(3457 / 3585)', 1, '(2958 / 3585)'];
   // Keep every numerator/denominator < 2^24 (exact in Firefox f32) via /100 common scaling.
   const LIN_2020 = [['307574.11 / 179171', '-63725.89 / 179171', '-45395.89 / 179171'], ['-197659.91 / 296482', '479257.59 / 296482', '4675.09 / 296482'], ['7925.61 / 449301.25', '-19216.89 / 449301.25', '423288.11 / 449301.25']];
-  const LIN_A98 = [['1829569 / 896150', '-506331 / 896150', '-308931 / 896150'], [-851781 / 878810, 1648619 / 878810, 36519 / 878810], ['16779 / 1248040', '-147721 / 1248040', '1266979 / 1248040']];
+  const LIN_A98 = [[1829569 / 896150, -506331 / 896150, -308931 / 896150], [-851781 / 878810, 1648619 / 878810, 36519 / 878810], [16779 / 1248040, -147721 / 1248040, 1266979 / 1248040]];
   const LIN_PROPHOTO = [[1.3457868816472, -0.25557208737979, -0.051101864975545], [-0.5446307051249, 1.5082477428451, 0.020527447436421], [0, 0, 1.2119675456389]];
   // the spec's other transfer curves, extended past 0 by sign: rec2020 (BT.1886, 2.4), a98-rgb, prophoto-rgb (linear below 1/512)
-  const expPow = (v, p) => `(sign(${v}) * exp(${p} * log(max(1e-30, abs(${v})))))`;
+  const expPow = (v, p) => `(sign(${v}) * pow(max(1e-30, abs(${v})), ${p}))`;
   // Continuous join at 1/512 is exact (0 jump, max diff < 1e-17) with 0 sign() / clamp()
-  const gamPro = (v) => `(sign(${v}) * (exp(5 / 9 * log(max(1 / 512, abs(${v})))) + 16 * min(1 / 512, abs(${v})) - 1 / 32))`;
+  const gamPro = (v) => `(sign(${v}) * (pow(max(1 / 512, abs(${v})), 5 / 9) + 16 * min(1 / 512, abs(${v})) - 1 / 32))`;
   const SRGB_XYZ = [[506752 / 1228815, 87881 / 245763, 12673 / 70218], [87098 / 409605, 175762 / 245763, 12673 / 175545], [7918 / 409605, 87881 / 737289, 1001167 / 1053270]];
   read.push(
     ...X24.map((e, i) => ({ name: `--gamut--cx-x0${'xyz'[i]}`, expr: e })),
-    ...['x', 'y', 'z'].map((c) => ({ name: `--gamut--cx-s${c}`, expr: `var(--gamut--cx-x0${c})` })),
     ...['x', 'y', 'z'].map((c) => ({ name: `--gamut-${c}`, expr: `calc(var(--gamut--cx-x0${c}))` })),
   );
   // Keep .color-extract-read in selectors so build-passes.mjs preserves full double precision on all Color 4 matrices.
   const isSel = (cs) => (cs.length === 1 ? `.color-extract-read.extract-${cs[0]}` : `.color-extract-read:is(${cs.map((c) => `.extract-${c}`).join(', ')})`);
   const srgbSel = isSel(['srgb', 'hsl', 'hwb']);
   const hslHwbSel = isSel(['hsl', 'hwb']);
-  const xyz8Base = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-l8${c})`)).map((e, i) => ({ name: `--gamut-${'xyz'[i]}`, expr: `calc(${e})` }));
-  const xyz8Sp = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c})`)).map((e, i) => ({ name: `--gamut--cx-s${'xyz'[i]}`, expr: `calc(${e})` }));
+  const xyz8 = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c})`)).map((e, i) => ({ name: `--gamut--cx-x0${'xyz'[i]}`, expr: `calc(${e})` }));
   // On exact 8-bit sRGB inputs (s8 = 1):
-  //   - --gamut-x/y/z = SRGB_XYZ * l8 (pure-arithmetic 12-bit Halley for bare read)
-  //   - --gamut--cx-sx/sy/sz = SRGB_XYZ * e8 (native exp(2.4*log) for all 13 space outputs, tiny varBytes)
+  //   - --gamut--cx-x0{x,y,z} = SRGB_XYZ * e8 feeds both --gamut-x/y/z and all 13 space outputs
   //   - --gamut-srgb-linear-r/g/b = e8 directly (LIN_SRGB * SRGB_XYZ = I)
   //   - --gamut-srgb-r/g/b = S8 / 255 directly
   const eightBlock = {
@@ -205,8 +172,7 @@ export function extractPart() {
         decls: [
           ...['x', 'y', 'z'].map((c, i) => ({ name: `--gamut--cx-8${S8[i]}`, expr: `mod(var(--gamut--cx-p2${c}), 256)` })),
           ...l8Decls,
-          ...xyz8Base,
-          ...xyz8Sp,
+          ...xyz8,
         ],
       },
       {
@@ -227,9 +193,8 @@ export function extractPart() {
       },
     ],
   };
-  const X = ['var(--gamut--cx-sx)', 'var(--gamut--cx-sy)', 'var(--gamut--cx-sz)'];
-  const X0 = ['var(--gamut--cx-x0x)', 'var(--gamut--cx-x0y)', 'var(--gamut--cx-x0z)'];
-  const linRaw = mul(LIN_SRGB, X0);
+  const X = ['var(--gamut--cx-x0x)', 'var(--gamut--cx-x0y)', 'var(--gamut--cx-x0z)'];
+  const linRaw = mul(LIN_SRGB, X);
   const lin = ['var(--gamut-srgb-linear-r)', 'var(--gamut-srgb-linear-g)', 'var(--gamut-srgb-linear-b)'];
   const rgb = ['var(--gamut-srgb-r)', 'var(--gamut-srgb-g)', 'var(--gamut-srgb-b)'];
   const [rc, gc, bc] = rgb;
@@ -257,8 +222,8 @@ export function extractPart() {
   const proRaw = mul(LIN_PROPHOTO, d50);
   const proLin = ['var(--gamut--cx-prr)', 'var(--gamut--cx-prg)', 'var(--gamut--cx-prb)'];
   const t = d50.map((n, i) => (D50[i] === 1 ? `${n}` : `(${n} / ${D50[i]})`));
-  // Continuous join at 216/24389 is exact (0 jump, max diff < 1e-15) with 0 sign() / clamp() / pow()
-  const fRaw = t.map((x) => `(exp(1 / 3 * log(max(216 / 24389, ${x}))) + 841 / 108 * min(216 / 24389, ${x}) - 2 / 29)`);
+  // Continuous join at 216/24389 is exact (0 jump, max diff < 1e-15) with 0 sign() / clamp()
+  const fRaw = t.map((x) => `(pow(max(216 / 24389, ${x}), 1 / 3) + 841 / 108 * min(216 / 24389, ${x}) - 2 / 29)`);
   const f = ['var(--gamut--cx-fx)', 'var(--gamut--cx-fy)', 'var(--gamut--cx-fz)'];
   const satAbs = `((${mx} - ${mn}) / (abs(1 - abs(${mx} + ${mn} - 1)) + 1e-30))`;
   const hueOnly = `mod(60 * var(--gamut--cx-h6) * ${hasD}, 360)`;

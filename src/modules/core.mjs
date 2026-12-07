@@ -788,6 +788,7 @@ export function coreParts({ mapping = minde, pool = null } = {}) {
       ...SHARED_CURRENT_REGISTERS,
     ],
     rules: [
+      { selector: ':where(:has(> .palette-step)), .palette-step, .cam16-fit', decls: [mt.adStep] },
       { selector: '.palette-step', decls: [{ name: '--gamut--sd', expr: SEED }, { name: '--gamut-out', expr: SEED }] },
       { selector: '.palette-step', wrap: NOT_ALPHA_SUPPORTS, decls: [{ name: '--gamut--in0', expr: IN0 }] },
       { selector: '.palette-step', wrap: ALPHA_SUPPORTS, decls: [{ name: '--gamut--in0', expr: IN0_ONE }] },
@@ -797,7 +798,6 @@ export function coreParts({ mapping = minde, pool = null } = {}) {
       {
         at: `@supports ${GUARD}`,
         blocks: [
-          { selector: ':where(:has(> .palette-step)), .palette-step', decls: [mt.adStep] },
           {
             at: NOT_IF_SUPPORTS,
             rules: [
@@ -824,21 +824,7 @@ export function coreParts({ mapping = minde, pool = null } = {}) {
       },
       {
         at: '@container style(--gamut-palette-from) and style(--gamut-palette-to)',
-        rules: [(() => {
-          const r = paletteRangeRuleNode();
-          return {
-            ...r,
-            decls: [
-              ...resetDecls([
-                '--gamut--in0', '--gamut--step-t',
-                '--gamut--mt-gf', '--gamut--mt-j1', '--gamut--mt-pw',
-                '--gamut--mt-st0', '--gamut--mt-st1', '--gamut--mt-st2', '--gamut--mt-st3', '--gamut--mt-st4', '--gamut--mt-st5', '--gamut--mt-mf',
-                '--gamut--mt-y', '--gamut--mt-yt',
-              ]),
-              ...r.decls,
-            ],
-          };
-        })()],
+        rules: [paletteRangeRuleNode()],
       },
       {
         at: NOT_FIREFOX_SUPPORTS,

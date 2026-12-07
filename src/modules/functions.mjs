@@ -1134,7 +1134,7 @@ function inlineFnLocals(root, { budget = 1200, maxUses = 7, maxDeclLen = 8000, m
 function factorLuts(root) {
   const fns = fnMap(root);
   const lf = fns.get('--gamut-lut-filmic');
-  if (lf && getSupportsBox(lf).toString().includes('.871 + .04287')) {
+  if (lf && lf.params.includes('--gamut-lut-r') && getSupportsBox(lf).toString().includes('.871 + .04287')) {
     lf.before(makeFnRule(
       '--gamut--fn-lf1',
       ['--gamut--fn-x <number>:0'],
@@ -1156,7 +1156,7 @@ function factorLuts(root) {
   }
 
   const lc = fns.get('--gamut-lut-cine'), lk = fns.get('--gamut-lut-kodak');
-  if (lc && lk && lc.toString().includes('.92 + ') && lk.toString().includes('.15 + .85*')) {
+  if (lc && lk && lc.params.includes('--gamut-lut-r') && lc.toString().includes('.92 + ') && lk.toString().includes('.15 + .85*')) {
     lc.before(makeFnRule(
       '--gamut--fn-lv',
       ['--gamut--fn-r <number>', '--gamut--fn-g <number>', '--gamut--fn-b <number>', '--gamut--fn-m'],

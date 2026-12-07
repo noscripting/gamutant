@@ -1,11 +1,11 @@
-/*! gamutant.css 0.0.3, alpha.css: the alpha part alone
+/*! gamutant.css 0.0.4, alpha.css: the alpha part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 @supports not (color:alpha(from red/0.5)){
-.gamut-alpha{--gamut--s5:color-mix(in xyz-d65,color-mix(in xyz-d65,color-mix(in xyz-d65,color(from var(--gamut--s4) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(1 - max(0,sign(min(.001,max(c,h) - .001) - l)))) 0%),color-mix(in xyz-d65,color(from oklch(from var(--gamut--s4) l c calc(h)/1) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(max(0,sign(min(.001,max(c,h) - .001) - l))*max(0,sign(c - h)))) 0%)),color-mix(in xyz-d65,color(from lch(from var(--gamut--s4) l c calc(h)) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(max(0,sign(min(.001,max(c,h) - .001) - l))*max(0,sign(h - c)))) 0%));--gamut--v0:color-mix(in oklch,color-mix(in oklch,oklch(from color(from var(--gamut--s4) xyz-d65 x y z) c none none/none),oklch(from oklch(from var(--gamut--s4) l c calc(h)/1) none c none/none)),oklch(from lch(from var(--gamut--s4) l c calc(h)) none none c/none))}
-.gamut-alpha{--gamut--s4:var(--gamut-in);--gamut-out:color(from color(from color-mix(in srgb,color(from var(--gamut--s5) srgb r g b/none),color(from var(--gamut-in) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1)) srgb r g b/var(--gamut-alpha-value,alpha))}}
+.gamut-alpha{--gamut--v0:color-mix(in oklch,color-mix(in oklch,oklch(from color(from var(--gamut--sp) xyz-d65 x y z) c none none/none),oklch(from oklch(from var(--gamut--sp) l c calc(h)/1) none c none/none)),oklch(from lch(from var(--gamut--sp) l c calc(h)) none none c/none))}
+.gamut-alpha{--gamut--sp:var(--gamut-in);--gamut-out:color(from color(from color-mix(in srgb,color(from color-mix(in xyz-d65,color-mix(in xyz-d65,color-mix(in xyz-d65,color(from var(--gamut--sp) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(1 - max(0,sign(min(.001,max(c,h) - .001) - l)))) 0%),color-mix(in xyz-d65,color(from oklch(from var(--gamut--sp) l c calc(h)/1) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(max(0,sign(min(.001,max(c,h) - .001) - l))*max(0,sign(c - h)))) 0%)),color-mix(in xyz-d65,color(from lch(from var(--gamut--sp) l c calc(h)) xyz-d65 x y z/none),oklch(from var(--gamut--v0) none none none/calc(max(0,sign(min(.001,max(c,h) - .001) - l))*max(0,sign(h - c)))) 0%)) srgb r g b/none),color(from var(--gamut-in) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1)) srgb r g b/var(--gamut-alpha-value,alpha))}}
 @supports (color:alpha(from red/0.5)){
 .gamut-alpha{--gamut-out:alpha(from var(--gamut-in)/var(--gamut-alpha-value,alpha))}}}
