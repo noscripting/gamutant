@@ -1,0 +1,93 @@
+// Lightweight runtime kit reader for compiler/filters.mjs: slices shipped filters/*.svg and filters/filters.css
+// with byte-identical parity to modules/filters-svg.mjs without bundling build-time filter generators.
+import { readFileSync } from 'node:fs';
+
+let kitCache;
+const spriteCache = new Map();
+
+function loadKit() {
+  if (kitCache) return kitCache;
+  const read = (file) => readFileSync(new URL(`../filters/${file}`, import.meta.url), 'utf8').trim();
+  const cssRaw = read('filters.css');
+  const body = cssRaw.match(/@layer\s+gamutant\{\n([\s\S]*?)\n\}/)?.[1] ?? '';
+  const parts = new Map();
+  for (const line of body.split('\n')) {
+    const name = line.match(/^\.gamut-([a-z0-9-]+)/)?.[1];
+    if (!name) continue;
+    const ids = new Set([...line.matchAll(/url\(#(gamut-[^)]+)\)/g)].map((m) => m[1]));
+    parts.set(name, { css: line, ids });
+  }
+  const sprites = {
+    'grade-live': read('grade-live.svg'),
+    photo: read('photo.svg'),
+    dither: read('dither.svg'),
+  };
+  const filtersById = new Map();
+  const spriteOrder = [];
+  for (const svg of [sprites['grade-live'], sprites.photo, sprites.dither]) {
+    for (const raw of svg.match(/<filter\b[\s\S]*?<\/filter>/g) ?? []) {
+      const id = raw.match(/\bid="([^"]+)"/)?.[1];
+      if (id) {
+        filtersById.set(id, raw);
+        spriteOrder.push(id);
+      }
+    }
+  }
+  kitCache = { parts, sprites, filtersById, spriteOrder };
+  return kitCache;
+}
+
+const LIVE_GRADE_PARTS = ['grade-live', 'affine-live', 'relight-live'];
+function selectFilterNames(parts, { group = 'photo', parts: pick = null } = {}) {
+  const keys = [...parts.keys()];
+  return pick
+    ? pick
+    : group === 'dither'
+      ? ['dither']
+      : group === 'grade-live'
+        ? LIVE_GRADE_PARTS
+        : group === 'all'
+          ? keys
+          : keys.filter((k) => k !== 'dither' && !LIVE_GRADE_PARTS.includes(k));
+}
+
+export function filtersSvg({ group = 'photo', parts = null, idPrefix = '' } = {}) {
+  const key = `${idPrefix}|${parts ? `parts:${[...parts].sort().join(',')}` : `group:${group}`}`;
+  if (spriteCache.has(key)) return spriteCache.get(key);
+  const kit = loadKit();
+  let svg;
+  if (!parts && (group === 'photo' || group === 'dither' || group === 'grade-live')) {
+    svg = kit.sprites[group];
+    if (idPrefix) svg = svg.replace(/\bid="(gamut-[^"]+)"/g, `id="${idPrefix}$1"`);
+  } else {
+    const names = selectFilterNames(kit.parts, { group, parts });
+    const defs = [], seen = new Set();
+    for (const part of names) {
+      const entry = kit.parts.get(part);
+      if (!entry) throw new Error(`filtersSvg: unknown filter part "${part}"`);
+      for (const id of kit.spriteOrder) {
+        if (!entry.ids.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        const raw = kit.filtersById.get(id);
+        defs.push(idPrefix ? raw.replace(/\bid="(gamut-[^"]+)"/, `id="${idPrefix}$1"`) : raw);
+      }
+    }
+    svg = `<svg class="gamut-filters-svg" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
+  }
+  spriteCache.set(key, svg);
+  return svg;
+}
+
+export function filtersCss({ group = 'all', parts = null, idPrefix = '', layer = 'gamutant', classPrefix = 'gamut-' } = {}) {
+  const kit = loadKit();
+  const names = selectFilterNames(kit.parts, { group, parts });
+  const rules = names.map((part) => {
+    const entry = kit.parts.get(part);
+    if (!entry) throw new Error(`filtersCss: unknown filter part "${part}"`);
+    let css = classPrefix === 'gamut-' ? entry.css : entry.css.replace(/\.gamut-([a-z0-9-]+)/g, `.${classPrefix}$1`);
+    if (idPrefix) css = css.replace(/url\(#(gamut-[^)]+)\)/g, `url(#${idPrefix}$1)`);
+    return css;
+  });
+  const body = rules.join('\n');
+  return layer ? `@layer ${layer}{\n${body}\n}` : body;
+}

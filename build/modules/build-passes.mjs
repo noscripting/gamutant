@@ -1,0 +1,1057 @@
+// Pure PostCSS AST optimization, compaction, @supports coalescing, and @layer wrapping passes for build.mjs.
+import { extractParamNames, optimizeFnSheet, orderFnForBrotli, runAstHopOpt, stripNestedCalc } from './functions.mjs';
+
+export const topRules = (body) => {
+  const rules = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (!depth) { rules.push(body.slice(start, i + 1)); start = i + 1; }
+    } else if (c === ';' && !depth) {
+      rules.push(body.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  return { rules, tail: body.slice(start) };
+};
+
+// Move .gamut-fit-gradient / .gamut-gradient-ease exclusive tail rules (strictly after the last shared .gamut-fit-screen
+// rule, never touching earlier reset rules) immediately after that anchor so both MINDE mappers share gzip's 32 KB window.
+export function colocateFitGradient(root) {
+  let anchor = null;
+  root.each((n) => {
+    if (n.type === 'atrule' && (n.name === 'property' || n.name === 'function' || n.name === 'layer' || n.name === 'keyframes')) return;
+    if (/\.gamut-fit-screen(?![\w-])/.test(n.toString())) anchor = n;
+  });
+  if (!anchor) return;
+  let past = false;
+  const tail = [];
+  root.each((n) => {
+    if (n === anchor) { past = true; return; }
+    if (!past) return;
+    if (n.type === 'atrule' && (n.name === 'property' || n.name === 'function' || n.name === 'layer' || n.name === 'keyframes')) return;
+    const s = n.toString();
+    const cls = [...new Set([...s.matchAll(/\.gamut-([a-z0-9-]+)/g)].map((m) => m[1]))];
+    if (cls.length && cls.every((c) => c === 'fit-gradient' || c === 'gradient-ease')) tail.push(n);
+  });
+  for (const n of tail) { n.remove(); anchor.after(n); anchor = n; }
+}
+
+function atChainOf(rule) {
+  const out = [];
+  for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+    if (p.type === 'atrule') out.push(`${p.name}:${p.params.replace(/\s+/g, ' ').trim()}`);
+  }
+  return out;
+}
+
+function selDominates(defSel, rdSel) {
+  if (defSel === rdSel) return true;
+  const defs = defSel.split(',').map((s) => s.trim());
+  const rds = rdSel.split(',').map((s) => s.trim());
+  const defClasses = new Set();
+  for (const s of defs) {
+    const m = s.match(/^\.(gamut-[a-z0-9-]+)$/);
+    if (m) defClasses.add(m[1]);
+  }
+  if (!defClasses.size) return false;
+  return rds.every((rs) => {
+    if (/[\s>+~]/.test(rs)) return false;
+    const m = rs.match(/^\.(gamut-[a-z0-9-]+)(?:$|\.|::|:)/);
+    return m && defClasses.has(m[1]);
+  });
+}
+
+// Shared core for inlining single-def unregistered private properties into dominated readers
+// (always when fan-out === 1; also when fan-out >= 2 if net byte growth <= maxNet and rhs length <= maxLen).
+// Used symmetrically on class rules (allowing cross-rule dominated reads) and @function bodies (same-block only).
+function inlineSingleUseScope(scope, baseUnsafe, { skipInFnOrKf = false, allowCalls = true, allowCrossRule = false, maxNet = -Infinity, maxLen = 140, maxLen2 = 0, maxLen3 = 0 } = {}) {
+  for (let changed = true; changed;) {
+    changed = false;
+    const decls = new Map(), reads = new Map(), readCount = new Map(), unsafe = new Set(baseUnsafe);
+    scope.walkDecls((d) => {
+      if (skipInFnOrKf) {
+        for (let p = d.parent; p && p.type !== 'root'; p = p.parent) {
+          if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+        }
+      }
+      if (d.prop.startsWith('--gamut--')) {
+        if (!decls.has(d.prop)) decls.set(d.prop, []);
+        decls.get(d.prop).push(d);
+      }
+      for (const m of d.value.matchAll(/style\(\s*(--gamut--[\w-]+)/g)) unsafe.add(m[1]);
+      for (const m of d.value.matchAll(/var\(\s*(--gamut--[\w-]+)\s*(,?)/g)) {
+        if (m[2] === ',') unsafe.add(m[1]);
+        if (!reads.has(m[1])) reads.set(m[1], []);
+        reads.get(m[1]).push(d);
+        readCount.set(m[1], (readCount.get(m[1]) ?? 0) + 1);
+      }
+      const stripped = d.value.replace(/var\(\s*--gamut--[\w-]+\s*(?:,|\))/g, '');
+      for (const m of stripped.matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    });
+    const callsOf = (val) => new Set([...val.matchAll(/(?<![\w-])(--[\w-]+)\(/g)].map((m) => m[1]));
+    for (const [k, ds] of decls) {
+      if (unsafe.has(k) || ds.length !== 1) continue;
+      const rs = reads.get(k);
+      const u = readCount.get(k) ?? 0;
+      if (!rs || !u) continue;
+      const def = ds[0];
+      if (!def.parent || def.important) continue;
+      let isCross = false;
+      let domOk = true;
+      const defChain = allowCrossRule ? atChainOf(def.parent) : null;
+      const defIsCond = allowCrossRule && defChain.some((c) => c.startsWith('container:') || c.startsWith('media:'));
+      for (const rd of rs) {
+        if (rd === def || !rd.parent) { domOk = false; break; }
+        if (rd.parent === def.parent) continue;
+        if (!allowCrossRule || defIsCond || def.parent.type !== 'rule' || rd.parent.type !== 'rule') { domOk = false; break; }
+        isCross = true;
+        const rdChain = new Set(atChainOf(rd.parent));
+        if (!defChain.every((c) => rdChain.has(c)) || !selDominates(def.parent.selector, rd.parent.selector)) { domOk = false; break; }
+      }
+      if (!domOk) continue;
+      const rhs = def.value.trim();
+      if (!rhs || /^(?:initial|inherit|unset|revert|revert-layer)$/i.test(rhs) || rhs.includes(k)) continue;
+      if (/\bsibling-(?:index|count)\(/.test(rhs) && rs.some((rd) => /\bcolor-mix\(/.test(rd.value))) continue;
+      if (u > 1) {
+        if (!allowCalls && /--[\w-]+\(/.test(rhs)) continue;
+        const okByFanout = (u === 2 && maxLen2 > 0 && rhs.length <= maxLen2)
+          || (u === 3 && maxLen3 > 0 && rhs.length <= maxLen3);
+        if (!okByFanout) {
+          if (maxNet === -Infinity || rhs.length > maxLen) continue;
+          const net = (u - 1) * rhs.length - (u + 1) * k.length - 5 * u - 2;
+          if (net > maxNet) continue;
+        }
+      } else if (!allowCalls && /--[\w-]+\(/.test(rhs)) {
+        const rd = rs[0];
+        const rhsCalls = callsOf(rhs);
+        let conflict = false;
+        for (const c of callsOf(rd.value)) if (rhsCalls.has(c)) conflict = true;
+        if (!conflict) scope.walkDecls((other) => {
+          if (other === def || other === rd) return;
+          for (const c of callsOf(other.value)) if (rhsCalls.has(c)) conflict = true;
+        });
+        if (conflict) continue;
+      }
+      const re = new RegExp(`var\\(\\s*${k.replace(/-/g, '\\-')}\\s*\\)`, 'g');
+      const uniqReaders = new Set(rs);
+      let replaced = false;
+      for (const rd of uniqReaders) {
+        if (re.test(rd.value)) {
+          rd.value = rd.value.replace(re, () => rhs);
+          replaced = true;
+        }
+      }
+      if (!replaced) continue;
+      const parent = def.parent;
+      def.remove();
+      for (let p = parent; p && p.type !== 'root' && Array.isArray(p.nodes) && p.nodes.length === 0;) {
+        const up = p.parent;
+        p.remove();
+        p = up;
+      }
+      changed = true;
+      if (u > 1 || isCross) break;
+    }
+  }
+}
+
+export function inlineSingleUse(root, { maxNet = -Infinity, maxLen = 140, maxLen2 = 0, maxLen3 = 0, allowCrossRule = false } = {}) {
+  const unsafe = new Set();
+  for (const c of ['x', 'y', 'z']) for (const p of ['qh', 'ql', 'E', 'sg']) unsafe.add(`--gamut--cx-${p}${c}`);
+  root.walkAtRules((a) => {
+    if (a.name === 'property') unsafe.add(a.params.trim());
+    else if (a.name === 'container' || a.name === 'media' || a.name === 'supports') {
+      for (const m of a.params.matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    } else if (a.name === 'keyframes' || a.name === 'function') {
+      for (const m of a.toString().matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    }
+  });
+  inlineSingleUseScope(root, unsafe, { skipInFnOrKf: true, allowCalls: true, allowCrossRule, maxNet, maxLen, maxLen2, maxLen3 });
+}
+
+export function inlineSingleUseFn(root, { maxNet = -Infinity, maxLen = 140, maxLen2 = 0, maxLen3 = 0 } = {}) {
+  const freeAcross = new Set();
+  root.walkAtRules('function', (a) => {
+    const bound = extractParamNames(a.params);
+    a.walkDecls((d) => { if (d.prop.startsWith('--')) bound.add(d.prop); });
+    const scan = (txt) => {
+      for (const m of txt.matchAll(/(?:var|style)\(\s*(--gamut--[\w-]+)/g)) {
+        if (!bound.has(m[1])) freeAcross.add(m[1]);
+      }
+    };
+    scan(a.params);
+    a.walkDecls((d) => scan(d.value));
+  });
+  root.walkAtRules('function', (a) => {
+    const unsafe = new Set(freeAcross);
+    for (const p of extractParamNames(a.params)) unsafe.add(p);
+    for (const m of a.params.matchAll(/(?:var|style)\(\s*(--gamut--[\w-]+)/g)) unsafe.add(m[1]);
+    a.walkAtRules((sub) => {
+      for (const m of sub.params.matchAll(/--gamut--[\w-]+/g)) unsafe.add(m[0]);
+    });
+    inlineSingleUseScope(a, unsafe, { skipInFnOrKf: false, allowCalls: false, maxNet, maxLen, maxLen2, maxLen3 });
+  });
+}
+
+// Move every top-level rule whose declarations define only single-declaration shared --gamut--* expressions
+// right before its first reader so gzip's 32 KB window catches it (zero cascade effect).
+export function colocateShared(root) {
+  const declCount = new Map();
+  root.walkDecls((d) => { if (d.prop.startsWith('--gamut--')) declCount.set(d.prop, (declCount.get(d.prop) ?? 0) + 1); });
+  const movable = [];
+  root.each((n) => {
+    if (n.type === 'atrule' && (n.name === 'property' || n.name === 'function' || n.name === 'layer' || n.name === 'keyframes')) return;
+    const props = [];
+    n.walkDecls((d) => props.push(d.prop));
+    if (props.length && props.every((p) => p.startsWith('--gamut--') && declCount.get(p) === 1)) movable.push([n, props]);
+  });
+  for (const [n, props] of movable) {
+    const re = new RegExp(`var\\((?:${props.map((p) => p.replace(/-/g, '\\-')).join('|')})[,)]`);
+    let first = null;
+    root.each((m) => {
+      if (first || m === n) return;
+      if (m.type === 'atrule' && (m.name === 'property' || m.name === 'layer' || m.name === 'keyframes')) return;
+      if (re.test(m.toString())) first = m;
+    });
+    if (first && root.index(first) < root.index(n)) { n.remove(); first.before(n); }
+  }
+}
+
+// Merge identical nested bit-readback `@container style(--gamut--rb-o:...)` rules across same-bank parts
+// into one shared rule with a combined selector list (parts.mjs trims selector lists back per part).
+export function mergeReadbackContainers(root) {
+  const byKey = new Map();
+  root.walkAtRules('container', (at) => {
+    if (!at.params.includes('--gamut--rb-o')) return;
+    if (at.parent?.type !== 'rule' || at.nodes?.length !== 1 || at.nodes[0].type !== 'decl') return;
+    const rule = at.parent, decl = at.nodes[0], grand = rule.parent;
+    const grandKey = grand?.type === 'atrule' ? `${grand.name}:${grand.params}` : 'root';
+    const key = `${grandKey}\n${at.params}\n${decl.prop}:${decl.value}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push({ at, rule, grand });
+  });
+  const sharedRules = new Map();
+  for (const entries of byKey.values()) {
+    if (entries.length < 2) continue;
+    const sels = [...new Set(entries.flatMap((e) => e.rule.selectors))].join(',');
+    const grand = entries[0].grand;
+    const rKey = `${grand?.type === 'atrule' ? `${grand.name}:${grand.params}` : 'root'}\n${sels}`;
+    let shared = sharedRules.get(rKey);
+    if (!shared) {
+      shared = entries[0].rule.clone({ selector: sels, nodes: [] });
+      entries[0].rule.before(shared);
+      sharedRules.set(rKey, shared);
+    }
+    const kept = entries[0].at;
+    kept.remove();
+    shared.append(kept);
+    for (let i = 1; i < entries.length; i++) entries[i].at.remove();
+  }
+}
+
+// Unwrap redundant nested identical @supports blocks, merge adjacent sibling @supports blocks
+// with identical conditions, and coalesce non-adjacent identical @supports blocks whenever every
+// intervening node writes a completely disjoint set of custom properties (100% cascade-preserving
+// even under arbitrary multi-class element composition).
+export function coalesceSupports(root, { exclusiveGroups = null } = {}) {
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  const isNegPair = (a, b) => {
+    if (a.type !== 'atrule' || b.type !== 'atrule' || a.name !== 'supports' || b.name !== 'supports') return false;
+    const ka = norm(a.params), kb = norm(b.params);
+    return kb === `not ${ka}` || ka === `not ${kb}` || kb === `not (${ka})` || ka === `not (${kb})`;
+  };
+  const nodeUnits = (node) => {
+    if (!exclusiveGroups) return null;
+    const out = new Set();
+    let ok = true;
+    const scanRule = (r) => {
+      for (const sel of r.selectors) {
+        if (/[ >+~]/.test(sel.trim())) { ok = false; return; }
+        const hits = [...sel.matchAll(/\.(gamut-[a-z0-9-]+)(?![\w-])/g)].map((m) => m[1]).filter((c) => exclusiveGroups.has(c));
+        if (!hits.length) { ok = false; return; }
+        for (const h of hits) {
+          const [bank, unit] = exclusiveGroups.get(h);
+          if (bank !== 'o' && bank !== 't') { ok = false; return; }
+          out.add(`${bank}\0${unit}`);
+        }
+      }
+    };
+    if (node.type === 'rule') scanRule(node);
+    else node.walkRules?.(scanRule);
+    return ok && out.size ? out : null;
+  };
+  const propsOf = (node) => {
+    const s = new Set();
+    let hasNonCustom = false;
+    const walk = (n) => {
+      if (n.type === 'decl') {
+        if (n.prop.startsWith('--')) s.add(n.prop);
+        else hasNonCustom = true;
+      } else if (n.nodes) n.nodes.forEach(walk);
+    };
+    walk(node);
+    return { s, hasNonCustom, units: nodeUnits(node) };
+  };
+  const sameBankDisjointUnits = (ua, ub) => {
+    if (!ua || !ub) return false;
+    const banksA = new Set([...ua].map((x) => x.split('\0')[0]));
+    const banksB = new Set([...ub].map((x) => x.split('\0')[0]));
+    if (banksA.size !== 1 || banksB.size !== 1 || [...banksA][0] !== [...banksB][0]) return false;
+    for (const u of ua) if (ub.has(u)) return false;
+    return true;
+  };
+  const commutes = (aNode, a, bNode, b) => {
+    if (isNegPair(aNode, bNode)) return true;
+    if (sameBankDisjointUnits(a.units, b.units)) return true;
+    if (a.hasNonCustom && b.hasNonCustom) return false;
+    for (const p of a.s) if (b.s.has(p)) return false;
+    return true;
+  };
+  const visit = (container, enclosingSupports) => {
+    if (!container.nodes?.length) return;
+    // 1. Unwrap nested @supports identical to an enclosing @supports condition.
+    for (const child of container.nodes.slice()) {
+      if (child.type === 'atrule' && child.name === 'supports') {
+        const key = norm(child.params);
+        if (enclosingSupports.has(key)) {
+          const kids = child.nodes ? child.nodes.slice() : [];
+          for (const k of kids) { k.remove(); child.before(k); }
+          child.remove();
+          continue;
+        }
+        const nextSet = new Set(enclosingSupports);
+        nextSet.add(key);
+        visit(child, nextSet);
+      } else if (child.nodes?.length) {
+        visit(child, enclosingSupports);
+      }
+    }
+    // 2. Merge immediately adjacent sibling @supports blocks with identical normalized params.
+    let i = 0;
+    while (i + 1 < container.nodes.length) {
+      const a = container.nodes[i], b = container.nodes[i + 1];
+      if (a.type === 'atrule' && b.type === 'atrule' && a.name === 'supports' && b.name === 'supports' && norm(a.params) === norm(b.params)) {
+        for (const k of (b.nodes ?? []).slice()) { k.remove(); a.append(k); }
+        b.remove();
+        continue;
+      }
+      i++;
+    }
+    // 3. Coalesce non-adjacent identical @supports blocks when property writes strictly commute.
+    for (let idx = 0; idx < container.nodes.length; idx++) {
+      const a = container.nodes[idx];
+      if (a.type !== 'atrule' || a.name !== 'supports') continue;
+      const aKey = norm(a.params);
+      for (let j = idx + 1; j < container.nodes.length;) {
+        const b = container.nodes[j];
+        if (b.type === 'atrule' && b.name === 'supports' && norm(b.params) === aKey) {
+          const bp = propsOf(b), ap = propsOf(a);
+          let okBack = !bp.hasNonCustom;
+          for (let k = idx + 1; k < j && okBack; k++) if (!commutes(b, bp, container.nodes[k], propsOf(container.nodes[k]))) okBack = false;
+          if (okBack) {
+            for (const kid of (b.nodes ?? []).slice()) { kid.remove(); a.append(kid); }
+            b.remove();
+            continue;
+          }
+          let okFwd = !ap.hasNonCustom;
+          for (let k = idx + 1; k < j && okFwd; k++) if (!commutes(a, ap, container.nodes[k], propsOf(container.nodes[k]))) okFwd = false;
+          if (okFwd) {
+            const firstB = b.nodes?.[0];
+            for (const kid of (a.nodes ?? []).slice()) { kid.remove(); if (firstB) firstB.before(kid); else b.append(kid); }
+            a.remove();
+            idx--;
+            break;
+          }
+        }
+        j++;
+      }
+    }
+  };
+  visit(root, new Set());
+}
+
+// Merge sibling rules with identical selector inside the same parent block when intervening nodes
+// write disjoint properties (100% cascade-preserving; exposes additional same-block inlining).
+export function mergeSameSelectorRules(root) {
+  const normSel = (s) => s.replace(/\s*,\s*/g, ',').replace(/\s+/g, ' ').trim();
+  const propsOf = (node) => {
+    const s = new Set();
+    let hasNonCustom = false;
+    const walk = (n) => {
+      if (n.type === 'decl') {
+        if (n.prop.startsWith('--')) s.add(n.prop);
+        else hasNonCustom = true;
+      } else if (n.nodes) n.nodes.forEach(walk);
+    };
+    walk(node);
+    return { s, hasNonCustom };
+  };
+  const visit = (container) => {
+    if (!container.nodes?.length) return;
+    for (const child of container.nodes) {
+      if (child.type === 'atrule' && child.name !== 'keyframes' && child.name !== 'property' && child.name !== 'function') {
+        visit(child);
+      }
+    }
+    for (let i = 0; i < container.nodes.length; i++) {
+      const a = container.nodes[i];
+      if (a.type !== 'rule') continue;
+      const aSel = normSel(a.selector);
+      for (let j = i + 1; j < container.nodes.length;) {
+        const b = container.nodes[j];
+        if (b.type === 'rule' && normSel(b.selector) === aSel) {
+          const bp = propsOf(b);
+          let ok = !bp.hasNonCustom;
+          for (let k = i + 1; k < j && ok; k++) {
+            const kp = propsOf(container.nodes[k]);
+            if (kp.hasNonCustom && bp.hasNonCustom) { ok = false; break; }
+            for (const p of bp.s) if (kp.s.has(p)) { ok = false; break; }
+          }
+          if (ok) {
+            const bDecls = new Set();
+            for (const kid of (b.nodes ?? []).slice()) {
+              if (kid.type === 'decl') bDecls.add(kid.prop);
+            }
+            for (const kid of (a.nodes ?? []).slice()) {
+              if (kid.type === 'decl' && bDecls.has(kid.prop) && !kid.important) kid.remove();
+            }
+            for (const kid of (b.nodes ?? []).slice()) { kid.remove(); a.append(kid); }
+            b.remove();
+            continue;
+          }
+        }
+        j++;
+      }
+    }
+  };
+  visit(root);
+}
+
+// Remove unregistered private --gamut--* declarations that have zero var()/style() readers anywhere in the sheet
+// (never touching @keyframes, @function, or @property-registered names).
+export function pruneDeadPrivates(root) {
+  const registered = new Set();
+  root.walkAtRules('property', (a) => registered.add(a.params.trim()));
+  for (let changed = true; changed;) {
+    changed = false;
+    const reads = new Set();
+    root.walkAtRules((a) => {
+      for (const m of a.params.matchAll(/(?:var|style)\(\s*(--gamut--[\w-]+)/g)) reads.add(m[1]);
+    });
+    root.walkDecls((d) => {
+      for (const m of d.value.matchAll(/(?:var|style)\(\s*(--gamut--[\w-]+)/g)) reads.add(m[1]);
+    });
+    root.walkDecls((d) => {
+      if (!d.prop.startsWith('--gamut--') || registered.has(d.prop) || reads.has(d.prop)) return;
+      for (let p = d.parent; p && p.type !== 'root'; p = p.parent) {
+        if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+      }
+      const parent = d.parent;
+      d.remove();
+      changed = true;
+      for (let p = parent; p && p.type !== 'root' && Array.isArray(p.nodes) && p.nodes.length === 0;) {
+        const up = p.parent;
+        p.remove();
+        p = up;
+      }
+    });
+  }
+  // Drop any private `@property --gamut--*` that is never referenced anywhere in the sheet.
+  const used = new Set();
+  root.walkRules((r) => {
+    for (let p = r.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && p.name === 'function') return;
+    }
+    for (const m of r.toString().matchAll(/--[\w-]+/g)) used.add(m[0]);
+  });
+  root.walkAtRules((a) => {
+    if (a.name === 'property' || a.name === 'function') return;
+    for (const m of a.params.matchAll(/--[\w-]+/g)) used.add(m[0]);
+  });
+  root.walkAtRules('property', (a) => {
+    const nm = a.params.trim();
+    if (nm.startsWith('--gamut--') && !used.has(nm)) a.remove();
+  });
+}
+
+// Drop private @function --gamut--* rules that are unreachable from any public @function --gamut-*.
+export function pruneDeadFunctions(root) {
+  const byName = new Map();
+  const publicRoots = [];
+  root.walkAtRules('function', (a) => {
+    const nm = a.params.match(/^(--[\w-]+)/)?.[1];
+    if (!nm) return;
+    byName.set(nm, a);
+    if (nm.startsWith('--gamut-') && !nm.startsWith('--gamut--')) publicRoots.push(nm);
+  });
+  if (!publicRoots.length) return;
+  const live = new Set(publicRoots);
+  const q = [...publicRoots];
+  while (q.length) {
+    const cur = q.pop(), node = byName.get(cur);
+    if (!node) continue;
+    const scan = (txt) => {
+      for (const m of txt.matchAll(/(?<![\w-])(--gamut--[\w-]+)\s*\(/g)) {
+        if (byName.has(m[1]) && !live.has(m[1])) { live.add(m[1]); q.push(m[1]); }
+      }
+    };
+    scan(node.params.slice(cur.length));
+    node.walkDecls((d) => scan(d.value));
+  }
+  for (const [nm, node] of byName) {
+    if (nm.startsWith('--gamut--') && !live.has(nm)) node.remove();
+  }
+}
+
+export function hoistProperties(root) {
+  const props = [];
+  root.each((n) => { if (n.type === 'atrule' && n.name === 'property') { props.push(n); n.remove(); } });
+  props.sort((a, b) => a.nodes.map((x) => x.toString()).join().localeCompare(b.nodes.map((x) => x.toString()).join()) || a.params.localeCompare(b.params));
+  const layer = root.nodes.find((n) => n.type === 'atrule' && n.name === 'layer');
+  if (layer) { for (const p of props.reverse()) layer.after(p); }
+  else { for (const p of props.reverse()) root.prepend(p); }
+}
+
+// Shorter spellings of the same number, exact by CSS Values 4's own definitions:
+//   clamp(0,sign(X),1)      -> max(0,sign(X))
+//   clamp(0,1 - sign(X),1)  -> min(1,1 - sign(X))
+//   round(nearest,X[,1])    -> round(X)
+//   round(kw,X,1)           -> round(kw,X)
+//   round(X,1)              -> round(X)
+//   calc(f(...))            -> f(...)
+const MATH_HEAD = /^(?:min|max|clamp|hypot|sqrt|pow|log|exp|sin|cos|tan|atan2|atan|abs|sign|round|mod|rem|progress)\($/;
+const ROUND_KW = new Set(['nearest', 'up', 'down', 'to-zero']);
+const closing = (s, k) => { let d = 1; for (; d && k < s.length; k++) { if (s[k] === '(') d++; else if (s[k] === ')') d--; } return d ? -1 : k; };
+const splitTopCommas = (s) => {
+  const out = [];
+  let d = 0, st = 0;
+  for (let k = 0; k < s.length; k++) {
+    if (s[k] === '(') d++;
+    else if (s[k] === ')') d--;
+    else if (d === 0 && s[k] === ',') { out.push(s.slice(st, k).trim()); st = k + 1; }
+  }
+  out.push(s.slice(st).trim());
+  return out;
+};
+function foldRound(s) {
+  let out = '', i = 0;
+  while (i < s.length) {
+    const j = s.indexOf('round(', i);
+    if (j < 0) { out += s.slice(i); break; }
+    if (j > 0 && /[\w-]/.test(s[j - 1])) { out += s.slice(i, j + 6); i = j + 6; continue; }
+    const e = closing(s, j + 6);
+    if (e < 0) { out += s.slice(i); break; }
+    const inner = foldRound(s.slice(j + 6, e - 1));
+    const args = splitTopCommas(inner);
+    let rep = null;
+    if (args.length === 3 && ROUND_KW.has(args[0]) && args[2] === '1') {
+      rep = args[0] === 'nearest' ? `round(${args[1]})` : `round(${args[0]},${args[1]})`;
+    } else if (args.length === 2 && args[0] === 'nearest') {
+      rep = `round(${args[1]})`;
+    } else if (args.length === 2 && !ROUND_KW.has(args[0]) && args[1] === '1') {
+      rep = `round(${args[0]})`;
+    }
+    out += rep ? s.slice(i, j) + rep : `${s.slice(i, j + 6)}${inner})`;
+    i = e;
+  }
+  return out;
+}
+const MATH_CTX = /^(?:calc|min|max|clamp|hypot|sqrt|pow|log|exp|sin|cos|tan|atan2|atan|abs|sign|round|mod|rem|progress)$/i;
+function unwrapNestedCalc(s) {
+  let out = '', i = 0;
+  const stack = []; // true when direct math-expression context
+  while (i < s.length) {
+    if (s[i] === '(') {
+      let j = i - 1;
+      while (j >= 0 && /[a-zA-Z0-9_-]/.test(s[j])) j--;
+      const fn = s.slice(j + 1, i);
+      const inMath = stack.length > 0 && stack[stack.length - 1];
+      if (inMath && fn === 'calc' && (j < 0 || !/[a-zA-Z0-9_-]/.test(s[j]))) {
+        const e = closing(s, i + 1);
+        if (e > 0) {
+          // Strip the 'calc' already copied to `out`
+          out = out.slice(0, out.length - 4);
+          const inner = unwrapNestedCalc(s.slice(i + 1, e - 1));
+          const prev = out.trimEnd().slice(-1);
+          const next = s.slice(e).trimStart()[0] ?? '';
+          const bareArg = (prev === '(' || prev === ',') && (next === ')' || next === ',');
+          out += bareArg ? inner : `(${inner})`;
+          i = e;
+          continue;
+        }
+      }
+      stack.push(fn ? MATH_CTX.test(fn) : inMath);
+      out += '(';
+      i++;
+    } else if (s[i] === ')') {
+      if (stack.length) stack.pop();
+      out += ')';
+      i++;
+    } else {
+      out += s[i++];
+    }
+  }
+  return out;
+}
+export function peephole(s) {
+  let t = '', i = 0;
+  for (;;) {
+    const j = s.indexOf('clamp(0,', i);
+    if (j < 0) { t += s.slice(i); break; }
+    t += s.slice(i, j);
+    const e = closing(s, j + 6);
+    const inner = e < 0 ? '' : s.slice(j + 8, e - 1), v = inner.slice(0, -2);
+    const whole = (x) => x.startsWith('sign(') && closing(x, 5) === x.length;
+    if (inner.endsWith(',1') && whole(v)) { t += `max(0,${v})`; i = e; }
+    else if (inner.endsWith(',1') && v.startsWith('1 - ') && whole(v.slice(4))) { t += `min(1,${v})`; i = e; }
+    else if (inner.endsWith(',1') && v.endsWith(' + 1') && whole(v.slice(0, -4))) { t += `min(1,${v})`; i = e; }
+    else if (inner.endsWith(',1') && v.startsWith('1 + ') && whole(v.slice(4))) { t += `min(1,${v})`; i = e; }
+    else { t += 'clamp(0,'; i = j + 8; }
+  }
+  s = unwrapNestedCalc(foldRound(t)); t = ''; i = 0;
+  for (;;) {
+    const j = s.indexOf('calc(', i);
+    if (j < 0) { t += s.slice(i); break; }
+    t += s.slice(i, j);
+    const e = closing(s, j + 5), inner = e < 0 ? '' : s.slice(j + 5, e - 1), m = inner.match(/^[a-z0-9]+\(/);
+    if ((j === 0 || !/[\w-]/.test(s[j - 1])) && ((m && MATH_HEAD.test(m[0]) && closing(inner, m[0].length) === inner.length) || /^-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/.test(inner))) {
+      t += inner; i = e;
+    } else {
+      t += 'calc('; i = j + 5;
+    }
+  }
+  for (let prev = ''; prev !== t;) { prev = t; t = t.replace(/\(\(([^()]+)\)\)/g, '($1)'); }
+  return t;
+}
+
+export function minifyAst(root) {
+  const precOf = (n) => {
+    for (let p = n.parent; p; p = p.parent) {
+      const s = p.type === 'rule' ? p.selector : p.type === 'atrule' && p.name === 'function' ? p.params : '';
+      if (!s) continue;
+      if (s.includes('color-extract')) return 0;
+      if (s.includes('rec2100') || s.includes('bt2390') || s.includes('ictcp') || s.includes('jzazbz') || s.includes('jzczhz')) return 7;
+      if (s.includes('okhsl') || s.includes('okhsv') || s.includes('--gamut--ok-') || s.includes('fit-screen') || s.includes('screen-edge') || s.includes('--gamut--fit-') || s.includes('--gamut--ray-') || s.includes('--gamut--ad-') || s.includes('--gamut--step-')) return 6;
+    }
+    return 5;
+  };
+  const minifyExpr = (raw, { prec = 5 } = {}) => {
+    let v = raw.replace(/\s+/g, ' ').replace(/,\s+/g, ',').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim();
+    v = v
+      .replace(/(?<![\w.])0(\.\d+)/g, (_, m) => m)
+      .replace(/(?<![\w.])\.0001(?![\d])/g, '1e-4')
+      .replace(/(?<![\w.])\.00001(?![\d])/g, '1e-5')
+      .replace(/(?<![\w.])\.000001(?![\d])/g, '1e-6')
+      .replace(/(?<![\w.])\.000000000001(?![\d])/g, '1e-12')
+      .replace(/(?<![\w.])100000(?![\d])/g, '1e5')
+      .replace(/(?<![\w.])1000000(?![\d])/g, '1e6')
+      .replace(/ \/ /g, '/')
+      .replace(/; else: /g, ';else:')
+      .replace(/; style\(/g, ';style(')
+      .replace(/style\((--[\w-]+):\s+/g, 'style($1:')
+      .replace(/\):\s+/g, '):')
+      .replace(/\bcolor-mix\(in oklab,/g, 'color-mix(')
+      .replace(/style\((--[\w-]+):rgba\(0,0,0,0\)\)/g, 'style($1:rgba(0, 0, 0, 0))');
+    if (prec > 0) {
+      const re = prec >= 7 ? /(?<![\w.])(\.\d{8,}|[1-9]\d{0,5}\.\d+)(?![\w])/g : /(?<![\w.])(\.\d{6,}|[1-9]\d{0,3}\.\d+)(?![\w])/g;
+      v = v.replace(re, (m) => {
+        const r = String(+Number(m).toPrecision(prec)).replace(/^0\./, '.');
+        return !r.includes('e') && r.length < m.length ? r : m;
+      });
+    }
+    v = v.replace(/ \* /g, '*')
+      .replace(/ \+ -(?=\d|\.)/g, ' - ')
+      .replace(/ - -(?=\d|\.)/g, ' + ')
+      .replace(/(?<![\d.\w-])1\*(?=[a-z(])/gi, '');
+    return peephole(v);
+  };
+  root.walk((n) => {
+    if (n.type === 'decl') {
+      n.raws.before = '';
+      n.raws.between = ':';
+      if (n.prop === 'src' || n.value.includes('data:')) return;
+      n.value = minifyExpr(n.value, { prec: precOf(n), protectMatrix: true });
+    } else if (n.type === 'rule') {
+      n.raws.before = '\n';
+      n.raws.between = '';
+      n.raws.after = '';
+      n.raws.semicolon = false;
+      n.selector = n.selector.replace(/\s*,\s*/g, ',').replace(/\s+/g, ' ').trim();
+    } else if (n.type === 'atrule') {
+      n.raws.before = '\n';
+      n.raws.between = '';
+      n.raws.after = '';
+      n.raws.semicolon = false;
+      if (n.name === 'function') {
+        const open = n.params.indexOf('('), close = n.params.lastIndexOf(')');
+        if (open >= 0 && close > open) {
+          const head = n.params.slice(0, open + 1);
+          const inner = minifyExpr(n.params.slice(open + 1, close), { prec: precOf({ parent: n }), protectMatrix: true }).replace(/:\s+/g, ':');
+          const tail = n.params.slice(close).replace(/\s+/g, ' ').trimEnd();
+          n.params = `${head}${inner}${tail}`;
+        } else {
+          n.params = n.params.replace(/:\s+/g, ':');
+        }
+      } else if (n.name === 'container' || n.name === 'media') {
+        n.params = minifyExpr(n.params, { prec: 5, protectMatrix: false }).replace(/:\s+/g, ':');
+      } else if (n.name === 'supports') {
+        n.params = n.params.replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/,\s+/g, ',').replace(/:\s+/g, ':').replace(/ \/ /g, '/').replace(/style\((--[\w-]+):\s+/g, 'style($1:').trim();
+      }
+    }
+  });
+}
+
+function collectFnLocalInfos(root, fnNames) {
+  const fnInfos = [], byName = new Map();
+  root.walkAtRules('function', (a) => {
+    const name = a.params.match(/^(--[\w-]+)/)?.[1] ?? '';
+    const params = extractParamNames(a.params);
+    const decls = new Set(), uncondDecls = new Set(), styleQueried = new Set(), ownFree = new Set(), calls = new Set();
+    const innerSupports = a.nodes?.filter((n) => n.type === 'atrule' && n.name === 'supports');
+    const bodyBox = innerSupports?.length === 1 ? innerSupports[0] : a;
+    for (const n of a.nodes ?? []) if (n.type === 'decl' && n.prop.startsWith('--')) uncondDecls.add(n.prop);
+    for (const n of bodyBox.nodes ?? []) if (n.type === 'decl' && n.prop.startsWith('--')) uncondDecls.add(n.prop);
+    for (const m of a.params.slice(name.length).matchAll(/style\(\s*(--[\w-]+)/g)) styleQueried.add(m[1]);
+    a.walkDecls((d) => {
+      if (d.prop.startsWith('--')) decls.add(d.prop);
+      for (const m of d.value.matchAll(/style\(\s*(--[\w-]+)/g)) styleQueried.add(m[1]);
+    });
+    a.walkAtRules('container', (c) => {
+      for (const m of c.params.matchAll(/style\(\s*(--[\w-]+)/g)) styleQueried.add(m[1]);
+    });
+    const scanText = (txt) => {
+      for (const m of txt.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)) {
+        if (m[1].startsWith('--gamut--') && !params.has(m[1]) && !decls.has(m[1])) ownFree.add(m[1]);
+      }
+      for (const m of txt.matchAll(/(?<![\w-])(--[\w-]+)\(/g)) {
+        if (m[1] !== name && fnNames.has(m[1])) calls.add(m[1]);
+      }
+    };
+    scanText(a.params.slice(name.length));
+    a.walkDecls((d) => scanText(d.value));
+    const info = { idx: fnInfos.length, a, name, params, decls, uncondDecls, styleQueried, ownFree, calls };
+    fnInfos.push(info);
+    if (name) byName.set(name, info);
+  });
+  return { fnInfos, byName };
+}
+
+function groupFnCallComponents(fnInfos, byName) {
+  const hasFreeRead = new Map();
+  const reachesFree = (info, seen = new Set()) => {
+    if (hasFreeRead.has(info.idx)) return hasFreeRead.get(info.idx);
+    if (info.ownFree.size > 0) { hasFreeRead.set(info.idx, true); return true; }
+    if (seen.has(info.idx)) return false;
+    seen.add(info.idx);
+    for (const c of info.calls) {
+      const ci = byName.get(c);
+      if (ci && reachesFree(ci, seen)) { hasFreeRead.set(info.idx, true); return true; }
+    }
+    hasFreeRead.set(info.idx, false);
+    return false;
+  };
+  for (const info of fnInfos) reachesFree(info);
+  const parent = fnInfos.map((_, i) => i);
+  const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  const unite = (x, y) => { const rx = find(x), ry = find(y); if (rx !== ry) parent[ry] = rx; };
+  for (const info of fnInfos) {
+    for (const c of info.calls) {
+      const ci = byName.get(c);
+      if (ci && hasFreeRead.get(ci.idx)) unite(info.idx, ci.idx);
+    }
+  }
+  const comps = new Map();
+  for (const info of fnInfos) {
+    const r = find(info.idx);
+    if (!comps.has(r)) comps.set(r, []);
+    comps.get(r).push(info);
+  }
+  return comps;
+}
+
+const FN_LOCAL_AL = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const encFnLocal = (i) => (i < 36 ? FN_LOCAL_AL[i] : FN_LOCAL_AL[Math.floor((i - 36) / 36)] + FN_LOCAL_AL[(i - 36) % 36]);
+
+function renameFnLocalGroup(group, { fnNames, classNames, propNames, localPrefix, samePrefix, hintMap }) {
+  const compBound = new Set(), compFree = new Set(), compStyle = new Set(), compCondBound = new Set();
+  for (const info of group) {
+    for (const x of info.params) compBound.add(x);
+    for (const x of info.decls) {
+      compBound.add(x);
+      if (!info.params.has(x) && !info.uncondDecls.has(x)) compCondBound.add(x);
+    }
+    for (const x of info.styleQueried) compStyle.add(x);
+  }
+  const calleeFree = new Set();
+  for (const info of group) for (const x of info.ownFree) {
+    if (!compBound.has(x)) compFree.add(x);
+    else calleeFree.add(x);
+  }
+  const locals = [...compBound].filter((x) => x.startsWith('--gamut--') && !fnNames.has(x) && !compFree.has(x) && !classNames.has(x));
+  if (!locals.length) return;
+  const s = group.map((g) => g.a.toString()).join('\n');
+  if (!samePrefix && localPrefix === '--') {
+    const freeList = locals.filter((l) => calleeFree.has(l));
+    const countIn = (txt, list) => {
+      const cnt = new Map(), fp = new Map();
+      for (const m of txt.matchAll(/--gamut--[\w-]+/g)) {
+        const n = m[0];
+        cnt.set(n, (cnt.get(n) ?? 0) + 1);
+        if (!fp.has(n)) fp.set(n, m.index);
+      }
+      return list.slice().sort((x, y) => (cnt.get(y) ?? 0) - (cnt.get(x) ?? 0) || (fp.get(x) ?? 1e9) - (fp.get(y) ?? 1e9) || (x < y ? -1 : 1));
+    };
+    const freeMap = new Map();
+    const sortedFree = countIn(s, freeList);
+    for (let i = 0; i < sortedFree.length; i++) freeMap.set(sortedFree[i], `--_${encFnLocal(i)}`);
+    for (const info of group) {
+      const fnText = info.a.toString();
+      const fnPriv = [...new Set([...info.params, ...info.decls])].filter((x) => x.startsWith('--gamut--') && !fnNames.has(x) && !compFree.has(x) && !classNames.has(x) && !calleeFree.has(x));
+      const usedSafe = new Set();
+      for (const x of [...info.params, ...info.decls]) {
+        if (!x.startsWith('--gamut--') && x.startsWith('--')) usedSafe.add(x.slice(2));
+      }
+      const map = new Map(freeMap);
+      const fnPrivSet = new Set(fnPriv);
+      const fp = new Map();
+      for (const m of fnText.matchAll(/--gamut--[\w-]+/g)) {
+        if (!fp.has(m[0])) fp.set(m[0], m.index);
+      }
+      const pFirst = [...info.params].filter((x) => fnPrivSet.has(x));
+      const restPos = fnPriv.filter((x) => !info.params.has(x)).sort((x, y) => (fp.get(x) ?? 1e9) - (fp.get(y) ?? 1e9) || (x < y ? -1 : 1));
+      let idxSafe = 0;
+      for (const l of [...pFirst, ...restPos]) {
+        let suf;
+        do { suf = encFnLocal(idxSafe++); } while (usedSafe.has(suf) || suf.startsWith('_') || `--${suf}` === '--store-fn-invalid');
+        map.set(l, `--${suf}`);
+        usedSafe.add(suf);
+      }
+      const rep = (t) => t.replace(/--gamut--[\w-]+/g, (m) => map.get(m) ?? m);
+      info.a.params = info.name + rep(info.a.params.slice(info.name.length));
+      info.a.walkDecls((d) => { d.prop = map.get(d.prop) ?? d.prop; d.value = rep(d.value); });
+    }
+    return;
+  }
+  const firstPos = new Map();
+  for (const l of locals) {
+    const m = s.match(new RegExp(`${l}(?![\\w-])`));
+    firstPos.set(l, m ? m.index : 1e9);
+  }
+  locals.sort((x, y) => firstPos.get(x) - firstPos.get(y) || (x < y ? -1 : x > y ? 1 : 0));
+  const canShare = (l, suf) => Boolean(samePrefix) && !compCondBound.has(l) && !(compStyle.has(l) && propNames.has(`--gamut--${suf}`));
+  const map = new Map(), usedSame = new Set(), usedSafe = new Set(), usedFree = new Set();
+  for (const x of compBound) {
+    if (!x.startsWith('--gamut--') && x.startsWith(localPrefix)) usedSafe.add(x.slice(localPrefix.length));
+  }
+  for (const l of locals) {
+    const hint = hintMap?.get(l);
+    if (!hint) continue;
+    if (canShare(l, hint)) {
+      if (!hint.startsWith('_') && !usedSame.has(hint) && !fnNames.has(`--gamut--${hint}`) && !compFree.has(`--gamut--${hint}`)) {
+        map.set(l, `${samePrefix}${hint}`);
+        usedSame.add(hint);
+      }
+    } else if (calleeFree.has(l)) {
+      if (!usedFree.has(hint)) { map.set(l, `--gamut---${hint}`); usedFree.add(hint); }
+    } else if (!usedSafe.has(hint)) {
+      map.set(l, `${localPrefix}${hint}`);
+      usedSafe.add(hint);
+    }
+  }
+  let idxSame = 0, idxSafe = 0, idxFree = 0;
+  for (const l of locals) {
+    if (map.has(l)) continue;
+    if (Boolean(samePrefix) && !compCondBound.has(l)) {
+      let suf;
+      do { suf = encFnLocal(idxSame++); } while (usedSame.has(suf) || fnNames.has(`--gamut--${suf}`) || compFree.has(`--gamut--${suf}`) || propNames.has(`--gamut--${suf}`));
+      map.set(l, `${samePrefix}${suf}`);
+      usedSame.add(suf);
+    } else if (calleeFree.has(l)) {
+      let suf;
+      do { suf = encFnLocal(idxFree++); } while (usedFree.has(suf));
+      map.set(l, `--gamut---${suf}`);
+      usedFree.add(suf);
+    } else {
+      let suf;
+      do { suf = encFnLocal(idxSafe++); } while (usedSafe.has(suf) || `${localPrefix}${suf}` === '--store-fn-invalid' || `${localPrefix}${suf}`.startsWith('--_csstools-'));
+      map.set(l, `${localPrefix}${suf}`);
+      usedSafe.add(suf);
+    }
+  }
+  const rep = (t) => t.replace(/--gamut--[\w-]+/g, (m) => map.get(m) ?? m);
+  for (const info of group) {
+    info.a.params = info.name + rep(info.a.params.slice(info.name.length));
+    info.a.walkDecls((d) => { d.prop = map.get(d.prop) ?? d.prop; d.value = rep(d.value); });
+  }
+}
+
+// Compact purely function-local private variables to a shared per-function pool.
+export function compactFnLocals(root, { localPrefix = '--gamut---', samePrefix = '--gamut---_', hintMap = null, classProps = null } = {}) {
+  optimizeFnSheet(root);
+  pruneDeadFunctions(root);
+  inlineSingleUseFn(root);
+  const fnNames = new Set(), classNames = new Set(), propNames = new Set(classProps ?? []);
+  root.walkAtRules('function', (a) => { const m = a.params.match(/^(--[\w-]+)/); if (m) fnNames.add(m[1]); });
+  root.walkAtRules('property', (a) => propNames.add(a.params.trim()));
+  root.walkRules((r) => {
+    for (let p = r.parent; p && p.type !== 'root'; p = p.parent) if (p.type === 'atrule' && p.name === 'function') return;
+    for (const m of r.toString().matchAll(/--gamut--[\w-]+/g)) classNames.add(m[0]);
+  });
+  const { fnInfos, byName } = collectFnLocalInfos(root, fnNames);
+  const comps = groupFnCallComponents(fnInfos, byName);
+  for (const group of comps.values()) {
+    renameFnLocalGroup(group, { fnNames, classNames, propNames, localPrefix, samePrefix, hintMap });
+  }
+  if (!samePrefix && localPrefix === '--') {
+    minifyAst(root);
+    stripNestedCalc(root);
+    runAstHopOpt(root);
+    minifyAst(root);
+    orderFnForBrotli(root, (s) => compactPrivates(s, { outPrefix: '--gamut--_' }));
+  }
+}
+
+// Deterministic Huffman- and locality-aware bijective compaction of private --gamut--* identifiers.
+export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, boost = null, pin = null } = {}) {
+  const isPinnedByCaller = typeof pin === 'function' ? pin : pin ? (n) => pin.has(n) : () => false;
+  const PINNED = (n) => n.startsWith('--gamut---')
+    || isPinnedByCaller(n)
+    || (outPrefix === '--gamut--' && (
+      /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n) || n.startsWith('--gamut--b4-q')
+      || n === '--gamut--mt-yf' || n === '--gamut--mx-c1'
+    ));
+  const freq = new Map(), firstPos = new Map(), pinned = new Set();
+  for (const m of css.matchAll(/--gamut--[a-zA-Z0-9_-]+/g)) {
+    const n = m[0];
+    if (PINNED(n)) { pinned.add(n); continue; }
+    freq.set(n, (freq.get(n) ?? 0) + 1);
+    if (!firstPos.has(n)) firstPos.set(n, m.index);
+  }
+  const A1 = 'abcdefghijklmnopqrstuvwxyz0123456789', A2A = 'abcdefghijklmnopqrstuvwxyz', A2B = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const score = (n, c) => (boost?.has(n) ? c * 3 : c);
+  const byFreq = [...freq.entries()].sort((a, b) => score(b[0], b[1]) - score(a[0], a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const sorted = [
+    ...byFreq.slice(0, A1.length).sort((a, b) => firstPos.get(a[0]) - firstPos.get(b[0])),
+    ...byFreq.slice(A1.length).sort((a, b) => firstPos.get(a[0]) - firstPos.get(b[0])),
+  ];
+  const m2 = A2A.length * A2B.length;
+  const enc = (idx) => {
+    if (idx < A1.length) return A1[idx];
+    idx -= A1.length;
+    if (idx < m2) return A2A[Math.floor(idx / A2B.length)] + A2B[idx % A2B.length];
+    idx -= m2;
+    return A2A[Math.floor(idx / m2)] + A2B[Math.floor((idx % m2) / A2B.length)] + A2B[idx % A2B.length];
+  };
+  const map = new Map();
+  let k = 0;
+  for (const [name] of sorted) {
+    let short;
+    do { short = `${outPrefix}${enc(k++)}`; } while (pinned.has(short));
+    map.set(name, short);
+  }
+  if (mapOut) {
+    for (const [k0, v0] of map) mapOut.set(k0, v0);
+    for (const n of pinned) if (!mapOut.has(n)) mapOut.set(n, n);
+  }
+  const renamed = css.replace(/--gamut--[a-zA-Z0-9_-]+/g, (n) => map.get(n) ?? n);
+  const { rules, tail } = topRules(renamed);
+  const propIdxs = rules.map((r, i) => (/^\s*@property\b/.test(r) ? i : -1)).filter((i) => i >= 0);
+  const propSorted = propIdxs.slice().sort((a, b) => {
+    const ra = rules[a], rb = rules[b];
+    return ra.slice(ra.indexOf('{')).localeCompare(rb.slice(rb.indexOf('{'))) || ra.localeCompare(rb);
+  });
+  const out = rules.slice();
+  propIdxs.forEach((pos, idx) => { out[pos] = rules[propSorted[idx]]; });
+  return out.join('') + tail;
+}
+
+export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } = {}) {
+  const root = postcss.parse(css);
+  const hoistedDefs = [];
+  root.walkAtRules((at) => {
+    if ((at.name !== 'property' && at.name !== 'keyframes') || at.parent === root) return;
+    if (at.parent?.type === 'atrule' && at.parent.name === 'function') return;
+    at.remove();
+    hoistedDefs.push(at);
+  });
+  const animBlocks = [];
+  root.walkAtRules('layer', (at) => {
+    if (at.params.trim() !== 'gamutant-anim' || !at.nodes?.length || at.parent === root) return;
+    const wrappers = [];
+    for (let p = at.parent; p && p !== root; p = p.parent) {
+      if (p.type === 'atrule') wrappers.unshift({ name: p.name, params: p.params });
+    }
+    const innerNodes = at.nodes.map((c) => c.clone());
+    const parent = at.parent;
+    at.remove();
+    for (let p = parent; p && p !== root && p.nodes && p.nodes.length === 0;) {
+      const up = p.parent;
+      p.remove();
+      p = up;
+    }
+    let wrapped = innerNodes;
+    for (let i = wrappers.length - 1; i >= 0; i--) {
+      const w = postcss.atRule({ name: wrappers[i].name, params: wrappers[i].params, raws: { before: '\n', between: '', after: '' } });
+      w.append(...wrapped);
+      wrapped = [w];
+    }
+    const topAnim = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
+    topAnim.append(...wrapped);
+    animBlocks.push(topAnim);
+  });
+  const layerBlock = postcss.atRule({ name: 'layer', params: layerName });
+  layerBlock.raws.before = '\n';
+  layerBlock.raws.between = '';
+  layerBlock.raws.after = '';
+  const toMove = [];
+  root.each((n) => {
+    if (n.type === 'atrule' && n.name === 'layer' && n.params.trim() === layerName && n.nodes?.length) {
+      toMove.push(...n.nodes);
+      n.remove();
+      return;
+    }
+    if (n.type === 'atrule' && ['layer', 'property', 'keyframes', 'function', 'charset', 'import', 'namespace'].includes(n.name)) return;
+    toMove.push(n);
+  });
+  for (const n of toMove) {
+    n.remove();
+    layerBlock.append(n);
+  }
+  for (const d of hoistedDefs) root.append(d);
+  if (animBlocks.length) {
+    const mergedAnim = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
+    for (const ab of animBlocks) for (const c of ab.nodes) { c.remove(); mergedAnim.append(c); }
+    coalesceSupports(mergedAnim, { exclusiveGroups });
+    root.append(mergedAnim);
+  }
+  if (layerBlock.nodes.length) {
+    coalesceSupports(layerBlock, { exclusiveGroups });
+    root.append(layerBlock);
+  }
+  // Globally canonical lexicographic custom-property order across all rules eliminates Firefox Inner::eq
+  // over-invalidation across independently built bundles and composed gamutant-all.css
+
+  root.walkRules((rule) => {
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+    }
+    const customs = [], indices = [];
+    rule.nodes.forEach((n, i) => {
+      if (n.type === 'decl' && n.prop.startsWith('--')) {
+        customs.push(n);
+        indices.push(i);
+      }
+    });
+    if (customs.length < 2) return;
+    const sorted = [...customs].sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : 0));
+    if (sorted.every((n, i) => n === customs[i])) return;
+    const nextNodes = [...rule.nodes];
+    indices.forEach((idx, k) => { nextNodes[idx] = sorted[k]; });
+    rule.nodes = nextNodes;
+  });
+  return root.toString().replace(/\n\s*\n/g, '\n').trim();
+}

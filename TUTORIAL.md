@@ -5,7 +5,7 @@ You build one page: a vivid green fitted to the screen, text that reads on it, a
 ## Before you start
 
 - A browser. This page is checked in Chrome 158, WebKit 26.4 and Firefox 161.
-- `gamutant.css`, `gamutant-contrast.css` and `gamutant-mix.css` from this repository, in a new folder: the core fits colors, the second picks text colors, the third has the tones.
+- `gamutant.css`, `dist/gamutant-contrast.css` and `dist/gamutant-mix.css` from this repository, in a new folder: the core fits colors, the second picks text colors, the third has the tones.
 - A new file in that folder, `page.html`.
 
 ## 1. Link the sheets
@@ -18,8 +18,8 @@ Write the page's start, with the sheets linked and a few styles of your own:
 <meta charset="utf-8">
 <title>A green that fits</title>
 <link rel="stylesheet" href="gamutant.css">
-<link rel="stylesheet" href="gamutant-contrast.css">
-<link rel="stylesheet" href="gamutant-mix.css">
+<link rel="stylesheet" href="dist/gamutant-contrast.css">
+<link rel="stylesheet" href="dist/gamutant-mix.css">
 <style>
   body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem; }
 </style>
@@ -105,8 +105,8 @@ The whole page, as it ends:
 <meta charset="utf-8">
 <title>A green that fits</title>
 <link rel="stylesheet" href="gamutant.css">
-<link rel="stylesheet" href="gamutant-contrast.css">
-<link rel="stylesheet" href="gamutant-mix.css">
+<link rel="stylesheet" href="dist/gamutant-contrast.css">
+<link rel="stylesheet" href="dist/gamutant-mix.css">
 <style>
   :root { --gamut-target: srgb; }
   body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem; }
@@ -177,7 +177,7 @@ On `#00C248`, `.l-out` computes `--l` to `0.709` (OkLab lightness); changing `--
 </button>
 ```
 
-Where native CSS `@function` parses, link `fn/gamutant-fn.css` (`import "gamutant.css/fn"`) to call any of the 41 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
+Where native CSS `@function` parses, link `dist/fn/gamutant-fn.css` (`import "gamutant.css/fn"`) to call any of the 41 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
 
 ## Next
 

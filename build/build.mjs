@@ -1,0 +1,332 @@
+// Builds the six themed bundles (registry.mjs BUNDLES) independently against a shared fixed output-class
+// register ABI, composes gamutant-all.css verbatim from them, and compiles fn/gamutant-fn.css directly from PartIR.
+// AST passes live in modules/build-passes.mjs, @function wiring in modules/fn-wiring.mjs, shipping in modules/ship.mjs.
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { nest, across, share } from './lib/fold.mjs';
+import { spectralMixPart } from './modules/spectral-mix.mjs';
+import { BUNDLES, REGISTRY } from './registry.mjs';
+import { contrastColor, readableTextBgPart, readableTextPart } from './modules/contrast.mjs';
+import { SHARED_CURRENT_CSS, coreParts } from './modules/core.mjs';
+import { extractPart } from './modules/extract.mjs';
+import { evalPool } from './modules/functions.mjs';
+import { bt2390PqPart, hdrColorPart, hdrSpacesPart, rec2100Part } from './modules/hdr.mjs';
+import { minde } from './modules/mapping.mjs';
+import { colorInterpolatePart, layersPart, mixPart, paintPart, stopsPart } from './modules/mix.mjs';
+import { cmykPart, okhslFromPart, okhslPart, okhsvPart } from './modules/spaces.mjs';
+import { iccCmykPart } from './modules/icc-cmyk.mjs';
+import { relightPart } from './modules/relight.mjs';
+import { kelvinPart } from './modules/kelvin.mjs';
+import { cvdSimPart } from './modules/cvd-sim.mjs';
+import { adaptPart } from './modules/adapt.mjs';
+import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
+import { minde3dPart, ciede2000FitPart } from './modules/gma.mjs';
+import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
+import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
+import { pipePart } from './modules/pipe.mjs';
+import { demoteBarriers } from './modules/css-linker.mjs';
+import { topRules, peephole } from './modules/build-passes.mjs';
+import { compileFunctionsBundle } from './modules/fn-wiring.mjs';
+import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
+import { BUNDLE_TAG, isFixedAbi, bankFixedAbi, formatBundleBanner, composeAllFromBundles } from './modules/bundle-abi.mjs';
+export * from './modules/mapping.mjs';
+export * from './modules/common.mjs';
+export * from './modules/extract.mjs';
+export { topRules, peephole };
+
+const postcss = createRequire(import.meta.url)('postcss');
+
+// The function forms, in the sheet's order: registry.mjs's fn, one a part
+export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ cls: part, ...fn }));
+
+const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
+
+const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2']);
+const PINNED_BARRIER_EXACT = new Set([
+  '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
+  '--gamut--mt-yt',
+]);
+const PROP_OUT = "@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }";
+const DEFAULT_BARRIERS = { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000 };
+
+export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
+  const outputs = new Map();
+  if (css) {
+    const root = postcss.parse(css);
+    const partSet = new Set(REGISTRY.map((r) => prefix + r.part));
+    const clsRe = new RegExp(`\\.(${prefix}[a-z0-9-]+)(?![\\w-])`, 'g');
+    root.walkRules((r) => {
+      if (r.parent?.type === 'atrule' && (r.parent.name === 'keyframes' || r.parent.name === 'function')) return;
+      const hits = [...r.selector.matchAll(clsRe)].map((m) => m[1]).filter((c) => partSet.has(c));
+      if (!hits.length) return;
+      r.walkDecls((d) => {
+        if (d.prop.startsWith('--gamut-') && !d.prop.startsWith('--gamut--')) {
+          for (const c of hits) {
+            if (!outputs.has(c)) outputs.set(c, new Set());
+            outputs.get(c).add(d.prop);
+          }
+        }
+      });
+    });
+  }
+  const map = new Map();
+  for (const { part, more } of REGISTRY) {
+    const cls = prefix + part;
+    const outs = outputs.get(cls);
+    const bankKey = part === 'pipe' ? 'u_pipe'
+      : css
+        ? (outs?.has('--gamut-text') ? 't' : outs?.has('--gamut-out') ? 'o' : `u_${part}`)
+        : (part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't'
+          : DISJOINT_OUTPUT_PARTS.has(part) ? `u_${part}` : 'o');
+    const unit = part === 'palette-step' || part === 'hct' ? 'palette'
+      : part.startsWith('rec2100-') ? 'rec2100'
+        : part === 'jzazbz' || part === 'jzczhz' ? 'jz'
+            : part === 'lut-kodak' ? 'lut-kodak' : part.startsWith('lut-') ? 'lut' : part;
+    const grp = [bankKey, unit];
+    map.set(cls, grp);
+    const extra = typeof more === 'function' ? (css ? more(css) : []) : more;
+    if (Array.isArray(extra)) for (const c of extra) if (c !== 'current' && !map.has(prefix + c)) map.set(prefix + c, grp);
+  }
+  return map;
+}
+
+const head = (name, what) => `/* ${name}: ${what}. */`;
+
+// Assemble raw (pre-fold, pre-bank) chunks for ONE bundle in total isolation.
+function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCtx = null } = {}) {
+  const core = coreCtx ?? coreParts({ mapping, pool: evalPool() });
+  if (name === 'core') {
+    return { entries: [['k', core.coreCss], pipePart()], afterBank: null };
+  }
+  if (name === 'spaces') {
+    return {
+      entries: [
+        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, .adapt, HDR and utilities'),
+        `${PROP_OUT}\n${SHARED_CURRENT_CSS}`,
+        ['of', `${okhslPart()}\n${okhsvPart()}\n${okhslFromPart()}`],
+        ['cm', cmykPart()],
+        ['ic', iccCmykPart()],
+        adaptPart(),
+        ['rc', rec2100Part({ sharedPq: true })],
+        ['hs', hdrSpacesPart()],
+        ['hc', hdrColorPart()],
+        bt2390PqPart(),
+        ['sm', core.spacesSmallCss.join('\n')],
+      ],
+      afterBank: null,
+    };
+  }
+  if (name === 'mix') {
+    return {
+      entries: [
+        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step and .hct'),
+        ['mx', mixPart()],
+        ['sc', colorInterpolatePart()],
+        ['ly', layersPart()],
+        ['fg', stopsPart(core.m, gradientMapper)],
+        ['pl', core.paletteCss],
+      ],
+      afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
+    };
+  }
+  if (name === 'analysis') {
+    return {
+      entries: [
+        head('analysis', '.minde-3d, .ciede2000-fit, .color-extract, .extract-24 and .delta-e'),
+        PROP_OUT,
+        ['m3', minde3dPart()],
+        ['c2', ciede2000FitPart()],
+        ['ex', extractPart()],
+        extract24Part(),
+        ['de', deltaEPart()],
+      ],
+      afterBank: null,
+    };
+  }
+  if (name === 'contrast') {
+    const apcaSolved = apcaSolveParts({ includeCvd: true });
+    return {
+      entries: [
+        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve and .cvd-sim'),
+        PROP_OUT,
+        ['rt', readableTextPart()],
+        ['cc', contrastColor()],
+        readableTextBgPart(),
+        cvdSimPart({ shared: true }),
+        ['cs', contrastScorePart()],
+        apcaSolved.sharedCss,
+        ['sv', [apcaSolved.ap, apcaSolved.wc, apcaSolved.br, apcaSolved.th].join('\n')],
+      ],
+      afterBank: null,
+    };
+  }
+  if (name === 'spectral') {
+    return {
+      entries: [
+        head('spectral', '.paint-unmix, .spectral-mix, .relight, .kelvin, .lut-filmic, .lut-cine and .lut-kodak'),
+        PROP_OUT,
+        ['pu', paintUnmixPart()],
+        spectralMixPart(),
+        relightPart(),
+        ['kv', kelvinPart()],
+        lutFilmicPart(),
+        lutCinePart(),
+        lutKodakPart(),
+      ],
+      afterBank: null,
+    };
+  }
+  throw new Error(`Unknown bundle: ${name}`);
+}
+
+// Compile ONE bundle's raw pre-shipped CSS in complete isolation (zero reads from any other bundle).
+export function bundleRaw(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, coreCtx = null } = {}) {
+  const { entries, afterBank } = rawBundleEntries(name, { mapping, gradientMapper, coreCtx });
+  const textOf = (t) => (Array.isArray(t) ? t[1] : t);
+  const bundleWhole = entries.map(textOf).join('\n');
+  const fold = PLAIN ? (css) => css : (css, prefix) => {
+    const ml = prefix === 'ex_' ? 100 : name === 'contrast' ? 250 : 400;
+    return share(across(nest(css, bundleWhole).css, { prefix, minLength: ml, scope: ['k_', 'rt_', 'fg_', 'cc_', 'of_', 'hc_', 'ex_', 'pl_'].includes(prefix) }).css, { prefix, minLength: ml }).css
+      .replaceAll('--_s-', '--gamut--s-').replaceAll('--_x-', '--gamut--x-');
+  };
+  const flat = entries.map((t) => (Array.isArray(t) ? fold(t[1], `${t[0]}_`) : t));
+  let applyBank = (s) => s;
+  if (!PLAIN) {
+    const OUT_GROUP = Object.fromEntries(exclusiveGroupsFor(flat.join('\n'), ''));
+    const pin = (n) => !n.startsWith('--gamut--') || PINNED_BANK_EXACT.has(n) || isFixedAbi(n);
+    const keepBarrier = (n) => pin(n) || PINNED_BARRIER_EXACT.has(n)
+      || /^--gamut--lk-s0[rgb]$/.test(n)
+      || n === '--gamut--jh-sh'
+      || /^--gamut--ov-[pq]$/.test(n) || /^--gamut--ic-[cmy]$/.test(n)
+      || /^--gamut--o-(cb|cusp|pm|qm)$/.test(n)
+      || /^--gamut--cc-(b|t|s0)$/.test(n)
+      || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
+      || /^--gamut--wc-(b[01]|off)$/.test(n)
+      || /^--gamut--br-pole$/.test(n)
+      || /^--gamut--th-pole$/.test(n);
+    if (barriers) {
+      const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
+      const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });
+      const partsAfter = dem.css.split(SEP);
+      if (partsAfter.length === flat.length) for (let i = 0; i < flat.length; i++) flat[i] = partsAfter[i];
+    }
+    const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag: BUNDLE_TAG[name], pin });
+    applyBank = banked.apply;
+    for (let i = 0; i < flat.length; i++) flat[i] = banked.chunks[i];
+    if (banked.propsCss) flat[0] = `${banked.propsCss}\n${flat[0]}`;
+  }
+  if (afterBank) afterBank(flat, applyBank);
+  const seenProp = new Set();
+  const dedupProps = (t) => t.replace(/^@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m0, n) => (seenProp.has(n) ? '' : (seenProp.add(n), m0)));
+  return flat.map(dedupProps).join('\n');
+}
+
+export function buildBundle(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, final = {}, coreCtx = null } = {}) {
+  const raw = bundleRaw(name, { mapping, gradientMapper, barriers, coreCtx });
+  const tag = BUNDLE_TAG[name];
+  return shipSheet(raw, {
+    plain: PLAIN,
+    classPrefix: CLASS_PREFIX,
+    final,
+    defaultLink: FINAL.link,
+    outPrefix: `--gamut--${tag}`,
+    pin: isFixedAbi,
+    poolPrefix: `--gamut--${tag}g`,
+    banner: formatBundleBanner(name),
+    exclusiveGroupsFor,
+  });
+}
+
+export function buildBundles({ mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, final = {} } = {}) {
+  const out = {};
+  for (const [name, { file }] of Object.entries(BUNDLES)) {
+    out[file] = buildBundle(name, { mapping, gradientMapper, barriers, final });
+  }
+  return out;
+}
+
+export function composeAll(bundleSheets) {
+  return composeAllFromBundles(bundleSheets, postcss, ALL_BANNER);
+}
+
+export const MODULES = Object.keys(BUNDLES).filter((k) => k !== 'core');
+
+export function sheets({ mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS } = {}) {
+  const pool = evalPool();
+  const coreCtx = coreParts({ mapping, pool });
+  const rawByBundle = Object.fromEntries(Object.keys(BUNDLES).map((k) => [k, bundleRaw(k, { mapping, gradientMapper, barriers, coreCtx })]));
+  const functions = compileFunctionsBundle({ coreFnCss: coreCtx.fnCss, gradientMapper, pool, FUNCTIONS });
+  return {
+    core: rawByBundle.core,
+    modules: Object.fromEntries(MODULES.map((k) => [k, [rawByBundle[k]]])),
+    functions,
+    cstar: coreCtx.m.cstar ?? null,
+  };
+}
+
+export function sheet(options) {
+  const { core, modules } = sheets(options);
+  return [core, ...MODULES.map((k) => modules[k].join('\n'))].join('\n');
+}
+export function functionsSheet(options) { return sheets(options).functions; }
+
+export const CLASS_PREFIX = 'gamut-';
+const PLAIN = process.argv.includes('--plain');
+export const FINAL = { link: { color: true, union: true, fold: false, pool: 'fresh', minStage: 300, minGain: 100 } };
+
+export function shippedFunctions(fnCss = functionsSheet(), opts = {}) {
+  return shipFunctions(fnCss, { plain: PLAIN, ...opts });
+}
+
+export function shipped(css, { final = {}, fnCss, includeFunctions = false } = {}) {
+  if (css === undefined && !PLAIN && !includeFunctions && !fnCss && Object.keys(final).length === 0) {
+    return composeAll(buildBundles());
+  }
+  if (css === undefined) {
+    const s = sheets();
+    css = [s.core, ...MODULES.map((k) => s.modules[k].join('\n'))].join('\n');
+    if (fnCss === undefined) fnCss = includeFunctions ? s.functions : '';
+  }
+  return shipSheet(css, { plain: PLAIN, classPrefix: CLASS_PREFIX, final, defaultLink: FINAL.link, fnCss, exclusiveGroupsFor });
+}
+
+export function shippedFnSheet(fnCss, { rawCss } = {}) {
+  let fnSrc = fnCss, raw = rawCss;
+  if (fnSrc === undefined) {
+    const pool = evalPool();
+    const coreCtx = coreParts({ pool });
+    fnSrc = compileFunctionsBundle({ coreFnCss: coreCtx.fnCss, gradientMapper: null, pool, FUNCTIONS });
+  }
+  if (raw === undefined) {
+    raw = composeAll(buildBundles());
+  }
+  const bodyRegs = new Set([...raw.matchAll(/@property\s+(--[\w-]+)/g)].map((m) => m[1]));
+  return formatFnSheet(shippedFunctions(fnSrc, { bodyRegs }));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (PLAIN) {
+    const css = shipped(), to = new URL('../gen/gamutant.plain.css', import.meta.url);
+    mkdirSync(new URL('.', to), { recursive: true });
+    writeFileSync(to, css);
+    console.log(`gen/gamutant.plain.css ${css.length}`);
+    process.exit(0);
+  }
+  const bundleSheets = buildBundles();
+  for (const [file, text] of Object.entries(bundleSheets)) {
+    writeFileSync(new URL(file === 'gamutant.css' ? '../gamutant.css' : `../dist/${file}`, import.meta.url), text);
+    console.log(`${file} ${text.length}`);
+  }
+  const allCss = composeAll(bundleSheets);
+  writeFileSync(new URL('../dist/gamutant-all.css', import.meta.url), allCss);
+  console.log(`gamutant-all.css ${allCss.length}`);
+  const fnSheet = shippedFnSheet(undefined, { rawCss: allCss });
+  const fnOutUrl = new URL('../dist/fn/gamutant-fn.css', import.meta.url);
+  mkdirSync(new URL('.', fnOutUrl), { recursive: true });
+  writeFileSync(fnOutUrl, fnSheet);
+  console.log(`fn/gamutant-fn.css ${fnSheet.length}`);
+  const fj = new URL('../test/data/functions.json', import.meta.url);
+  mkdirSync(new URL('.', fj), { recursive: true });
+  writeFileSync(fj, JSON.stringify(FUNCTIONS.map(({ cls, args, out, container, number }) => ({ cls, args, out, container, number })), null, 1) + '\n');
+}

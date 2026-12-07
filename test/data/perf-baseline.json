@@ -1,0 +1,192 @@
+{
+  "measuredAt": "2026-12-06",
+  "elementsPerPart": 64,
+  "rounds": 5,
+  "engines": {
+    "Chrome": "158.0.8127.88",
+    "WebKit": "26.4",
+    "Firefox": "161.0"
+  },
+  "bundles": {
+    "core": {
+      "file": "gamutant.css",
+      "raw": 58116,
+      "gz9": 8643,
+      "br11": 7466,
+      "props": 23,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 120.31,
+          "mpcUs": 122.66,
+          "mutateUs": 114.06
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 187.5,
+          "mpcUs": 0,
+          "mutateUs": 179.69
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 54.69,
+          "mpcUs": 54.69,
+          "mutateUs": 54.69
+        }
+      }
+    },
+    "spaces": {
+      "file": "gamutant-spaces.css",
+      "raw": 49443,
+      "gz9": 7975,
+      "br11": 6970,
+      "props": 32,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 267.97,
+          "mpcUs": 272.66,
+          "mutateUs": 266.41
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 460.94,
+          "mpcUs": 0,
+          "mutateUs": 460.94
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 85.94,
+          "mpcUs": 85.94,
+          "mutateUs": 85.94
+        }
+      }
+    },
+    "mix": {
+      "file": "gamutant-mix.css",
+      "raw": 96016,
+      "gz9": 11865,
+      "br11": 9625,
+      "props": 73,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 200,
+          "mpcUs": 354.69,
+          "mutateUs": 440.62
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 531.25,
+          "mpcUs": 0,
+          "mutateUs": 531.25
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 54.69,
+          "mpcUs": 70.31,
+          "mutateUs": 78.13
+        }
+      }
+    },
+    "analysis": {
+      "file": "gamutant-analysis.css",
+      "raw": 101082,
+      "gz9": 12830,
+      "br11": 9874,
+      "props": 56,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 3814.84,
+          "mpcUs": 5368.75,
+          "mutateUs": 4641.41
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 3218.75,
+          "mpcUs": 0,
+          "mutateUs": 3132.81
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 1460.94,
+          "mpcUs": 1664.06,
+          "mutateUs": 1859.38
+        }
+      }
+    },
+    "contrast": {
+      "file": "gamutant-contrast.css",
+      "raw": 73585,
+      "gz9": 7574,
+      "br11": 6606,
+      "props": 43,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 985.94,
+          "mpcUs": 1242.19,
+          "mutateUs": 1340.63
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 921.88,
+          "mpcUs": 0,
+          "mutateUs": 914.06
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 546.88,
+          "mpcUs": 531.25,
+          "mutateUs": 695.31
+        }
+      }
+    },
+    "spectral": {
+      "file": "gamutant-spectral.css",
+      "raw": 44302,
+      "gz9": 6396,
+      "br11": 5436,
+      "props": 33,
+      "runtime": {
+        "Chrome": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 19017.19,
+          "mpcUs": 18876.56,
+          "mutateUs": 12859.38
+        },
+        "WebKit": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 6554.69,
+          "mpcUs": 140.63,
+          "mutateUs": 6984.38
+        },
+        "Firefox": {
+          "elements": 128,
+          "resolved": true,
+          "loadUs": 9351.56,
+          "mpcUs": 12703.13,
+          "mutateUs": 13140.63
+        }
+      }
+    }
+  }
+}

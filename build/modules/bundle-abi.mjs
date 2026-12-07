@@ -1,0 +1,309 @@
+// Fixed cross-bundle register ABI and composition for gamutant's 6 independently built themed bundles.
+// Each bundle compiles ONLY its own parts into a disjoint private namespace (`--gamut--<tag>*`) while pooling
+// FL4 output-exclusive (`--gamut-out`) private registers into shared fixed-ABI slots (`--gamut--v*`), so:
+//   1. Editing any part in one bundle changes 0 bytes in the other 5 bundles.
+//   2. Any subset of bundles composes in any load order with 0 @property, @keyframes, or unregistered collisions.
+//   3. gamutant-all.css is composed verbatim from the 6 independently built bundles.
+import { readFileSync } from 'node:fs';
+import { pieces } from '../lib/fold.mjs';
+import { ALL, BUNDLES, REGISTRY } from '../registry.mjs';
+
+const { version: VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const FROM = Object.fromEntries(REGISTRY.map(({ part, from = [] }) => [part, from]));
+
+export const BUNDLE_TAG = Object.freeze({
+  core: 'c',
+  spaces: 's',
+  mix: 'm',
+  analysis: 'a',
+  contrast: 'k',
+  spectral: 'e',
+});
+
+// Pinned cross-bundle & syntax-compiler ABI names (never renamed by banking, linking, or compaction).
+export const FIXED_ABI_EXACT = new Set([
+  '--gamut--res', '--gamut--cc', '--gamut--in0', '--gamut--rb-o',
+  '--gamut--p1', '--gamut--p2', '--gamut--p3',
+  '--gamut--mt-yf', '--gamut--mx-c1',
+]);
+
+export const isFixedAbi = (n) => FIXED_ABI_EXACT.has(n)
+  || /^--gamut--v(?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
+  || /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n)
+  || n.startsWith('--gamut--b4-q');
+
+const normIni = (ini) => (ini ?? '').replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/').trim();
+
+// Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut-out`) slots.
+function abiPrefixFor(syn, ini) {
+  const k = `${syn}|${normIni(ini)}`;
+  const known = {
+    '<color>|transparent': '--gamut--v',
+    '<number>|0': '--gamut--vn',
+    '<percentage>|0%': '--gamut--vp',
+    '<angle>|0deg': '--gamut--va',
+    '<color>|color(srgb-linear 0 0 0/1)': '--gamut--vl',
+    '<color>|color(srgb 0 0 0/1)': '--gamut--vs',
+    '<color>|color(xyz-d65 0 0 0/1)': '--gamut--vx',
+    '<color>|black': '--gamut--vb',
+    '<number>|-1e30': '--gamut--ve',
+    '<number>|1': '--gamut--vu',
+    '<color>#|transparent': '--gamut--vr',
+  };
+  if (known[k]) return known[k];
+  let h = 2166136261;
+  for (let i = 0; i < k.length; i++) h = Math.imul(h ^ k.charCodeAt(i), 16777619) >>> 0;
+  return `--gamut--vz${h.toString(36)}_`;
+}
+
+// Pool private `inherits: false` @property registrations within one bundle:
+//   - Every non-pinned property whose touching units ALL belong to FL4 bank `'o'` (`--gamut-out`) is graph-colored
+//     by unit interference into the global fixed-ABI `--gamut--v*` pool (even for a single unit), so all 6 bundles
+//     share identical `@property` descriptors without ever colliding across elements or bundles.
+//   - Multi-unit non-`'o'` banks inside the same bundle (e.g. `'t'` in contrast) are pooled into `--gamut--<tag>t*`.
+export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false } = {}) {
+  const whole = chunks.join('\n');
+  const props = new Map();
+  for (const m of whole.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]+)\}/g)) {
+    const [, name, body] = m;
+    const syn = body.match(/syntax:\s*(['"])([^'"]+)\1/)?.[2];
+    const inh = body.match(/inherits:\s*(true|false)/)?.[1];
+    const ini = body.match(/initial-value:\s*([^;]+)/)?.[1]?.trim();
+    if (!props.has(name)) props.set(name, { syn, inh, ini });
+  }
+  const pinned = new Set([...props.keys()].filter((n) => pin(n) || isFixedAbi(n)));
+  for (const [n, p] of props) {
+    if (p.inh !== 'false' || !p.syn || p.syn === '*' || !p.ini) pinned.add(n);
+  }
+  for (const m of whole.matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
+
+  const partNames = Object.keys(groups).sort((a, b) => b.length - a.length);
+  const partRe = partNames.length
+    ? new RegExp(`\\.(${partNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`, 'g')
+    : null;
+  const groupOf = (p) => (Array.isArray(groups[p]) ? groups[p][0] : groups[p]);
+  const unitOf = (p) => (Array.isArray(groups[p]) ? groups[p][1] : p);
+  const touches = new Map(), unitGroup = new Map();
+  const touch = (n, p) => {
+    if (!props.has(n)) return;
+    const u = unitOf(p);
+    unitGroup.set(u, groupOf(p));
+    if (!touches.has(n)) touches.set(n, new Set());
+    touches.get(n).add(u);
+  };
+  const scan = (src) => {
+    for (const p of pieces(src)) {
+      if (p.kind !== 'rule') continue;
+      const t = p.text.trimStart();
+      if (t.startsWith('@property') || t.startsWith('@function')) continue;
+      if (t.startsWith('@keyframes')) { for (const m of t.matchAll(/(--[\w-]+)/g)) pinned.add(m[1]); continue; }
+      const o = p.text.indexOf('{'), c = p.text.lastIndexOf('}');
+      if (o < 0 || c < 0) continue;
+      if (t.startsWith('@')) { scan(p.text.slice(o + 1, c)); continue; }
+      const sel = p.text.slice(0, o), body = p.text.slice(o + 1, c);
+      const hit = partRe ? new Set([...sel.matchAll(partRe)].map((m) => m[1])) : new Set();
+      for (const m of body.matchAll(/(--[\w-]+)/g)) {
+        const n = m[1];
+        if (!props.has(n)) continue;
+        if (!hit.size) pinned.add(n);
+        else for (const h of hit) touch(n, h);
+      }
+    }
+  };
+  scan(whole);
+
+  const existing = new Set([...whole.matchAll(/--[\w-]+/g)].map((m) => m[0]));
+  const rename = new Map(), slots = new Map();
+  const registerSlot = (slot, syn, ini) => {
+    if (!slots.has(slot)) {
+      slots.set(slot, `@property ${slot} { syntax: '${syn}'; inherits: false; initial-value: ${normIni(ini)}; }`);
+    }
+  };
+
+  // 1. Fixed-ABI `o`-group coloring: any non-pinned register touched ONLY by `'o'` units.
+  const oByDesc = new Map();
+  for (const [n, p] of props) {
+    if (pinned.has(n)) continue;
+    const ts = touches.get(n);
+    if (!ts || !ts.size) continue;
+    if ([...ts].every((u) => unitGroup.get(u) === 'o')) {
+      const key = `${p.syn}|${normIni(p.ini)}`;
+      if (!oByDesc.has(key)) oByDesc.set(key, { syn: p.syn, ini: p.ini, nodes: [] });
+      oByDesc.get(key).nodes.push(n);
+    }
+  }
+  for (const [, { syn, ini, nodes }] of [...oByDesc].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const pre = abiPrefixFor(syn, ini);
+    // Two registers interfere iff they are touched by the same `'o'` unit.
+    const adj = new Map(nodes.map((n) => [n, new Set()]));
+    for (let i = 0; i < nodes.length; i++) {
+      const ui = touches.get(nodes[i]);
+      for (let j = i + 1; j < nodes.length; j++) {
+        const uj = touches.get(nodes[j]);
+        for (const u of ui) if (uj.has(u)) { adj.get(nodes[i]).add(nodes[j]); adj.get(nodes[j]).add(nodes[i]); break; }
+      }
+    }
+    // Deterministic coloring: highest interference degree first, then multi-unit registers first, then name.
+    const ordered = [...nodes].sort((a, b) =>
+      adj.get(b).size - adj.get(a).size
+      || touches.get(b).size - touches.get(a).size
+      || (a < b ? -1 : a > b ? 1 : 0));
+    const colorOf = new Map();
+    for (const n of ordered) {
+      const used = new Set();
+      for (const nb of adj.get(n)) if (colorOf.has(nb)) used.add(colorOf.get(nb));
+      let c = 0;
+      while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
+      colorOf.set(n, c);
+      const slot = `${pre}${c}`;
+      rename.set(n, slot);
+      registerSlot(slot, syn, ini);
+    }
+  }
+
+  // 2. Intra-bundle multi-unit non-`'o'` banks (e.g. `'t'` in contrast).
+  const byGroup = new Map();
+  for (const [n] of props) {
+    if (pinned.has(n) || rename.has(n)) continue;
+    const ts = touches.get(n);
+    if (!ts || ts.size !== 1) continue;
+    const u = [...ts][0], g = unitGroup.get(u);
+    if (!g || g === 'o' || g.startsWith('u_')) continue;
+    if (!byGroup.has(g)) byGroup.set(g, new Map());
+    if (!byGroup.get(g).has(u)) byGroup.get(g).set(u, []);
+    byGroup.get(g).get(u).push(n);
+  }
+  let localSlugId = 0;
+  const localSlugs = new Map();
+  const localSlug = (syn, ini) => {
+    const k = `${syn}|${normIni(ini)}`;
+    if (!localSlugs.has(k)) localSlugs.set(k, `d${localSlugId++}_`);
+    return localSlugs.get(k);
+  };
+  for (const [g, unitMap] of [...byGroup].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (unitMap.size < 2) continue;
+    for (const [, list] of [...unitMap].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const local = new Map();
+      for (const n of list) {
+        const { syn, ini } = props.get(n), k = `${syn}|${normIni(ini)}`;
+        let idx = local.get(k) ?? 0;
+        let slot = `--gamut--${tag}${g}_${localSlug(syn, ini)}${idx}`;
+        while (existing.has(slot) && !slots.has(slot)) { idx++; slot = `--gamut--${tag}${g}_${localSlug(syn, ini)}${idx}`; }
+        local.set(k, idx + 1);
+        rename.set(n, slot);
+        registerSlot(slot, syn, ini);
+      }
+    }
+  }
+
+  const apply = (s) => (rename.size > 0 ? s.replace(/--[\w-]+/g, (m) => rename.get(m) ?? m) : s);
+  if (!rename.size) return { chunks, propsCss: '', slots, rename, apply };
+  const stripProps = (src) => pieces(src).map((p) => {
+    if (p.kind !== 'rule') return p.text;
+    const t = p.text.trimStart();
+    if (t.startsWith('@property')) return rename.has(p.text.match(/@property\s+(--[\w-]+)/)?.[1]) ? '' : p.text;
+    if (t.startsWith('@') && !t.startsWith('@keyframes') && !t.startsWith('@function')) {
+      const o = p.text.indexOf('{'), c = p.text.lastIndexOf('}');
+      if (o >= 0 && c > o) return p.text.slice(0, o + 1) + stripProps(p.text.slice(o + 1, c)) + p.text.slice(c);
+    }
+    return p.text;
+  }).join('');
+  const outChunks = chunks.map((chunk) => apply(stripProps(chunk)).replace(/\n{3,}/g, '\n\n'));
+  const propsCss = [...slots.values()].join('\n');
+  return { chunks: outChunks, propsCss, slots, rename, apply };
+}
+
+export function formatBundleBanner(name) {
+  const { file, what, parts: list } = BUNDLES[name];
+  const from = list.flatMap((p) => FROM[p] ?? []).filter((f, i, a) => a.findIndex((g) => g[0] === f[0] && g[1] === f[1]) === i);
+  const spdx = ['MIT', ...new Set(from.map(([, , id]) => id).filter(Boolean))].join(' AND ');
+  const others = Object.entries(BUNDLES).filter(([k]) => k !== name).map(([, b]) => b.file);
+  return (`/*! gamutant.css ${VERSION}, ${file}: ${what} (${list.join(', ')})\n   SPDX-License-Identifier: ${spdx}\n`
+    + [...new Set(from.filter(([h]) => h).map(([h]) => `   Copyright (c) ${h}\n`))].join('')
+    + from.map(([, w]) => `   ${w}\n`).join('')
+    + (from.length ? '   Their licences are in LICENSE-THIRD-PARTY.\n' : '')
+    + `   The other parts are in ${others.join(', ')}; ${ALL} holds every part, and parts/ each part alone.\n`
+    + (name === 'core' ? `\n   Add a part's class to an element and set its custom properties (README.md lists the parts):\n\n   <div class="gamut-fit-screen"\n        style="--gamut-in: oklch(0.75 0.4 60); background: var(--gamut-out)"></div>\n` : '')).trimEnd() + ' */';
+}
+
+// Compose gamutant-all.css verbatim from the 6 independently built bundles.
+// Verifies every shared @property / @keyframes has 100% identical definition across all bundles.
+export function composeAllFromBundles(bundleSheets, postcss, banner) {
+  const layerOrder = [];
+  const propsByName = new Map();
+  const kfByName = new Map();
+  const animNodes = [];
+  const mainNodes = [];
+  const slotLayers = new Map();
+
+  for (const [key, { file }] of Object.entries(BUNDLES)) {
+    const css = bundleSheets[file] ?? bundleSheets[key];
+    if (!css) throw new Error(`composeAllFromBundles: missing bundle ${file}`);
+    const root = postcss.parse(css);
+    root.each((n) => {
+      if (n.type === 'comment') return;
+      if (n.type === 'atrule' && n.name === 'layer' && !n.nodes) {
+        if (!layerOrder.length) layerOrder.push(n.clone());
+        return;
+      }
+      if (n.type === 'atrule' && n.name === 'property') {
+        const nm = n.params.trim(), text = n.toString();
+        const prev = propsByName.get(nm);
+        if (prev && prev.text !== text) {
+          throw new Error(`ABI conflict on @property ${nm} in ${file}: ${text} !== ${prev.text}`);
+        }
+        if (!prev) propsByName.set(nm, { text, node: n.clone() });
+        return;
+      }
+      if (n.type === 'atrule' && n.name === 'keyframes') {
+        const nm = n.params.trim(), text = n.toString();
+        const prev = kfByName.get(nm);
+        if (prev && prev.text !== text) {
+          throw new Error(`ABI conflict on @keyframes ${nm} in ${file}: ${text} !== ${prev.text}`);
+        }
+        if (!prev) kfByName.set(nm, { text, node: n.clone() });
+        return;
+      }
+      if (n.type === 'atrule' && n.name === 'layer') {
+        const ln = n.params.trim();
+        if (ln === 'gamutant-anim') {
+          for (const child of n.nodes ?? []) animNodes.push(child.clone());
+        } else if (ln === 'gamutant') {
+          for (const child of n.nodes ?? []) mainNodes.push(child.clone());
+        } else {
+          if (!slotLayers.has(ln)) slotLayers.set(ln, []);
+          for (const child of n.nodes ?? []) slotLayers.get(ln).push(child.clone());
+        }
+        return;
+      }
+      throw new Error(`composeAllFromBundles: unexpected top-level node in ${file}: ${n.type} ${n.name ?? ''}`);
+    });
+  }
+
+  const out = postcss.root();
+  for (const lo of layerOrder) out.append(lo);
+  const propList = [...propsByName.values()].map((x) => x.node)
+    .sort((a, b) => {
+      const sa = a.toString(), sb = b.toString();
+      return sa.slice(sa.indexOf('{')).localeCompare(sb.slice(sb.indexOf('{'))) || sa.localeCompare(sb);
+    });
+  for (const p of propList) { p.raws.before = '\n'; out.append(p); }
+  const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
+  for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
+  for (const [ln, nodes] of slotLayers) {
+    const blk = postcss.atRule({ name: 'layer', params: ln, raws: { before: '\n', between: '', after: '' } });
+    for (const c of nodes) blk.append(c);
+    out.append(blk);
+  }
+  if (animNodes.length) {
+    const animBlk = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
+    for (const c of animNodes) animBlk.append(c);
+    out.append(animBlk);
+  }
+  if (mainNodes.length) {
+    const mainBlk = postcss.atRule({ name: 'layer', params: 'gamutant', raws: { before: '\n', between: '', after: '' } });
+    for (const c of mainNodes) mainBlk.append(c);
+    out.append(mainBlk);
+  }
+  return `${banner}\n${out.toString().replace(/\n\s*\n/g, '\n').trim()}\n`;
+}

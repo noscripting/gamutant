@@ -25,18 +25,18 @@
   ],
   "exports": {
     ".": "./gamutant.css",
-    "./all": "./gamutant-all.css",
-    "./fn": "./fn/gamutant-fn.css",
-    "./spaces": "./gamutant-spaces.css",
-    "./mix": "./gamutant-mix.css",
-    "./analysis": "./gamutant-analysis.css",
-    "./contrast": "./gamutant-contrast.css",
-    "./spectral": "./gamutant-spectral.css",
-    "./filters": "./filters/filters.css",
-    "./shaders": "./filters/shaders.css",
-    "./filters/*": "./filters/*",
+    "./all": "./dist/gamutant-all.css",
+    "./fn": "./dist/fn/gamutant-fn.css",
+    "./spaces": "./dist/gamutant-spaces.css",
+    "./mix": "./dist/gamutant-mix.css",
+    "./analysis": "./dist/gamutant-analysis.css",
+    "./contrast": "./dist/gamutant-contrast.css",
+    "./spectral": "./dist/gamutant-spectral.css",
+    "./filters": "./dist/filters/filters.css",
+    "./shaders": "./dist/filters/shaders.css",
+    "./filters/*": "./dist/filters/*",
     "./parts/*": "./parts/*",
-    "./*.css": "./*.css",
+    "./dist/*.css": "./dist/*.css",
     "./package.json": "./package.json",
     "./compiler": "./compiler/index.mjs",
     "./compiler/syntax": "./compiler/syntax.mjs",
@@ -49,16 +49,11 @@
   },
   "files": [
     "gamutant.css",
-    "gamutant-all.css",
-    "fn/*.css",
-    "gamutant-spaces.css",
-    "gamutant-mix.css",
-    "gamutant-analysis.css",
-    "gamutant-contrast.css",
-    "gamutant-spectral.css",
+    "dist/*.css",
+    "dist/fn/*.css",
     "parts/*.css",
-    "filters/*.css",
-    "filters/*.svg",
+    "dist/filters/*.css",
+    "dist/filters/*.svg",
     "README.md",
     "TUTORIAL.md",
     "LICENSE",
@@ -88,5 +83,22 @@
     "postcss-selector-parser": {
       "optional": true
     }
+  },
+  "scripts": {
+    "build": "node build/build.mjs && node build/parts.mjs && node build/build-compiler.mjs",
+    "browsers": "node test/browsers.mjs",
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "colorjs.io": "0.7.1",
+    "spectral.js": "3.0.0",
+    "css-select": "7.0.0",
+    "htmlparser2": "12.0.0",
+    "@csstools/css-tokenizer": "4.0.2",
+    "postcss": "8.5.31",
+    "postcss-selector-parser": "7.1.7",
+    "esbuild": "0.25.10",
+    "playwright": "1.60.0",
+    "pngjs": "7.0.0"
   }
 }
