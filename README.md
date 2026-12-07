@@ -1,10 +1,10 @@
 # gamutant
 
-A CSS-only color polyfill. Gamutant is a stylesheet that fits colors into what the screen can show (its gamut), composes multi-stage color pipelines on one element, picks readable text colors and works in Okhsl, Okhsv and the HDR color spaces, as classes in all three engines and as optional native CSS `@function` calls in `dist/fn/gamutant-fn.css`. No JavaScript needed.
+A CSS-only color polyfill. Gamutant is a stylesheet that fits colors into what the screen can show (its gamut), picks readable text colors and works in Okhsl, Okhsv and the HDR color spaces. Use it as classes, or as CSS functions where `@function` runs. No JavaScript needed.
 
 ## License
 
-MIT, see LICENSE. Math comes from Color.js by Lea Verou and Chris Lilley, Björn Ottosson’s Okhsl and gamut clipping code, spectral.js by Ronald van Wijnen, Google’s material-color-utilities and the CSS Color drafts’ sample code. The 1 nm spectral weights adapt the CIE 1931 observer data under CC BY-SA 4.0. See LICENSE-THIRD-PARTY for attribution.
+MIT, see LICENSE. Math comes from Color.js by Lea Verou and Chris Lilley, Björn Ottosson’s Okhsl and gamut clipping code, spectral.js by Ronald van Wijnen, Google’s material-color-utilities and the CSS Color drafts’ sample code. The 1 nm spectral weights adapt CIE 1931 observer data under CC BY-SA 4.0 (see LICENSE-THIRD-PARTY).
 
 ## Installation
 
@@ -25,7 +25,7 @@ Or link it from a CDN. This page fits an orange to the screen:
 "></div>
 ```
 
-`gamutant.css` is the core: gamut mapping and the 4-slot composition pipeline (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`), with zero fonts and pure-CSS color-value rules scoped inside `@layer gamutant` so unlayered author styles and utility layers win cleanly. The other 43 pure-CSS parts come in five sheets a page links beside it, in any order, `dist/gamutant-all.css` holds all 46 pure-CSS parts in one sheet, and `dist/fn/gamutant-fn.css` is the opt-in standalone `@function` add-on:
+`gamutant.css` is the core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`). Five other sheets hold the rest, `dist/gamutant-all.css` holds all 46 parts in one file, and `dist/fn/gamutant-fn.css` adds the `@function` forms:
 
 | Sheet | Parts | Bytes | Brotli 11 | `@property` | Fonts | gzip -9 |
 | --- | --- | --: | --: | --: | --: | --: |
@@ -47,7 +47,7 @@ A page with text that must read on a fitted color links two:
 
 In a bundler: `import "gamutant.css";` for the core, and `import "gamutant.css/spaces";`, `/mix`, `/analysis`, `/contrast`, `/spectral`, `/all`, `/fn`, `/filters`, or `/shaders` for the others.
 
-Each of the 46 pure-CSS parts is also its own file in `dist/parts/`, named after its class, at most 6 KB gzipped. Link the ones a page uses:
+Each of the 46 parts is also its own file in `dist/parts/`, named after its class, at most 6 KB gzipped. Link the ones a page uses:
 
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.2/parts/fit-screen.css">
@@ -60,9 +60,9 @@ Or in a bundler: `import "gamutant.css/parts/fit-screen.css";`.
 
 ## Classes and functions
 
-Each part is a pure-CSS color computation in `@layer gamutant` with zero layout, transform, `::before` or SVG filter side effects. Its inputs are custom properties, which inherit: a part inside another takes those it doesn't set, unless set to `initial`. All public registered outputs inherit cleanly to children. Most write `--gamut-out`, which the element and its children read with `var()`; the text parts write `--gamut-text`. To compose up to four stages on one element across all engines without wrapper markup or `@function`, add `.gamut-pipe` and slot classes (`.gamut-s1-*` through `.gamut-s4-*`) and read `--gamut-pipe-out` (and `--gamut-text` when a `readable-text` stage runs).
+Each part is a class inside `@layer gamutant`. Its inputs are custom properties, which inherit: a part inside another takes those it doesn't set, unless set to `initial`. Most write `--gamut-out`, which the element and its children read with `var()`; the text parts write `--gamut-text`. To chain up to four steps on one element, add `.gamut-pipe` with `.gamut-s1-*` through `.gamut-s4-*` and read `--gamut-pipe-out`.
 
-Where `@function` runs, link `dist/fn/gamutant-fn.css` (`import "gamutant.css/fn"`) to call 41 parts as standalone native CSS functions named after their class with their arguments in order (and disjoint internal locals so they never collide with `@property` registrations). Wrap a call with `var()` arguments in `@supports at-rule(@function)`. To use the same functions across all engines without `@function`, compile your stylesheet at build time with `compileSyntax` or `compileSheet` from `gamutant.css/compiler/syntax` or `gamutant.css/compiler/sheet`.
+Where `@function` runs, link `dist/fn/gamutant-fn.css` (`import "gamutant.css/fn"`) to call 41 parts as functions named after their class, their arguments the class's inputs in order. Wrap a call with `var()` arguments in `@supports at-rule(@function)`.
 
 ```css
 .badge { background: --gamut-fit-screen(oklch(0.8 0.2 55)); }
@@ -126,7 +126,7 @@ Brings a color the screen can't show into its gamut, as [CSS Color 4](https://dr
 
 - Set `--gamut-target` on an ancestor to fit to another gamut: `srgb`, `display-p3`, `rec2020`, `a98-rgb` or `prophoto-rgb`. A `rec2020` color is encoded as all three engines decode it, by BT.2020's curve, not by the 2.4 power CSS Color 4 §10.8 now gives ([#12574](https://github.com/w3c/csswg-drafts/issues/12574)).
 - `--gamut-method` on an ancestor picks the method. The default, `css`, turns the hue up to 6° at chroma 0.2; `edge-seeker` ([Alexey Ardov's](https://drafts.csswg.org/css-color-4/#GMA-EdgeSeeker), first written for Color.js, its lookup table replaced by a search of the cube's edges), `ray-trace` ([Isaac Muse's](https://drafts.csswg.org/css-color-4/#GMA-Raytrace), first written for ColorAide) and `adaptive` ([Ottosson's](https://bottosson.github.io/posts/gamutclipping/), its sRGB cusp found on each target's own cube) keep it within 2°, 5° and 2° at chroma 0.05 and up, but not to `prophoto-rgb`. `adaptive` gives up lightness toward the hue's most colorful color; the other three hold it.
-- Add `.gamut-current` beside `.gamut-fit-screen` when `--gamut-in` is built from `currentColor` (`currentColor` itself, `oklch(from currentColor …)`, a `color-mix()` with it). Where an engine carries an unresolved `currentColor` through every step of the search, the class resolves the input first, through a paused animation in `@layer gamutant-anim` (`!important` so host resets cannot silence it), and the output still follows a later change of `color`. Put any `animation` of your own on a parent or child element; `.gamut-current` sets `color: inherit` inside `@layer gamutant` at zero specificity so author and utility `color` rules win cleanly. Leave it off colors written out, which it makes slower. A `--gamut-method` other than `css` takes precedence over it. Beside `.gamut-screen-edge`, `.gamut-palette-step` and `.gamut-okhsl-from` it does the same for their `--gamut-in`, where the engine can hand the settled color on (SPEC.md, G16, says where).
+- Add `.gamut-current` beside `.gamut-fit-screen` when `--gamut-in` uses `currentColor` (`currentColor` itself, `oklch(from currentColor …)`, a `color-mix()` with it). It resolves the input through a paused animation in `@layer gamutant-anim` so the output follows later `color` changes; put your own `animation` on a parent or child, and leave `.gamut-current` off literal colors. A `--gamut-method` other than `css` takes precedence. Beside `.gamut-screen-edge`, `.gamut-palette-step` and `.gamut-okhsl-from` it does the same where the engine supports it (SPEC.md, G16).
 
 ### `.gamut-screen-edge`
 
@@ -142,7 +142,7 @@ The most colorful version of a color the screen can show, or a fraction of it ([
 
 ### `.gamut-pipe`
 
-Single-element 4-slot `@layer` composition pipeline (`gamutant-s1` through `gamutant-s4`) with twelve stateless relative-color stages (`fit-srgb`, `readable-text`, `alpha`, `tint`, `shade`, `cvd-deutan`, `cvd-protan`, `cvd-tritan`, `adapt-d50`, `adapt-a`, `relight-a`, `relight-fl11`), zero wrapper elements and zero `@function` calls. In `gamutant.css`.
+Chains up to four color steps on one element using `.gamut-s1-*` through `.gamut-s4-*` (`fit-srgb`, `readable-text`, `alpha`, `tint`, `shade`, `cvd-deutan`, `cvd-protan`, `cvd-tritan`, `adapt-d50`, `adapt-a`, `relight-a`, `relight-fl11`), writing `--gamut-pipe-out`. In `gamutant.css`.
 
 ```html
 <div class="gamut-pipe gamut-s1-fit-srgb gamut-s2-readable-text" style="
@@ -152,11 +152,11 @@ Single-element 4-slot `@layer` composition pipeline (`gamutant-s1` through `gamu
 ">Text</div>
 ```
 
-- Reads `--gamut-pipe-in` (falling back to `--gamut-in`, then `--gamut-out` from any upstream generator on the same element; add `.gamut-pipe-from-out` when chaining from a part that also reads `--gamut-in`), preserves input alpha through `fit-srgb`, uses `--gamut-pipe-amount` for `tint`/`shade` (default 20%), skips omitted slots cleanly, and writes `--gamut-pipe-out` (plus `--gamut-text` when a `readable-text` stage runs).
+- Reads `--gamut-pipe-in` (else `--gamut-in`, else `--gamut-out` from another part on the same element; add `.gamut-pipe-from-out` when that part also reads `--gamut-in`). `--gamut-pipe-amount` sets the `tint`/`shade` share (default 20%); a `readable-text` step also writes `--gamut-text`.
 
 ### `.gamut-bt2390-pq`
 
-Tone-maps a PQ signal (`--gamut-pq-signal`) from `--gamut-pq-master-black`..`--gamut-pq-master` cd/m² to `--gamut-pq-display-black`..`--gamut-pq-display` cd/m² using the ITU-R BT.2390-8 / BT.2408 cubic Hermite EETF with zero animations, writing `--gamut-pq-out`. In `dist/gamutant-spaces.css`.
+Tone-maps a PQ signal (`--gamut-pq-signal`) from `--gamut-pq-master-black`..`--gamut-pq-master` cd/m² to `--gamut-pq-display-black`..`--gamut-pq-display` cd/m² by ITU-R BT.2390-8 / BT.2408, writing `--gamut-pq-out`. In `dist/gamutant-spaces.css`.
 
 ```html
 <div class="gamut-bt2390-pq" style="
@@ -305,7 +305,7 @@ A color between a standard and a bright version, by `--gamut-headroom`, which yo
 
 ### `.gamut-adapt`
 
-Any-to-any Bradford chromatic adaptation across six CIE standard illuminants (`d65`, `d50`, `a`, `fl2`, `e`, `d75`; 36 pairs) using `.gamut-adapt-from-<id>` and `.gamut-adapt-to-<id>` (or `--gamut-from` and `--gamut-to` on an ancestor), writing `--gamut-out` in `xyz-d65`. In `dist/gamutant-spaces.css`.
+Bradford chromatic adaptation of `--gamut-in` across six CIE illuminants (`d65`, `d50`, `a`, `fl2`, `e`, `d75`) using `.gamut-adapt-from-<id>` and `.gamut-adapt-to-<id>` (or `--gamut-from` and `--gamut-to` on an ancestor), writing `--gamut-out` in `xyz-d65`. In `dist/gamutant-spaces.css`.
 
 ```html
 <div class="gamut-adapt gamut-adapt-from-d65 gamut-adapt-to-a" style="
@@ -403,7 +403,7 @@ Stacks up to six colors into one, as `color-layers()` does ([CSS Color 6](https:
 
 ### `.gamut-hct`
 
-Direct Material Color Utilities HCT constructor from numeric `--gamut-hct-h` (hue), `--gamut-hct-c` (chroma) and `--gamut-hct-t` (tone 0 to 100), sharing the CAM16 solver with `.gamut-palette-step` at zero extra `@property` cost and writing `--gamut-out`. In `dist/gamutant-mix.css`.
+Material Color Utilities HCT color from `--gamut-hct-h` (hue), `--gamut-hct-c` (chroma) and `--gamut-hct-t` (tone 0 to 100), writing `--gamut-out`. In `dist/gamutant-mix.css`.
 
 ```html
 <div class="gamut-hct" style="
@@ -428,7 +428,7 @@ A color's channels as numbers, for CSS that needs them ([#6937](https://github.c
 
 ### `.gamut-minde-3d`
 
-0-frame 3D gamut mapper to sRGB: the nearest color of sRGB's cube by weighted OkLab distance, in three active-set Gauss-Newton steps (which channels sit at 0 or 1 is solved for, not read off the input). Within 0.02/255 of the exact minimum on Display P3 colors; a color far past Rec. 2020 can stay 1.3/255 away. In `dist/gamutant-analysis.css`.
+Nearest sRGB color by weighted OkLab distance (`--gamut-wl * dL² + da² + db²`, default `--gamut-wl` 1). Within 0.02/255 of the exact minimum on Display P3 colors; colors far past Rec. 2020 can stay 1.3/255 away. In `dist/gamutant-analysis.css`.
 
 ```html
 <div class="gamut-minde-3d" style="
@@ -438,11 +438,9 @@ A color's channels as numbers, for CSS that needs them ([#6937](https://github.c
 "></div>
 ```
 
-- `--gamut-wl` sets the lightness weight (default 1): the distance is `wl * dL² + da² + db²`.
-
 ### `.gamut-ciede2000-fit`
 
-0-frame 3D Minimum-CIEDE2000 gamut mapper to sRGB from `--gamut-c2k-l`, `--gamut-c2k-c` and `--gamut-c2k-h`: the color of sRGB's cube nearest by ΔE00, hue free to turn, in four steps on the element itself (no animation, no pseudo-element, nothing laid out). Within 0.1/255 of the exact minimum on Display P3 colors; far past Display P3 it can rest on a local minimum (`lch(62 95 260)`: 2.9/255 away, 0.19 ΔE00 above the minimum). In `dist/gamutant-analysis.css`.
+Nearest sRGB color by CIEDE2000 from `--gamut-c2k-l`, `--gamut-c2k-c` and `--gamut-c2k-h`, hue free to turn. Within 0.1/255 of the exact minimum on Display P3 colors; far past Display P3 it can rest on a local minimum (`lch(62 95 260)`: 2.9/255 away). In `dist/gamutant-analysis.css`.
 
 ```html
 <div class="gamut-ciede2000-fit" style="
@@ -453,11 +451,11 @@ A color's channels as numbers, for CSS that needs them ([#6937](https://github.c
 "></div>
 ```
 
-- It writes `--gamut-out` only: the mapped color's L and C are the channels of `lch(from var(--gamut-out) l c h)`.
+- Writes `--gamut-out` only; read the mapped L and C with `lch(from var(--gamut-out) l c h)`.
 
 ### `.gamut-extract-24`
 
-Zero-animation 24-bit sRGB extractor reading `--gamut-in` and writing exact 0 to 255 integers `--gamut-r`, `--gamut-g` and `--gamut-b` synchronously on children (and directly on the host where `if()` parses). In `dist/gamutant-analysis.css`.
+Reads `--gamut-in` and writes 0 to 255 integers `--gamut-r`, `--gamut-g` and `--gamut-b` on children (and on the element where `if()` parses). In `dist/gamutant-analysis.css`.
 
 ```html
 <div class="gamut-extract-24" style="--gamut-in: rgb(210 90 45)">
@@ -467,7 +465,7 @@ Zero-animation 24-bit sRGB extractor reading `--gamut-in` and writing exact 0 to
 
 ### `.gamut-delta-e`
 
-Zero-animation, zero-font perceptual color difference between `--gamut-de-a` and `--gamut-de-b`, publishing Sharma 2005 CIEDE2000 (`--gamut-de2000`), OkLab ΔE (`--gamut-deok`) and CIE76 (`--gamut-de76`) on children (and directly on the element where `if()` parses). As a function, `--gamut-delta-e(a, b, metric)` selects `de2000` (default), `ok`, or `76`. In `dist/gamutant-analysis.css`.
+Color difference between `--gamut-de-a` and `--gamut-de-b`, writing CIEDE2000 (`--gamut-de2000`), OkLab ΔE (`--gamut-deok`) and CIE76 (`--gamut-de76`) on children (and on the element where `if()` parses). As a function, `--gamut-delta-e(a, b, metric)` picks `de2000`, `ok` or `76`. In `dist/gamutant-analysis.css`.
 
 ```html
 <div class="gamut-delta-e" style="
@@ -508,7 +506,7 @@ Picks a background's text color from up to six, as `contrast-color()` does ([CSS
 
 ### `.gamut-apca-text`
 
-0-frame single-element 4-observer APCA W3 and Machado 2009 CVD-safe contrast solver, adjusting `--gamut-fg` against `--gamut-bg` to reach `--gamut-lc` at CVD `--gamut-severity` (0 to 1) in `--gamut-text`. In `dist/gamutant-contrast.css`.
+Adjusts `--gamut-fg` against `--gamut-bg` to reach APCA `--gamut-lc` (default 60) under Machado 2009 color-vision deficiency at `--gamut-severity` (0 to 1), writing `--gamut-text`. In `dist/gamutant-contrast.css`.
 
 ```html
 <p class="gamut-apca-text" style="
@@ -523,7 +521,7 @@ Picks a background's text color from up to six, as `contrast-color()` does ([CSS
 
 ### `.gamut-wcag-cvd`
 
-0-frame single-element 4-observer WCAG 2.1 and Machado 2009 CVD-safe contrast solver, adjusting `--gamut-fg` against `--gamut-bg` to reach `--gamut-ratio` at CVD `--gamut-severity` (0 to 1) in `--gamut-text`. In `dist/gamutant-contrast.css`.
+Adjusts `--gamut-fg` against `--gamut-bg` to reach WCAG 2.1 `--gamut-ratio` (default 4.5) under Machado 2009 color-vision deficiency at `--gamut-severity` (0 to 1), writing `--gamut-text`. In `dist/gamutant-contrast.css`.
 
 ```html
 <p class="gamut-wcag-cvd" style="
@@ -538,7 +536,7 @@ Picks a background's text color from up to six, as `contrast-color()` does ([CSS
 
 ### `.gamut-brand-repair`
 
-Zero-animation single-element 2D `(L, H)` minimum-drift brand repair satisfying 4-observer APCA `--gamut-lc` against `--gamut-bg` and mutual CVD OkLab separation `--gamut-sep` from `--gamut-peer` at `--gamut-severity`, writing `--gamut-out` on the element and synchronous `--gamut-dl` and `--gamut-dh` on children (and on the host where `if()` parses). In `dist/gamutant-contrast.css`.
+Shifts `--gamut-in` in lightness and hue to meet APCA `--gamut-lc` against `--gamut-bg` and stay at least `--gamut-sep` apart from `--gamut-peer` in OkLab under `--gamut-severity`. Writes `--gamut-out`, plus `--gamut-dl` and `--gamut-dh` on children (and on the element where `if()` parses). In `dist/gamutant-contrast.css`.
 
 ```html
 <div class="gamut-brand-repair" style="
@@ -553,7 +551,7 @@ Zero-animation single-element 2D `(L, H)` minimum-drift brand repair satisfying 
 
 ### `.gamut-theme-solve`
 
-Single-element 6D coupled foreground and background optimizer solving `--gamut-fg` and `--gamut-bg` jointly for 4-observer APCA `--gamut-lc` at `--gamut-severity`, writing `--gamut-fg-out` and `--gamut-bg-out`. In `dist/gamutant-contrast.css`.
+Adjusts `--gamut-fg` and `--gamut-bg` together to reach APCA `--gamut-lc` under `--gamut-severity`, writing `--gamut-fg-out` and `--gamut-bg-out`. In `dist/gamutant-contrast.css`.
 
 ```html
 <div class="gamut-theme-solve" style="
@@ -567,7 +565,7 @@ Single-element 6D coupled foreground and background optimizer solving `--gamut-f
 
 ### `.gamut-cvd-sim`
 
-Direct color-to-color Machado, Oliveira and Fernandes 2009 color-vision deficiency simulation in linear sRGB (`.gamut-cvd-sim-deutan`, `.gamut-cvd-sim-protan`, `.gamut-cvd-sim-tritan`, or `--gamut-cvd` on an ancestor) at `--gamut-severity` (0 to 1, default 1), writing `--gamut-out`. In `dist/gamutant-contrast.css`.
+Simulates color-vision deficiency (Machado, Oliveira and Fernandes 2009) on `--gamut-in` using `.gamut-cvd-sim-deutan`, `.gamut-cvd-sim-protan`, `.gamut-cvd-sim-tritan` (or `--gamut-cvd` on an ancestor) at `--gamut-severity` (0 to 1), writing `--gamut-out`. In `dist/gamutant-contrast.css`.
 
 ```html
 <div class="gamut-cvd-sim gamut-cvd-sim-protan" style="
@@ -579,7 +577,7 @@ Direct color-to-color Machado, Oliveira and Fernandes 2009 color-vision deficien
 
 ### `.gamut-contrast-score`
 
-Zero-animation, zero-font contrast meter between `--gamut-fg` and `--gamut-bg`, publishing WCAG 2.2 ratio (`--gamut-wcag`, 1 to 21) and signed APCA W3 score (`--gamut-apca`, -108 to 106) on children (and directly on the element where `if()` parses). As a function, `--gamut-contrast-score(fg, bg, metric)` selects `wcag` (default) or `apca`. In `dist/gamutant-contrast.css`.
+Contrast between `--gamut-fg` and `--gamut-bg`, writing WCAG 2.2 ratio (`--gamut-wcag`, 1 to 21) and APCA W3 score (`--gamut-apca`, -108 to 106) on children (and on the element where `if()` parses). As a function, `--gamut-contrast-score(fg, bg, metric)` picks `wcag` or `apca`. In `dist/gamutant-contrast.css`.
 
 ```html
 <div class="gamut-contrast-score" style="
@@ -590,7 +588,7 @@ Zero-animation, zero-font contrast meter between `--gamut-fg` and `--gamut-bg`, 
 
 ### `.gamut-spectral-mix`
 
-Single-element fontless Jakob–Hanika spectral upsampling network and Kubelka–Munk pigment mixer. Colors and weights can change live on the page. In `dist/gamutant-spectral.css`.
+Mixes two pigments (`--gamut-pigment-1`, `--gamut-pigment-2`, weights `--gamut-weight-1`, `--gamut-weight-2`) through Jakob and Hanika spectral upsampling and Kubelka-Munk, writing `--gamut-out`. In `dist/gamutant-spectral.css`.
 
 ```html
 <div class="gamut-spectral-mix" style="
@@ -602,11 +600,9 @@ Single-element fontless Jakob–Hanika spectral upsampling network and Kubelka�
 "></div>
 ```
 
-- Put `.gamut-spectral-mix` on an element, set `--gamut-pigment-1`, `--gamut-pigment-2`, `--gamut-weight-1` and `--gamut-weight-2`, and read `--gamut-out` (and reflectance at `--gamut-wavelength`). Also available as `--gamut-spectral-mix(p1, p2, w1, w2)`.
-
 ### `.gamut-paint-unmix`
 
-Zero-animation single-element 4-pigment Kubelka-Munk inverse paint unmixer solving closed-form Cramer weights for `--gamut-in` from `--gamut-p1` to `--gamut-p4`, writing `--gamut-out` and synchronous pigment percentages `--gamut-w1` to `--gamut-w4` on children (and on the host where `if()` parses). Also available as `--gamut-paint-unmix(color, p1, p2, p3, p4)`. In `dist/gamutant-spectral.css`.
+Finds Kubelka-Munk pigment weights for `--gamut-in` from four base paints `--gamut-p1` to `--gamut-p4`, writing `--gamut-out` and `--gamut-w1` to `--gamut-w4` on children (and on the element where `if()` parses). In `dist/gamutant-spectral.css`.
 
 ```html
 <div class="gamut-paint-unmix" style="
@@ -617,7 +613,7 @@ Zero-animation single-element 4-pigment Kubelka-Munk inverse paint unmixer solvi
 
 ### `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`
 
-Single-element 0-frame 3D `.cube` LUTs (ACES Filmic, Cinematic Teal-Orange, Cinema Print) using exact 4-corner Kasson/Sakamoto tetrahedral interpolation with zero fonts and zero animations, reading `--gamut-lut-r`, `--gamut-lut-g`, `--gamut-lut-b` and writing `--gamut-out` and `--gamut-lut-out-r`, `--gamut-lut-out-g`, `--gamut-lut-out-b`. In `dist/gamutant-spectral.css`.
+3D `.cube` LUTs (ACES Filmic, Cinematic Teal-Orange, Cinema Print) by tetrahedral interpolation. Reads `--gamut-lut-r`, `--gamut-lut-g`, `--gamut-lut-b` and writes `--gamut-out` plus `--gamut-lut-out-r`, `--gamut-lut-out-g`, `--gamut-lut-out-b`. In `dist/gamutant-spectral.css`.
 
 ```html
 <div class="gamut-lut-filmic" style="
@@ -628,11 +624,11 @@ Single-element 0-frame 3D `.cube` LUTs (ACES Filmic, Cinematic Teal-Orange, Cine
 "></div>
 ```
 
-- For the 65 × 65 × 65 cine table, use `.gamut-lut-cine-65` with the same three inputs. For arbitrary `.cube` files, import `compileCubeLut` from `gamutant.css/compiler/icc` (4-corner tetrahedral for 9..17³ cubes or sparse residual fonts for 65³ cubes).
+- For the 65 × 65 × 65 cine table, use `.gamut-lut-cine-65`. For custom `.cube` files, use `compileCubeLut` from `gamutant.css/compiler/icc`.
 
 ### `.gamut-relight`
 
-Physical spectral surface relighting of `--gamut-in` via Mallett and Yuksel 2019 sRGB reflectance basis under six CIE standard illuminants (`.gamut-relight-a`, `.gamut-relight-d50`, `.gamut-relight-d65`, `.gamut-relight-fl2`, `.gamut-relight-fl11`, `.gamut-relight-ledb1`, or `--gamut-illuminant` on an ancestor). In `dist/gamutant-spectral.css`.
+Relights `--gamut-in` under six CIE illuminants (`.gamut-relight-a`, `.gamut-relight-d50`, `.gamut-relight-d65`, `.gamut-relight-fl2`, `.gamut-relight-fl11`, `.gamut-relight-ledb1`, or `--gamut-illuminant` on an ancestor) using Mallett and Yuksel 2019 reflectance spectra. In `dist/gamutant-spectral.css`.
 
 ```html
 <div class="gamut-relight gamut-relight-fl11" style="
@@ -641,11 +637,11 @@ Physical spectral surface relighting of `--gamut-in` via Mallett and Yuksel 2019
 "></div>
 ```
 
-- Default is eye-adapted to D65 via Bradford adaptation; add `.gamut-relight-camera` for an unadapted daylight-balanced camera view.
+- Eye-adapted to D65 by default; add `.gamut-relight-camera` for an unadapted camera view.
 
 ### `.gamut-kelvin`
 
-Planckian blackbody color and Ohno 2014 perpendicular green/magenta Duv tint in CIE 1960 UCS from `--gamut-temp` (1,000 to 25,000 K, default 6500) and `--gamut-duv` (-0.05 to 0.05, default 0), writing `--gamut-out` in `xyz-d65`. In `dist/gamutant-spectral.css`.
+Color of a blackbody at `--gamut-temp` (1,000 to 25,000 K, default 6500) with `--gamut-duv` tint (-0.05 to 0.05, default 0), writing `--gamut-out` in `xyz-d65`. In `dist/gamutant-spectral.css`.
 
 ```html
 <div class="gamut-kelvin" style="
@@ -655,19 +651,19 @@ Planckian blackbody color and Ohno 2014 perpendicular green/magenta Duv tint in 
 "></div>
 ```
 
-### SVG GPU Filters (`filters/`)
+### SVG and CSS filters (`filters/`)
 
-Live pixel-processing SVG filters for images and video ship as an opt-in kit under `filters/` (`import "gamutant.css/filters";` or link `dist/filters/filters.css`) alongside three hidden `<svg>` sprites: [dist/filters/photo.svg](dist/filters/photo.svg) (16 photo and accessibility filters), [dist/filters/dither.svg](dist/filters/dither.svg) (Bayer 8x8 ordered dither and rotated CMY halftone), and [dist/filters/grade-live.svg](dist/filters/grade-live.svg) (live 3×3 matrix color grading).
+Filters for images and video live under `filters/` (`import "gamutant.css/filters";` or link `dist/filters/filters.css`) with three `<svg>` sprites: [dist/filters/photo.svg](dist/filters/photo.svg), [dist/filters/dither.svg](dist/filters/dither.svg) and [dist/filters/grade-live.svg](dist/filters/grade-live.svg).
 
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.2/filters/filters.css">
 ```
 
-- **Photo & accessibility (`dist/filters/photo.svg`)**: `.gamut-photoreceptor`, `.gamut-detail-pyramid`, `.gamut-film-kodak`, `.gamut-scielab-diff`, `.gamut-video-caption` (with `.gamut-video-caption-ink`), `.gamut-daltonize` (`.gamut-daltonize-protan`, `.gamut-daltonize-tritan`), `.gamut-pigment-glaze` (`--gamut-glaze`), `.gamut-soft-proof` / `.gamut-soft-proof-warn` (`--gamut-proof-warn`), `.gamut-white-balance` (`.gamut-white-balance-tungsten`, `.gamut-white-balance-warm`, `.gamut-white-balance-cloudy`, `.gamut-white-balance-shade`), `.gamut-aces-tone` (`.gamut-aces-tone-low`, `.gamut-aces-tone-high`), `.gamut-split-tone` (`--gamut-shadows`, `--gamut-highlights`), `.gamut-shadow-lift` / `.gamut-shadow-lift-highlight`, `.gamut-vibrance` (`.gamut-vibrance-strong`, `.gamut-vibrance-muted`), `.gamut-dehaze`, `.gamut-luma-curve` / `.gamut-luma-curve-tint` (`--gamut-tint`), `.gamut-false-color`.
-- **Halftone & dithering (`dist/filters/dither.svg`)**: `.gamut-dither` (8×8 Bayer ordered dither) and `.gamut-dither-halftone` (rotated CMY halftone rosettes).
-- **Live 3×3 matrix grading & relighting (`dist/filters/grade-live.svg`)**: `.gamut-grade-live` (`--gamut-grade-row-r`, `--gamut-grade-row-g`, `--gamut-grade-row-b`, `--gamut-gain`), `.gamut-affine-live` (2.7 KB signed ±2.0 + bias + alpha-preserving affine matrix via `--gamut-m00`, `--gamut-m01`, `--gamut-m02`, `--gamut-m10`, `--gamut-m11`, `--gamut-m12`, `--gamut-m20`, `--gamut-m21`, `--gamut-m22`, `--gamut-b0`, `--gamut-b1`, `--gamut-b2`), and `.gamut-relight-live` (19-primitive 2× HDR 360° 3D relighter via `--gamut-light-az`, `--gamut-light-el`, `--gamut-light-r`, `--gamut-light-g`, `--gamut-light-b`).
-- **Zero-SVG pure-CSS GPU shaders (`dist/filters/shaders.css`)**: link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`) with zero `<svg>` sprites, set `--gamut-img` to an image URL on one element, and add `.gamut-css-gain` (`--gamut-gain`, `--gamut-gain-r`, `--gamut-gain-g`, `--gamut-gain-b`), `.gamut-css-grade` (live diagonal affine `g * x + bias` via `--gamut-bias`, `--gamut-bias-r`, `--gamut-bias-g`, `--gamut-bias-b`), `.gamut-css-split-tone` (`--gamut-shadows`, `--gamut-highlights`, `--gamut-split-amt`), `.gamut-css-tint` (`--gamut-tint`), `.gamut-css-vibrance` (`--gamut-vibrance`), `.gamut-css-desat` (`--gamut-desat`), `.gamut-css-hue`, `.gamut-css-overlay`, `.gamut-css-hard-light`, `.gamut-css-grade-full` (affine + split-tone + luminance mask via `--gamut-mask-alpha`), or `.gamut-css-swizzle-g`.
-- **Scoping & inheritance**: set parameterized filter inputs on an ancestor shared by the `<svg>` sprite and the filtered element so `<feFlood>` inherits them. To namespace filter IDs across multiple roots or Shadow DOM, generate matching pairs with `filtersSvg({ group, idPrefix })` and `filtersCss({ group, idPrefix })` from `gamutant.css/compiler/filters`.
+- **Photo and accessibility (`dist/filters/photo.svg`)**: `.gamut-photoreceptor`, `.gamut-detail-pyramid`, `.gamut-film-kodak`, `.gamut-scielab-diff`, `.gamut-video-caption` (with `.gamut-video-caption-ink`), `.gamut-daltonize` (`.gamut-daltonize-protan`, `.gamut-daltonize-tritan`), `.gamut-pigment-glaze` (`--gamut-glaze`), `.gamut-soft-proof` / `.gamut-soft-proof-warn` (`--gamut-proof-warn`), `.gamut-white-balance` (`.gamut-white-balance-tungsten`, `.gamut-white-balance-warm`, `.gamut-white-balance-cloudy`, `.gamut-white-balance-shade`), `.gamut-aces-tone` (`.gamut-aces-tone-low`, `.gamut-aces-tone-high`), `.gamut-split-tone` (`--gamut-shadows`, `--gamut-highlights`), `.gamut-shadow-lift` / `.gamut-shadow-lift-highlight`, `.gamut-vibrance` (`.gamut-vibrance-strong`, `.gamut-vibrance-muted`), `.gamut-dehaze`, `.gamut-luma-curve` / `.gamut-luma-curve-tint` (`--gamut-tint`), `.gamut-false-color`.
+- **Halftone and dithering (`dist/filters/dither.svg`)**: `.gamut-dither` (8×8 Bayer dither) and `.gamut-dither-halftone` (CMY halftone).
+- **Live matrix grading and relighting (`dist/filters/grade-live.svg`)**: `.gamut-grade-live` (`--gamut-grade-row-r`, `--gamut-grade-row-g`, `--gamut-grade-row-b`, `--gamut-gain`), `.gamut-affine-live` (`--gamut-m00`, `--gamut-m01`, `--gamut-m02`, `--gamut-m10`, `--gamut-m11`, `--gamut-m12`, `--gamut-m20`, `--gamut-m21`, `--gamut-m22`, `--gamut-b0`, `--gamut-b1`, `--gamut-b2`), and `.gamut-relight-live` (`--gamut-light-az`, `--gamut-light-el`, `--gamut-light-r`, `--gamut-light-g`, `--gamut-light-b`).
+- **CSS shaders without SVG (`dist/filters/shaders.css`)**: link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img` to an image URL, and add `.gamut-css-gain` (`--gamut-gain`, `--gamut-gain-r`, `--gamut-gain-g`, `--gamut-gain-b`), `.gamut-css-grade` (`--gamut-bias`, `--gamut-bias-r`, `--gamut-bias-g`, `--gamut-bias-b`), `.gamut-css-split-tone` (`--gamut-shadows`, `--gamut-highlights`, `--gamut-split-amt`), `.gamut-css-tint` (`--gamut-tint`), `.gamut-css-vibrance` (`--gamut-vibrance`), `.gamut-css-desat` (`--gamut-desat`), `.gamut-css-hue`, `.gamut-css-overlay`, `.gamut-css-hard-light`, `.gamut-css-grade-full` (`--gamut-mask-alpha`), or `.gamut-css-swizzle-g`.
+- **Scoping**: set filter inputs on an ancestor shared by the `<svg>` sprite and the filtered element so `<feFlood>` inherits them. To namespace filter IDs across multiple roots or Shadow DOM, generate matching pairs with `filtersSvg({ group, idPrefix })` and `filtersCss({ group, idPrefix })` from `gamutant.css/compiler/filters`.
 
 ## Browsers
 
@@ -681,9 +677,9 @@ WebKit 26.4 decodes a negative channel in `rec2020` or `prophoto-rgb` as zero. U
 
 ## Build
 
-Tree-shakeable Node ESM compiler subpaths are available under `gamutant.css/compiler/*` (or all 37 curated exports from `gamutant.css/compiler`, loading cleanly with zero installed dependencies; optional parsers in `peerDependencies` are resolved lazily only when `compileSyntax`, `compileSheet`, `trimSheet`, `linkSheet`, or `demoteBarriers` is called): `dist/compiler/syntax` (`compileSyntax`, `SYNTAX_FUNCTIONS`), `dist/compiler/sheet` (`compileSheet`, `trimSheet`, `linkSheet`, `demoteBarriers`), `dist/compiler/icc` (`compileIccProfile`, `proofIccProfile`, `compileCubeLut`, `parseCube`, `evalCubeTetra`, `compileLinearLut`, `compileHermiteLut`), `dist/compiler/spectral` (`compileSpectral`, `compileSpectral1nm`, `compileZcam`, `compileCvdPalette`), `dist/compiler/filters` (`filtersSvg`, `filtersCss`, `cssShadersCss`, `compileLiveGrade`, `compileAffineLive`, `compileRelightLive`, `compileOklab14`, `compilePoisson14`, `compileSpatialCnn`, `compileWhtDenoise`, `compilePixelFeedback`, `compileRetinexAwb`, `compileSpatialGma`), and `dist/compiler/ir` (`pipelineColor`, `compileColorMlp`, `compileListGradient`, `colorGraph`, `optimizeColorProgram`, `slpVectorize`, `fitMinimaxRational`). Experimental hardware/ALU compiler primitives are quarantined behind the opt-in `gamutant.css/compiler/experimental` subpath and excluded from the default barrel. The generated stylesheets run on their own with zero runtime JavaScript.
+The optional build-time compiler lives under `gamutant.css/compiler` (subpaths: `syntax`, `sheet`, `icc`, `spectral`, `filters`, `ir` and `experimental`). The stylesheets it writes run with no JavaScript at runtime.
 
-A color network takes coefficient rows in output order. Each row has one weight per input channel. This three-channel example swaps red and blue in linear sRGB. Put the returned CSS in your stylesheet and read `--gamut-out` on `.swap`.
+A color network takes coefficient rows in output order. Each row has one weight per input channel. This example swaps red and blue in linear sRGB; put the returned CSS in your stylesheet and read `--gamut-out` on `.swap`.
 
 ```js
 import { compileColorMlp } from "gamutant.css/compiler/ir";
@@ -712,4 +708,4 @@ Each of the 75 browser checks reads what the builds in [Browsers](#browsers) com
 
 ### Building the sheet
 
-`npm run build` compiles each of the six themed bundles independently against a shared fixed output-class register ABI, composes `dist/gamutant-all.css` verbatim from them, and writes `dist/fn/gamutant-fn.css`, `dist/parts/`, `filters/` and `dist/compiler/` from `build/`, the same bytes as published: `src/build.mjs` compiles all 46 parts from structured PartIR modules in `src/modules/` with zero hand-written CSS files, and `src/parts.mjs` slices each part from its owning bundle and writes the standalone `filters/` kit. `build/registry.mjs` lists every part with the file that writes it, its function form, its credits and its checks. The modules' comments say how each part computes in CSS: a gamut test held in a color's alpha, a distance as a mix with a color's negation, the searches' steps written out one after another.
+`npm run build` writes `gamutant.css`, the split sheets, `dist/fn/gamutant-fn.css`, `dist/parts/`, `filters/` and `dist/compiler/` from `build/`, the same bytes as published: `src/build.mjs` builds the sheets from `src/modules/`, `src/parts.mjs` cuts them into parts and writes `filters/`, and `src/build-compiler.mjs` bundles the compiler. `build/registry.mjs` lists every part with its source, function form, credits and checks. The modules' comments say how each part computes in CSS: a gamut test held in a color's alpha, a distance as a mix with a color's negation, the searches' steps written out one after another.
