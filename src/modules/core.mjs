@@ -819,6 +819,7 @@ export function coreParts({ mapping = minde, pool = null } = {}) {
           { selector: '.palette-step', decls: [{ name: '--gamut--rel', expr: PALETTE_REL_EXPR }, ...mt.palSteps] },
           { selector: '.hct', decls: mt.hctSteps },
           { selector: '.palette-step, .hct', decls: [...mt.steps, { name: '--gamut-out', expr: mt.out }] },
+          ...mt.targetBlocks,
         ],
       },
       {
@@ -831,7 +832,7 @@ export function coreParts({ mapping = minde, pool = null } = {}) {
               ...resetDecls([
                 '--gamut--in0', '--gamut--step-t',
                 '--gamut--mt-gf', '--gamut--mt-j1', '--gamut--mt-pw',
-                '--gamut--mt-st0', '--gamut--mt-st1', '--gamut--mt-st2', '--gamut--mt-mf',
+                '--gamut--mt-st0', '--gamut--mt-st1', '--gamut--mt-st2', '--gamut--mt-st3', '--gamut--mt-st4', '--gamut--mt-st5', '--gamut--mt-mf',
                 '--gamut--mt-y', '--gamut--mt-yt',
               ]),
               ...r.decls,

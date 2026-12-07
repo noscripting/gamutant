@@ -60,6 +60,7 @@ export const CASES = {
   'bt2390-pq': () => ({ args: trim([n(0.05, 0.95), rnd() < 0.3 ? 'none' : n(1000, 4000, 0), rnd() < 0.3 ? 'none' : n(100, 1000, 0), rnd() < 0.5 ? 'none' : n(0, 0.005, 4), rnd() < 0.5 ? 'none' : n(0, 0.01, 4)], 1) }),
   'minde-3d': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : n(0.5, 2, 2)], 1) }),
   'ciede2000-fit': () => ({ args: [n(15, 88, 2), n(20, 110, 2), n(0, 360, 2)] }),
+  'cam16-fit': () => ({ args: [opaque()], target: okTarget() }),
   'apca-text': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.3 ? 'none' : n(45, 90, 1), rnd() < 0.3 ? 'none' : n(0, 1, 2)], 1) }),
   'wcag-cvd': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.3 ? 'none' : n(3, 10, 2), rnd() < 0.3 ? 'none' : n(0, 1, 2)], 1) }),
   'brand-repair': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.3 ? 'none' : n(45, 75, 1), rnd() < 0.3 ? 'none' : n(0.08, 0.22, 2), rnd() < 0.3 ? 'none' : n(0, 1, 2)], 1) }),

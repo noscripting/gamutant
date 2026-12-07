@@ -64,6 +64,7 @@ export const REGISTRY = [
   { part: 'color-extract', module: 'analysis', file: 'modules/extract.mjs', more: (sheet) => ['color-extract-read', ...all(/\.gamut-(extract-(?!24\b)[a-z0-9-]+)/g)(sheet)], from: [COLOR4], checks: ['extract-check.mjs'] },
   { part: 'minde-3d', module: 'analysis', file: 'modules/gma.mjs', from: [MAPPING], fn: { args: ['--gamut-in', '--gamut-wl none'] }, checks: ['gma-parts-check.mjs'] },
   { part: 'ciede2000-fit', module: 'analysis', file: 'modules/gma.mjs', fn: { args: ['--gamut-c2k-l', '--gamut-c2k-c', '--gamut-c2k-h'] }, checks: ['gma-parts-check.mjs'] },
+  { part: 'cam16-fit', module: 'mix', file: 'modules/gma.mjs', fn: { args: ['--gamut-in'] }, checks: ['v003-core-check.mjs'] },
   { part: 'extract-24', module: 'analysis', file: 'modules/solve.mjs', checks: ['solve-parts-check.mjs'] },
   { part: 'apca-text', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'wcag-cvd', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-ratio none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
@@ -101,7 +102,7 @@ export const SIZE_LIMITS = { coreBrotli: 8500, coreRegisters: 26, allRegisters: 
 export const BUNDLES = {
   core: { file: 'gamutant.css', what: 'the core, gamut mapping and 4-slot composition pipeline', parts: ['fit-screen', 'screen-edge', 'pipe'] },
   spaces: { file: 'dist/spaces.css', what: 'color spaces, HDR and utilities', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'adapt', 'hdr-color', 'bt2390-pq', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'alpha', 'color-equal', 'light-dark'] },
-  mix: { file: 'dist/mix.css', what: 'mixing, gradients and palettes', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct'] },
+  mix: { file: 'dist/mix.css', what: 'mixing, gradients, palettes and CAM16-UCS mapping', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct', 'cam16-fit'] },
   analysis: { file: 'dist/analysis.css', what: '3D gamut solvers, channel extraction and color difference', parts: ['minde-3d', 'ciede2000-fit', 'color-extract', 'extract-24', 'delta-e'] },
   contrast: { file: 'dist/contrast.css', what: 'readable text and contrast', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim'] },
   spectral: { file: 'dist/spectral.css', what: 'spectra, pigments, lighting and lookup tables', parts: ['paint-unmix', 'spectral-mix', 'relight', 'kelvin', 'lut-filmic', 'lut-cine', 'lut-kodak'] },

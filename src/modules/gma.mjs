@@ -1,51 +1,75 @@
-// Next-generation 0-frame 3D gamut mapping parts in gamutant.css:
-//   .minde-3d       0-frame 3-step active-set Gauss-Newton on [0, 1]^3, weighted (modules/active-set-gma.mjs)
-//   .ciede2000-fit  0-frame 4-step 3D Minimum-CIEDE2000 gamut mapper (modules/ciede2000-collapse.mjs)
-import { compileCiede2000Collapse } from './ciede2000-collapse.mjs';
+// Next-generation 0-frame multi-gamut 3D gamut mapping parts in gamutant.css:
+//   .minde-3d       0-frame active-set Gauss-Newton in OkLab (srgb, display-p3, rec2020)
+//   .ciede2000-fit  0-frame direct-<color> 3D Minimum-CIEDE2000 mapper (srgb, display-p3, rec2020)
+//   .cam16-fit      0-frame direct-<color> 3D Minimum-CAM16-UCS (J'a'b') mapper (srgb, display-p3, rec2020)
 import { compileActiveSetGma } from './active-set-gma.mjs';
-import { compileCpsChain, compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction } from './part-ir.mjs';
+import { buildCam16UcsSpec, buildDirectC2KSpec } from './direct-3d-gma.mjs';
+import { compileCpsChain, compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
 export function minde3dPart() {
-  const built = compileActiveSetGma({
-    cls: '.minde-3d', prefix: '--gamut--m3-', sharedPrefix: '--gamut--as-', sharedCls: '.minde-3d, .ciede2000-fit', shareStepKernel: true,
+  const opts = {
+    cls: '.minde-3d', prefix: '--gamut--m3-', sharedPrefix: '--gamut--as-', sharedCls: '.minde-3d', shareStepKernel: false,
     standalone: false, steps: 2, warmStart: true, barrierD: true, barrierS: false, barrierDx: false, unregLocals: true, weight: { prop: '--gamut-wl', initial: 1 },
-  });
-  return compileFamilyClass({
-    registers: built.ir.regSteps.map((s) => ({ name: s.name, syntax: '<color>', initial: 'transparent' })),
-    rules: [
-      { selector: '.minde-3d, .ciede2000-fit', decls: built.ir.sharedHelperSteps },
-      {
+  };
+  const srgb = compileActiveSetGma({ ...opts, dest: 'srgb' });
+  const wlMix = (expr) => `color-mix(in srgb-linear, ${expr} calc(100% + 0% * var(--gamut-wl, 1)), var(--gamut-in) 0%)`;
+  const baseByName = new Map([...srgb.ir.ownHelperSteps, ...srgb.ir.allColorSteps].map((s) => [s.name, s.expr]));
+  const targetBlocks = ['display-p3', 'rec2020'].map((dest) => {
+    const t = compileActiveSetGma({ ...opts, dest });
+    const diff = [...t.ir.ownHelperSteps, ...t.ir.allColorSteps]
+      .filter((s) => baseByName.get(s.name) !== s.expr);
+    return {
+      at: `@container style(--gamut-target: ${dest})`,
+      rules: [{
         selector: '.minde-3d',
         decls: [
-          ...built.ir.ownHelperSteps,
-          ...built.ir.allColorSteps,
-          { name: '--gamut-out', expr: `color-mix(in srgb-linear, ${built.ir.outExpr} 100%, var(--gamut-in) 0%)` },
+          ...diff,
+          { name: '--gamut-out', expr: wlMix(t.ir.outExpr) },
         ],
-      },
-    ],
+      }],
+    };
+  });
+  return compileFamilyClass({
+    registers: srgb.ir.regSteps.map((s) => ({ name: s.name, syntax: '<color>', initial: 'transparent' })),
+    rules: [{
+      selector: '.minde-3d',
+      decls: [
+        ...srgb.ir.sharedHelperSteps,
+        ...srgb.ir.ownHelperSteps,
+        ...srgb.ir.allColorSteps,
+        { name: '--gamut-out', expr: wlMix(srgb.ir.outExpr) },
+      ],
+    }],
+    blocks: targetBlocks,
   });
 }
 
 export function ciede2000FitPart() {
-  const built = compileCiede2000Collapse({
-    cls: '.ciede2000-fit', prefix: '--gamut--c2-', sharedPrefix: '--gamut--as-', emitShared: false, shareStepKernel: true,
-    standalone: false, quadSteps: 1, steps: 1, relax: 0.95, dampK: 0.12, warmScale: 0.5, warmStart: false, barrierD: true, barrierF: true, barrierF0: true, barrierG0: false, barrierDx: false, barrierRm: false, unregLocals: true,
-  });
+  const built = buildDirectC2KSpec({ prefix: '--gamut--c2-', steps: 4, relax: 0.75 });
   return compilePartClass({
     name: 'ciede2000-fit',
-    registers: [
-      ...built.ir.numSteps.map((s) => ({ name: s.name, syntax: '<number>', initial: '0' })),
-      ...built.ir.regSteps.map((s) => ({ name: s.name, syntax: '<color>', initial: 'transparent' })),
-    ],
-    steps: [...built.ir.numSteps, ...built.ir.macroSteps, ...built.ir.stageSteps, ...built.ir.allColorSteps],
-    outExpr: built.ir.outExpr,
+    registers: built.registers,
+    steps: built.steps,
+    outExpr: built.outExpr,
+    containers: built.targetContainers,
+  });
+}
+
+export function cam16FitPart() {
+  const built = buildCam16UcsSpec({ prefix: '--gamut--uc-', steps: 4 });
+  return compilePartClass({
+    name: 'cam16-fit',
+    registers: built.registers,
+    steps: built.steps,
+    outExpr: built.outExpr,
+    containers: built.targetContainers,
   });
 }
 
 export function gmaDirectFunctions(pool) {
   // minde-3d: 2-step CPS chain (--gamut--m3-step + k1) from diagonal-GN warm-start x0
   const m3Built = compileActiveSetGma({
-    cls: '.minde-3d', prefix: '--gamut--m3-', sharedPrefix: '--gamut--as-', sharedCls: '.minde-3d, .ciede2000-fit',
+    cls: '.minde-3d', prefix: '--gamut--m3-', sharedPrefix: '--gamut--as-', sharedCls: '.minde-3d',
     standalone: false, steps: 2, warmStart: true, barrierD: false, barrierS: false, barrierDx: false, unregLocals: true, weight: { prop: '--gamut-wl', initial: 1 },
   });
   const m3ByName = new Map(m3Built.ir.allColorSteps.map((s) => [s.name, s]));
@@ -67,51 +91,48 @@ export function gmaDirectFunctions(pool) {
     outExpr: `color-mix(in srgb-linear, ${m3.call} 100%, var(--gamut-in) 0%)`,
   }, pool);
 
-  // ciede2000-fit: 1-quad + 1-CIEDE2000 step sharing one active-set projection helper (--gamut--c2-as)
-  const c2Built = compileCiede2000Collapse({
-    cls: '.ciede2000-fit', prefix: '--gamut--c2-', sharedPrefix: '--gamut--as-', emitShared: true,
-    standalone: false, quadSteps: 1, steps: 1, relax: 0.95, dampK: 0.12, warmScale: 0.5, warmStart: false, barrierD: false, barrierF: false, barrierF0: false, barrierG0: false, barrierDx: false, barrierRm: false, unregLocals: true,
-  });
-  const c2ByName = new Map(c2Built.ir.allColorSteps.map((s) => [s.name, s]));
-  const c2AsFn = compileHelperFunction({
-    fnName: '--gamut--c2-as',
-    args: ['--gamut--c2-x0', '--gamut--c2-s0', '--gamut--c2-d0'],
-    steps: [c2ByName.get('--gamut--c2-dx0')],
-    result: c2ByName.get('--gamut--c2-x1').expr,
-    returnType: '<color>',
-  });
+  // ciede2000-fit: direct-<color> 4-step lab() active-set solver (accepts l, c, h or --gamut-in via fallback)
+  const c2Spec = buildDirectC2KSpec({ prefix: '--gamut--c2-', steps: 4, relax: 0.75, targets: [] });
   const ciede2000Fn = compilePartFunction({
     name: 'ciede2000-fit',
     args: ['--gamut-c2k-l', '--gamut-c2k-c', '--gamut-c2k-h'],
-    registers: [
-      ...c2Built.ir.numSteps.map((s) => ({ name: s.name, syntax: '<number>', initial: '0' })),
-      { name: '--gamut--c2-f0', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--c2-x1', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--c2-f1', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--c2-d1', syntax: '<color>', initial: 'transparent' },
-    ],
-    steps: [
-      ...c2Built.ir.numSteps, ...c2Built.ir.macroSteps, ...c2Built.ir.stageSteps,
-      c2ByName.get('--gamut--c2-x0'),
-      c2ByName.get('--gamut--c2-f0'),
-      c2ByName.get('--gamut--c2-d0'),
-      c2ByName.get('--gamut--c2-s0'),
-      { name: '--gamut--c2-x1', expr: '--gamut--c2-as(var(--gamut--c2-x0), var(--gamut--c2-s0), var(--gamut--c2-d0))' },
-      c2ByName.get('--gamut--c2-f1'),
-      c2ByName.get('--gamut--c2-d1'),
-      c2ByName.get('--gamut--c2-s1'),
-    ],
-    outExpr: '--gamut--c2-as(var(--gamut--c2-x1), var(--gamut--c2-s1), var(--gamut--c2-d1))',
+    registers: c2Spec.registers,
+    steps: [{ name: '--gamut-in', expr: 'initial' }, ...c2Spec.steps],
+    outExpr: c2Spec.outExpr,
+  }, pool);
+
+  // cam16-fit: direct-<color> 4-step CAM16-UCS (J'a'b') active-set solver (supports --gamut-target: srgb, display-p3, rec2020)
+  const ucSpec = buildCam16UcsSpec({ prefix: '--gamut--uc-', steps: 4 });
+  const ucTargetMap = new Map();
+  for (const c of ucSpec.targetContainers) {
+    const m = /style\(--gamut-target:\s*([\w-]+)\)/.exec(c.cond);
+    if (m) for (const s of c.steps) {
+      if (!ucTargetMap.has(s.name)) ucTargetMap.set(s.name, []);
+      ucTargetMap.get(s.name).push([m[1], s.expr]);
+    }
+  }
+  const ucFnSteps = ucSpec.steps.map((s) => (
+    ucTargetMap.has(s.name)
+      ? { name: s.name, expr: selectIf('--gamut-target', [['srgb', s.expr], ...ucTargetMap.get(s.name)], 'srgb') }
+      : s
+  ));
+  const cam16Fn = compilePartFunction({
+    name: 'cam16-fit',
+    fallback: 'in',
+    args: ['--gamut-in'],
+    registers: ucSpec.registers,
+    steps: ucFnSteps,
+    outExpr: ucSpec.outExpr,
   }, pool);
 
   return {
     helpersBefore: {
       'minde-3d': m3.fns,
-      'ciede2000-fit': [c2AsFn],
     },
     byPart: new Map([
       ['minde-3d', minde3dFn],
       ['ciede2000-fit', ciede2000Fn],
+      ['cam16-fit', cam16Fn],
     ]),
   };
 }

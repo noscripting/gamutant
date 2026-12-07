@@ -15,9 +15,9 @@ const syntaxEntry = existsSync(resolve(srcDir, 'scripts/syntax.mjs')) ? './scrip
 export const COMPILER_EXPORTS = {
   syntax: ['compileSyntax', 'SYNTAX_FUNCTIONS'],
   sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers'],
-  icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'parseCube', 'evalCubeTetra', 'compileLinearLut', 'compileHermiteLut'],
+  icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra', 'compileLinearLut', 'compileHermiteLut'],
   spectral: ['compileSpectral', 'compileSpectral1nm', 'compileZcam', 'compileCvdPalette'],
-  filters: ['filtersSvg', 'filtersCss', 'cssShadersCss', 'compileLiveGrade', 'compileAffineLive', 'compileRelightLive', 'compileOklab14', 'compilePoisson14', 'compileSpatialCnn', 'compileWhtDenoise', 'compilePixelFeedback', 'compileRetinexAwb', 'compileSpatialGma'],
+  filters: ['filtersSvg', 'filtersCss', 'cssShadersCss', 'cssMatrixMarkup', 'compileLiveGrade', 'compileAffineLive', 'compileRelightLive', 'compileOklab14', 'compilePoisson14', 'compileSpatialCnn', 'compileWhtDenoise', 'compilePixelFeedback', 'compileRetinexAwb', 'compileSpatialGma'],
   ir: ['pipelineColor', 'compileColorMlp', 'compileListGradient', 'colorGraph', 'optimizeColorProgram', 'slpVectorize', 'fitMinimaxRational'],
 };
 
@@ -42,6 +42,7 @@ const ENTRIES = {
   ].join('\n'),
   icc: [
     `export { compileIccProfile, proofIccProfile, compileCubeLut, parseCube, evalCubeTetra } from './modules/icc-compiler.mjs';`,
+    `export { compileLiveCubeLut } from './modules/lut.mjs';`,
     `export { compileLinearLut } from './modules/linear-lut.mjs';`,
     `export { compileHermiteLut } from './modules/hermite-lut.mjs';`,
   ].join('\n'),
@@ -52,7 +53,7 @@ const ENTRIES = {
   ].join('\n'),
   filters: [
     `export { filtersSvg, filtersCss } from './modules/filters-kit.mjs';`,
-    `export { cssShadersCss } from './modules/css-shaders.mjs';`,
+    `export { cssShadersCss, cssMatrixMarkup } from './modules/css-shaders.mjs';`,
     `export { compileLiveGrade, compileAffineLive, compileRelightLive } from './modules/live-grade-gpu.mjs';`,
     `export { compileOklab14 } from './modules/oklab-gpu.mjs';`,
     `export { compilePoisson14, compileSpatialCnn, compileWhtDenoise } from './modules/spatial-gpu.mjs';`,

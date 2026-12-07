@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.2, alpha.css: the alpha part alone
+/*! gamutant.css 0.0.3, alpha.css: the alpha part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}

@@ -3,8 +3,8 @@
 // rgb(), named and color(srgb) syntax, spectral.js's own examples and the primaries against each other at 0 to 100%,
 // random pairs and percentages (given, omitted, summing under and over 100), one color alone; each color's factor is its
 // percentage normalized as color-mix() normalizes it (CSS Color 5 §3.3), a total under 100 taken off the alpha. A mix
-// passes within 1e-4 a channel of spectral.js's linear RGB, and its sRGB bytes (spectral.js's rounding) within 1. A --gamut-mix-count above 2 gives transparent. In Chrome the same
-// cases through --gamut-color-mix(paint, …). Each case's element has both classes.
+// passes within 1e-4 a channel of spectral.js's linear RGB, and its sRGB bytes (spectral.js's rounding) within 1. Up to 6 pigments are mixed in linear sRGB with zero premultiplied
+// alpha. In Chrome the same cases through --gamut-color-mix(paint, …). Each case's element has both classes.
 // Usage: node test/paint-check.mjs [random pairs, default 160]   (ENGINES= narrows; SHEET= another sheet)
 import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
@@ -28,12 +28,30 @@ for (let i = 0; i < N; i++) {
   cases.push({ cs: [[a, write(a)], [b, write(b)]], ps });
 }
 for (const [c, n] of pal) cases.push({ cs: [[c, n]], ps: [null] }, { cs: [[c, n]], ps: [40] });
-cases.push({ cs: [[[0, 0, 255], 'blue'], [[255, 255, 0], 'yellow'], [[255, 0, 0], 'red']], ps: [null, null, null], three: true });
+cases.push({ cs: [[[0, 0, 255], 'blue'], [[255, 255, 0], 'yellow'], [[255, 0, 0], 'red']], ps: [null, null, null] });
+cases.push({ cs: [[[0, 0, 255], 'blue'], [[255, 255, 0], 'yellow']], ps: [0, 0] });
+// 3- to 6-pigment Kubelka-Munk cases (including dark-heavy, pure-black, sparse, and random mixes)
+for (const [cs, ps] of [
+  [[[[0, 33, 133], '#002185'], [[252, 210, 0], '#fcd200'], [[255, 39, 2], '#ff2702'], [[255, 255, 255], '#ffffff']], [40, 30, 20, 10]],
+  [[[[2, 2, 2], '#020202'], [[0, 33, 133], '#002185'], [[48, 16, 16], '#301010'], [[252, 210, 0], '#fcd200']], [45, 35, 15, 5]],
+  [[[[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000']], [25, 25, 25, 25]],
+  [[[[0, 33, 133], '#002185'], [[252, 210, 0], '#fcd200'], [[255, 39, 2], '#ff2702'], [[0, 168, 107], '#00a86b'], [[255, 255, 255], '#ffffff'], [[0, 0, 0], '#000000']], [25, 25, 15, 15, 10, 10]],
+  [[[[2, 2, 2], '#020202'], [[0, 33, 133], '#002185'], [[16, 24, 32], '#101820'], [[48, 16, 16], '#301010'], [[252, 210, 0], '#fcd200'], [[255, 255, 255], '#ffffff']], [30, 30, 20, 10, 5, 5]],
+  [[[[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000'], [[0, 0, 0], '#000000']], [null, null, null, null, null, null]],
+  [[[[28, 60, 190], '#1c3cbe'], [[0, 0, 0], '#000000'], [[252, 210, 0], '#fcd200'], [[255, 255, 255], '#ffffff'], [[214, 45, 132], '#d62d84'], [[0, 168, 107], '#00a86b']], [10, 0, 20, 0, 30, 40]],
+]) cases.push({ cs, ps });
+for (let count = 3; count <= 6; count++) {
+  for (let i = 0; i < 8; i++) {
+    const cs = Array.from({ length: count }, () => { const c = [byte(), byte(), byte()]; return [c, write(c)]; });
+    const ps = Array.from({ length: count }, () => (rnd() < 0.3 ? null : Math.round(5 + rnd() * 45)));
+    cases.push({ cs, ps });
+  }
+}
 // CSS Color 5 §3.3's percentages: omitted ones share what the given leave, all scaled to 100; the factors and the alpha
 function want(c) {
   const given = c.ps.filter((p) => p != null), S = Math.min(100, given.reduce((x, y) => x + y, 0)), O = c.ps.length - given.length;
   const ps = c.ps.map((p) => (p == null ? (100 - S) / O : p)), T = ps.reduce((x, y) => x + y, 0);
-  if (c.three || T === 0) return { alpha: 0 };
+  if (T === 0) return { alpha: 0 };
   const m = spectral.mix(...c.cs.map(([rgb], k) => [new spectral.Color(hex(rgb)), ps[k] / T]));
   return { lrgb: m.lRGB, srgb: m.sRGB, alpha: Math.min(1, T / 100) };
 }

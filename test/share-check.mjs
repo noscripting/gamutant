@@ -54,6 +54,7 @@ const W_EXT = {
   'paint-unmix': ['--gamut-in: #2d6a4f; --gamut-p1: #002185; --gamut-p2: #fcd300; --gamut-p3: #ff2702; --gamut-p4: #ffffff', '--gamut-in: #7b2cbf; --gamut-p1: #002185; --gamut-p2: #ff2702; --gamut-p3: #ffffff'],
   'minde-3d': ['--gamut-in: oklch(0.7 0.35 150)', '--gamut-in: oklch(0.5 0.3 300); --gamut-wl: 2'],
   'ciede2000-fit': ['--gamut-c2k-l: 65; --gamut-c2k-c: 90; --gamut-c2k-h: 145', '--gamut-c2k-l: 45; --gamut-c2k-c: 70; --gamut-c2k-h: 290'],
+  'cam16-fit': ['--gamut-in: color(display-p3 1 0 0)', '--gamut-in: oklch(0.7 0.35 150)'],
   'lut-filmic': ['--gamut-lut-r: 0.7; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0.2; --gamut-lut-g: 0.6; --gamut-lut-b: 0.85'],
   'lut-cine': ['--gamut-lut-r: 0.7; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0.2; --gamut-lut-g: 0.6; --gamut-lut-b: 0.85'],
   'lut-kodak': ['--gamut-lut-r: 0.7; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0.2; --gamut-lut-g: 0.6; --gamut-lut-b: 0.85'],

@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.2, contrast-score.css: the contrast-score part alone
+/*! gamutant.css 0.0.3, contrast-score.css: the contrast-score part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut--ka{syntax:'<color>';inherits:false;initial-value:color(srgb-linear 0 0 0/1)}

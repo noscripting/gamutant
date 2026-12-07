@@ -265,26 +265,19 @@ export function mixPart() {
 }
 
 // csswg-drafts #8715: colors mixed as paints mix, not as light (blue and yellow give green). spectral.js 3.0.0's
-// Kubelka-Munk mix: a color's linear r, g, b split into seven weights (white, cyan, magenta, yellow, red, green, blue),
-// its reflectance at each sample their sum over seven base curves; each sample's K/S, (1 - R)^2 / 2R, averaged over the
-// colors weighted by concentration (factor squared times luminance); back to a reflectance, 1 + K/S - sqrt(K/S^2 + 2 K/S),
-// written as 1 / (1 + K/S + sqrt(…)), which keeps its digits in 32 bits; to linear sRGB by the colour matching
-
-// wavelengths from spectral.js's 38, within 4e-5 of it). Three samples ride in a color's channels and the color's concentration in its
-// alpha, so one premultiplied color-mix() of the two colors is the K/S average: a mix's alpha isn't read again (Firefox
-// keeps it to 3 decimals, QUIRKS.md Q77), which is why paint mixes two colors, not up to 6 (a third would mix the
-// rounded alpha of the first two). The 7 groups' linear sRGB are summed by color-mix() at 1/k each, their weights
-// times 7. One unregistered expression, every step in channels; the percentages are .color-mix's registered p1, p2, T.
-// The class: .mix-paint beside .color-mix on the same element, a compound selector, so no branch on a value is needed
-// (WebKit 26.4 and Firefox 158 have no if()). The function: --gamut-color-mix(paint, …) reads its argument, from the
-// same text under @container style(--gamut-space: paint), which asFunction() turns into an if() (form 'function').
+// Kubelka-Munk mix for up to 6 pigments: each color's linear r, g, b split into seven weights (white, cyan, magenta,
+// yellow, red, green, blue), reflectance at 18 optimal wavelengths in src/paint.json (within 4e-5 of spectral.js's 38).
+// Weighted K/S uses inline alpha inside a single color(from ...) hop (never through color-mix(), completely bypassing
+// Firefox's 3-decimal alpha quantization Q77), carrying all 6 concentrations in srgb-linear channels at alpha = 1.
+// Unpacks the 6 wavelength groups into 9 (num_a, num_b, D) pairs and evaluates the overflow-free KM inverse
+// R = D / (D + num + sqrt(num * (num + 2 * D))) before summing back to linear sRGB. Zero extra @property registrations.
 function paintIr() {
   const { A, W } = paintData, S = A[0].length, G = Math.ceil(S / 3);
   const num = (x, p = 5) => String(+x.toPrecision(p)).replace(/^(-?)0\./, '$1.');
+  const fix4 = (x) => String(+x.toFixed(4)).replace(/^(-?)0\./, '$1.');
   const sum = (ts) => ts.join(' + ').replace(/\+ -/g, '- ');
   // Exact median-basis rewrite: min(r,g,b)*B0 + min(g,b)*B1 + min(r,b)*B2 + min(r,g)*B3 + r*B4 + g*B5 + b*B6
   // = s*(min(r,g,b)+max(r,g,b)) + 5e-5*(d1*min(g,b) + d2*min(r,b) + d3*min(r,g)) + (B4-s)*r + (B5-s)*g + (B6-s)*b
-  // where s = B0/2 zeroes the min(r,g,b) residual identically and d1..d3 are tiny 1-2 digit integers (worst 8.9e-5 < 1e-4).
   const B = [
     A[0].map((v, q) => v + A[4][q] + A[5][q] + A[6][q]),
     A[1].map((v, q) => v - A[5][q] - A[6][q]),
@@ -314,32 +307,41 @@ function paintIr() {
       expr: `srgb-linear ${R(3 * j)} ${R(3 * j + 1)} ${R(3 * j + 2)}`,
     })),
   ];
-  const ks = (c) => `calc((1 - ${c})*(1 - ${c})/(2*${c}))`, km = (c) => `calc(1/(1 + ${c} + sqrt(${c}*${c} + 2*${c})))`;
-
-  const tplSteps = [
-    { name: '--gamut--pt-1', expr: 'var(--gamut-mix-1, transparent)' },
-    { name: '--gamut--pt-2', expr: 'var(--gamut-mix-2, transparent)' },
-    { name: '--gamut--pt-ks', expr: `srgb-linear ${ks('r')} ${ks('g')} ${ks('b')} / alpha` },
-    { name: '--gamut--pt-km', expr: `srgb-linear ${km('r')} ${km('g')} ${km('b')}` },
-    { name: '--gamut--pt-a1', expr: 'calc(max(1e-16,.212639*r + .715169*g + .0721923*b)*var(--gamut--mx-p1)*var(--gamut--mx-p1)*1e-4)' },
-    { name: '--gamut--pt-a2', expr: 'calc(max(1e-16,.212639*r + .715169*g + .0721923*b)*var(--gamut--mx-p2)*var(--gamut--mx-p2)*1e-4)' },
-  ];
-  const P = (k, j) => `color(from color(from var(--gamut--pt-${k}) var(--gamut--pt-r${j}) / var(--gamut--pt-a${k})) var(--gamut--pt-ks))`;
-  const fix4 = (x) => String(+x.toFixed(4)).replace(/^(-?)0\./, '$1.');
-  const scaleW = G === 6 ? 6 : 1 << Math.ceil(Math.log2(G));
-  const row = (c, j) => `calc(${sum([0, 1, 2].filter((q) => 3 * j + q < S).map((q) => `${'rgb'[q]}*${fix4(W[c][3 * j + q] * scaleW)}`))})`;
-  const Q = (j) => `color(from color(from color-mix(in srgb-linear,${P(1, j)},${P(2, j)}) var(--gamut--pt-km)) srgb-linear ${row(0, j)} ${row(1, j)} ${row(2, j)} / 1)`;
   const balSum = (arr) => {
     if (arr.length === 1) return arr[0];
-    const a = balSum(arr.slice(0, arr.length >> 1)), b = balSum(arr.slice(arr.length >> 1));
-    return a === b ? a : `color-mix(in srgb-linear,${a},${b})`;
+    const h = arr.length >> 1;
+    return `color-mix(in srgb-linear,${balSum(arr.slice(0, h))},${balSum(arr.slice(h))})`;
   };
-  const qs = Array.from({ length: G }, (_, j) => Q(j));
-  const out = G === 6
-    ? `color-mix(in srgb-linear,${balSum(qs.slice(0, 4))},${balSum(qs.slice(4))} 33.33333%)`
-    : balSum([...qs, ...Array(scaleW - G).fill('color(srgb-linear 0 0 0 / 1)')]);
-  const outExpr = `color-mix(in srgb-linear, color(from ${out} srgb-linear r g b / calc(min(100, var(--gamut--mx-T)) / 100 * clamp(0, 3 - var(--gamut-mix-count, 2), 1))) 100%, ${mixGate('--gamut--mx-g')} 0%)`;
-  return { steps: [...rSteps, ...tplSteps], outExpr };
+  const mix6 = (arr) => `color-mix(in srgb-linear,${balSum(arr.slice(0, 4))},color-mix(in srgb-linear,${arr[4]},${arr[5]}) calc(100% / 3))`;
+  const ks = (c) => `calc(alpha*(1 - ${c})*(1 - ${c})/(2*${c}))`;
+  const km2 = (c) => `calc(b/max(1e-30,b + ${c} + sqrt(${c}*(${c} + 2*b))))`;
+  const ksSteps = [
+    { name: '--gamut--pt-wks', expr: `srgb-linear ${ks('r')} ${ks('g')} ${ks('b')} / 1` },
+    { name: '--gamut--pt-km2', expr: `srgb-linear ${km2('r')} ${km2('g')} 0 / 1` },
+    ...Array.from({ length: MIX }, (_, i) => [
+      { name: `--gamut--pt-${i + 1}`, expr: `var(--gamut-mix-${i + 1}, transparent)` },
+      { name: `--gamut--pt-a${i + 1}`, expr: `calc(max(1e-16,.212639*r + .715169*g + .0721923*b)*var(--gamut--mx-p${i + 1})*var(--gamut--mx-p${i + 1})*1e-4)` },
+      { name: `--gamut--pt-c${i + 1}`, expr: `color(from var(--gamut--pt-${i + 1}) srgb-linear var(--gamut--pt-a${i + 1}) 0 0 / 1)` },
+    ]).flat(),
+    { name: '--gamut--pt-csum', expr: mix6(Array.from({ length: MIX }, (_, i) => `var(--gamut--pt-c${i + 1})`)) },
+    ...Array.from({ length: G }, (_, j) => ({
+      name: `--gamut--pt-n${j}`,
+      expr: mix6(Array.from({ length: MIX }, (_, i) => `color(from color(from var(--gamut--pt-${i + 1}) var(--gamut--pt-r${j}) / var(--gamut--pt-a${i + 1})) var(--gamut--pt-wks))`)),
+    })),
+  ];
+  // Unpack 6 wavelength-group sums (18 samples) into 9 (num_a, num_b, D) pairs at alpha = 1
+  const pairs = [];
+  for (let m = 0; m < 3; m++) {
+    const a = 2 * m, b = 2 * m + 1;
+    pairs.push(`color-mix(in srgb-linear,color(from var(--gamut--pt-n${a}) srgb-linear r g none / 1),color(from var(--gamut--pt-csum) srgb-linear none none r / 1))`);
+    pairs.push(`color-mix(in srgb-linear,color-mix(in srgb-linear,color(from var(--gamut--pt-n${a}) srgb-linear b none none / 1),color(from var(--gamut--pt-n${b}) srgb-linear none r none / 1)),color(from var(--gamut--pt-csum) srgb-linear none none r / 1))`);
+    pairs.push(`color-mix(in srgb-linear,color(from var(--gamut--pt-n${b}) srgb-linear g b none / 1),color(from var(--gamut--pt-csum) srgb-linear none none r / 1))`);
+  }
+  const row2 = (ch, p) => `calc(${sum([`r*${fix4(W[ch][2 * p] * 9)}`, `g*${fix4(W[ch][2 * p + 1] * 9)}`])})`;
+  const qs = pairs.map((expr, p) => `color(from color(from ${expr} var(--gamut--pt-km2)) srgb-linear ${row2(0, p)} ${row2(1, p)} ${row2(2, p)} / 1)`);
+  const out = `color-mix(in srgb-linear,${balSum(qs.slice(0, 8))},${qs[8]} calc(100% / 9))`;
+  const outExpr = `color-mix(in srgb-linear, color(from ${out} srgb-linear r g b / calc(min(100, var(--gamut--mx-T)) / 100)) 100%, ${mixGate('--gamut--mx-g')} 0%)`;
+  return { steps: [...rSteps, ...ksSteps], outExpr };
 }
 
 export function paintPart(form = 'class') {
@@ -351,17 +353,13 @@ export function paintPart(form = 'class') {
     });
   }
   return compileFamilyClass({
-    doc: `/* Colors mixed as paints (Kubelka-Munk), csswg-drafts #8715: .color-mix.mix-paint mixes --gamut-mix-1
-   and --gamut-mix-2 by --gamut-mix-pct-1 and -2 (normalized as color-mix() normalizes
-   them, a total under 100 off the alpha) as spectral.js 3.0.0's mix() does: each color opaque, read in linear sRGB;
-   --gamut-out in srgb-linear, unclamped. A --gamut-mix-count above 2 gives transparent; a percentage .color-mix
-   rejects makes it invalid, as there. */`,
+    doc: `/* Colors mixed as paints (Kubelka-Munk), csswg-drafts #8715: .color-mix.mix-paint mixes up to six colors
+   (--gamut-mix-1 to --gamut-mix-6 by --gamut-mix-pct-1 to -6, normalized as color-mix() normalizes them,
+   a total under 100 off the alpha) as spectral.js 3.0.0's mix() does: each color opaque, read in linear sRGB;
+   --gamut-out in srgb-linear, unclamped. A percentage .color-mix rejects makes it invalid, as there. */`,
     rules: [{
       selector: '.color-mix.mix-paint',
-      decls: [
-        ...Array.from({ length: MIX - 2 }, (_, i) => ({ name: `--gamut--mx-p${i + 3}`, expr: '0' })),
-        ...decls,
-      ],
+      decls,
     }],
   });
 }

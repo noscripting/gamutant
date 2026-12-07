@@ -69,6 +69,7 @@ const CHECKS = [
   ['live-media', 'live-media-check.mjs', [], 'BT.2390 PQ EETF, single-child 20-bit ZCAM+CAM16, and seventeen 60 fps live GPU photo/video/accessibility filters'],
   ['colorimetry-parts', 'colorimetry-parts-check.mjs', [], '.gamut-icc-cmyk (FOGRA39 16-primary Demichel/Yule-Nielsen), .gamut-relight (Mallett-Yuksel 2019 6 illuminants + camera), and .gamut-kelvin (Planckian 1,000-25,000 K + Ohno Duv)'],
   ['v004-api', 'v004-api-check.mjs', [], '.gamut-cvd-sim, .gamut-adapt, .gamut-hct, .gamut-delta-e and .gamut-contrast-score across Chrome, WebKit and Firefox'],
+  ['v003-core', 'v003-core-check.mjs', [], '0.0.3 core color: live-<color> LUTs, 6-paint KM, multi-gamut 3D GMA, .gamut-cam16-fit, wide-gamut HCT, and zero-SVG pure-CSS 3x3 shaders'],
   ['build', 'build-check.mjs', [], 'the build: dist/all.css, the six sheets cut from it, parts/, filters/ and functions.json written again in memory, byte for byte as committed'],
   ['gma-parts', 'gma-parts-check.mjs', [], '.gamut-minde-3d and .gamut-ciede2000-fit (0-frame 3D gamut mappers)'],
   ['solve-parts', 'solve-parts-check.mjs', [], '.gamut-extract-24, .gamut-apca-text, .gamut-wcag-cvd, .gamut-brand-repair, .gamut-theme-solve and .gamut-paint-unmix'],

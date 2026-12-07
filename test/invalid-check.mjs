@@ -54,6 +54,7 @@ const CASES = [
   ['paint-unmix', '--gamut-in: foo; --gamut-p1: #002185; --gamut-p2: #fcd300', '--gamut-in: white; --gamut-p1: #002185; --gamut-p2: #fcd300'],
   ['minde-3d', '--gamut-in: foo', P],
   ['minde-3d', '--gamut-in: oklch(0.7 0.35 150); --gamut-wl: foo', P],
+  ['cam16-fit', '--gamut-in: foo', P],
   ['lut-filmic', '--gamut-lut-r: foo; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2'],
   ['lut-cine', '--gamut-lut-r: foo; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2'],
   ['lut-kodak', '--gamut-lut-r: foo; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2', '--gamut-lut-r: 0; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2'],
@@ -103,6 +104,7 @@ const FN_CASES = [
   ['--gamut-palette-step(foo, 1, none, 40)', '--gamut-palette-step(black, 1, none, 40)'],
   ['--gamut-hct(foo, 60, 50)', '--gamut-hct(0, 0, 50)'],
   ['--gamut-minde-3d(foo)', 'parent'],
+  ['--gamut-cam16-fit(foo)', 'parent'],
   ['--gamut-lut-filmic(foo, 0.4, 0.2)', '--gamut-lut-filmic(0, 0.4, 0.2)'],
 ];
 const liKid = (p) => (p === 'color-extract' ? '<b class="gamut-color-extract-read gamut-extract-oklch"></b>' : '<b></b>');

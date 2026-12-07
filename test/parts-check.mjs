@@ -94,6 +94,7 @@ const CASES = {
   'color-extract': '--gamut-in: oklch(0.7 0.1 250)',
   'minde-3d': '--gamut-in: oklch(0.75 0.4 60); --gamut-wl: 1; background: var(--gamut-out)',
   'ciede2000-fit': '--gamut-c2k-l: 55; --gamut-c2k-c: 110; --gamut-c2k-h: 40; background: var(--gamut-out)',
+  'cam16-fit': '--gamut-in: color(display-p3 1 0 0); background: var(--gamut-out)',
   'extract-24': '--gamut-in: rgb(210 90 45)',
   'apca-text': '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-lc: 75; color: var(--gamut-text)',
   'wcag-cvd': '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-ratio: 4.5; color: var(--gamut-text)',

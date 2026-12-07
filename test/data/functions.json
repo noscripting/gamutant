@@ -240,6 +240,12 @@
   ]
  },
  {
+  "cls": "cam16-fit",
+  "args": [
+   "--gamut-in"
+  ]
+ },
+ {
   "cls": "apca-text",
   "args": [
    "--gamut-bg",

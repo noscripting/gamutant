@@ -21,7 +21,7 @@ import { kelvinPart } from './modules/kelvin.mjs';
 import { cvdSimPart } from './modules/cvd-sim.mjs';
 import { adaptPart } from './modules/adapt.mjs';
 import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
-import { minde3dPart, ciede2000FitPart } from './modules/gma.mjs';
+import { minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
 import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
 import { pipePart } from './modules/pipe.mjs';
@@ -120,12 +120,13 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'mix') {
     return {
       entries: [
-        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step and .hct'),
+        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct and .cam16-fit'),
         ['mx', mixPart()],
         ['sc', colorInterpolatePart()],
         ['ly', layersPart()],
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
+        ['uc', cam16FitPart()],
       ],
       afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
     };

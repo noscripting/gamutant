@@ -102,7 +102,7 @@ export async function bundles() {
 
 export function filtersKit() {
   const header = `/*! gamutant.css ${version}, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)\n   SPDX-License-Identifier: MIT\n   Include the matching SVG sprite (dist/filters/photo.svg, dist/filters/dither.svg, or dist/filters/grade-live.svg) in the document. */\n`;
-  const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG 1-element pure-CSS 2D GPU color shader kit (11 shaders)\n   SPDX-License-Identifier: MIT\n   Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */\n`;
+  const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG pure-CSS 2D GPU color shader kit (14 shaders, incl. live signed 3x3 matrix, S-curve & Reinhard)\n   SPDX-License-Identifier: MIT\n   Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */\n`;
   return {
     'filters.css': header + filtersCss({ group: 'all', layer: 'gamutant' }) + '\n',
     'shaders.css': shadersHeader + cssShadersCss({ layer: 'gamutant' }) + '\n',

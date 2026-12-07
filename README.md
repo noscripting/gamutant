@@ -16,7 +16,7 @@ Or link it from a CDN:
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.2/gamutant.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.3/gamutant.css">
 <div class="gamut-fit-screen" style="
   --gamut-in: oklch(0.8 0.2 55);
   width: 200px;
@@ -27,7 +27,7 @@ Or link it from a CDN:
 
 - `gamutant.css`: core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`).
 - `dist/spaces.css`, `dist/mix.css`, `dist/analysis.css`, `dist/contrast.css`, `dist/spectral.css`: split bundles.
-- `dist/all.css`: all 46 parts in one file.
+- `dist/all.css`: all 47 parts in one file.
 - `dist/fn.css`: opt-in CSS `@function` forms.
 - `dist/parts/`: individual part sheets (for example `dist/parts/fit-screen.css`).
 - `dist/filters/filters.css`, `dist/filters/shaders.css`: SVG and CSS image filters.
@@ -73,11 +73,12 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 
 ### Mixing and palettes (`dist/mix.css`)
 
-- `.gamut-color-mix`: mixes up to six colors in any space, or two paints with `.gamut-mix-paint`.
+- `.gamut-color-mix`: mixes up to six colors in any space, or up to six paints with `.gamut-mix-paint`.
 - `.gamut-color-interpolate`: multi-stop color interpolation (up to eight stops).
 - `.gamut-color-layers`: composites up to six layers with Compositing 1 blend modes.
 - `.gamut-fit-gradient`: gamut-mapped gradient stops (optional `.gamut-gradient-ease`).
-- `.gamut-palette-step`, `.gamut-hct`: Material 3 tonal palettes and HCT colors.
+- `.gamut-palette-step`, `.gamut-hct`: Material 3 tonal palettes and wide-gamut HCT colors (`srgb`, `display-p3`, `rec2020`).
+- `.gamut-cam16-fit`: 3D CAM16-UCS gamut mapping (`srgb`, `display-p3`, `rec2020`).
 
 ### Contrast and accessibility (`dist/contrast.css`)
 
@@ -92,18 +93,18 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-color-extract`: extracts numeric channels across color spaces onto a `.gamut-color-extract-read` child.
 - `.gamut-extract-24`: extracts 0 to 255 RGB integers (`--gamut-r`, `--gamut-g`, `--gamut-b`).
 - `.gamut-delta-e`: computes CIEDE2000, OkLab and CIE76 color difference.
-- `.gamut-minde-3d`, `.gamut-ciede2000-fit`: 3D OkLab and CIEDE2000 gamut mapping.
+- `.gamut-minde-3d`, `.gamut-ciede2000-fit`: direct-`<color>` multi-gamut 3D OkLab and CIEDE2000 gamut mapping.
 
 ### Spectral and LUTs (`dist/spectral.css`)
 
 - `.gamut-spectral-mix`, `.gamut-paint-unmix`: spectral Kubelka-Munk pigment mixing and unmixing.
 - `.gamut-relight`, `.gamut-kelvin`: spectral relighting under CIE illuminants and Planckian blackbody colors.
-- `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`: 3D `.cube` film LUTs.
+- `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`: 3D `.cube` film LUTs (live `--gamut-in` or RGB channels).
 
 ### Filters (`dist/filters/`)
 
 - `dist/filters/filters.css` with SVG sprites ([dist/filters/photo.svg](dist/filters/photo.svg), [dist/filters/dither.svg](dist/filters/dither.svg), [dist/filters/grade-live.svg](dist/filters/grade-live.svg)): tone mapping, white balance, daltonization, dithering and live matrix grading.
-- `dist/filters/shaders.css`: pure-CSS image grading with no SVG.
+- `dist/filters/shaders.css`: pure-CSS image grading with no SVG, including live 3×3 matrix, S-curve and Reinhard.
 
 ## Browsers
 

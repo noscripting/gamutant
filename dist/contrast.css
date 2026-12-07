@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.2, dist/contrast.css: readable text and contrast (readable-text, contrast-color, contrast-score, apca-text, wcag-cvd, theme-solve, brand-repair, cvd-sim)
+/*! gamutant.css 0.0.3, dist/contrast.css: readable text and contrast (readable-text, contrast-color, contrast-score, apca-text, wcag-cvd, theme-solve, brand-repair, cvd-sim)
    SPDX-License-Identifier: MIT
    The other parts are in gamutant.css, dist/spaces.css, dist/mix.css, dist/analysis.css, dist/spectral.css; dist/all.css holds every part, and parts/ each part alone. */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;

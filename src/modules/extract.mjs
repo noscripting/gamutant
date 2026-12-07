@@ -77,9 +77,12 @@ export function extractPart() {
     }
     return terms.join(' + ');
   };
-  // Pack all 93 channel bits into 5 exact <number> registers (<= 524287, lossless across all 3 engines):
-  //   p2{x,y,z} = se + 256 * ql (19 bits each, so 8-bit sRGB byte is a single mod(p2, 256)),
-  //   qa = qhx + 4096 * qhy_lo6 (18 bits <= 262143), qb = qhz + 4096 * qhy_hi6 (18 bits <= 262143).
+  // Pack all 114 extraction bits (3 x 31b XYZ float32 + 20b alpha + 1b s8 flag) into TWO 57-bit <color> registers
+  // (3 x 19-bit exact integers <= 524,287 each, lossless across Chrome, WebKit, and Firefox; halves <color> regs 4 -> 2):
+  //   --gamut--cx-p1: (se_x + 256*ql_x, se_y + 256*ql_y, se_z + 256*ql_z)  [19b each; low 8b = sRGB byte when s8 = 1]
+  //   --gamut--cx-p2: (qh_x + 4096*a_lo7, qh_y + 4096*a_mid7, qh_z + 4096*a_hi6 + 262144*s8)  [19b each]
+  // Readback packs all 93 channel bits into 5 exact <number> registers (<= 524,287):
+  //   p2{x,y,z} = se + 256 * ql (19b each), qa = qhx + 4096 * qhy_lo6 (18b), qb = qhz + 4096 * qhy_hi6 (18b).
   reg('--gamut--cx-qa', '<number>', false, 0);
   reg('--gamut--cx-qb', '<number>', false, 0);
   const qhBits = {};
@@ -87,16 +90,16 @@ export function extractPart() {
     reg(`--gamut--cx-p2${c}`, '<number>', false, 0);
     const seTerms = [];
     for (let j = 0; j < 8; j++) {
-      const ref = digit(`${c}s${j}`, `--gamut--cx-p${c}`, 'x', j, 1, 'xyz', j === 7, 1 / (2 ** j));
+      const ref = digit(`${c}s${j}`, '--gamut--cx-p1', c, j, 1, 'xyz', false, 1 / (2 ** j));
       seTerms.push(j === 0 ? ref : `${2 ** j} * ${ref}`);
     }
     const seBits = seTerms.join(' + ');
     qhBits[c] = c === 'y'
-      ? [digitsRange('yh', '--gamut--cx-py', 'y', 0, 6, 'xyz', false), digitsRange('yh', '--gamut--cx-py', 'y', 6, 12)]
-      : digitsRange(`${c}h`, `--gamut--cx-p${c}`, 'y', 0, 12);
-    const qlBits = digits(`${c}l`, `--gamut--cx-p${c}`, 'z', 11);
+      ? [digitsRange('yh', '--gamut--cx-p2', 'y', 0, 6, 'xyz', false), digitsRange('yh', '--gamut--cx-p2', 'y', 6, 12, 'xyz', false)]
+      : digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
+    const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 19, 'xyz', true, 1);
     readNoIf.push(
-      { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + 256 * (${qlBits}))` },
+      { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits})` },
       { name: `--gamut--cx-E${c}`, expr: `mod(var(--gamut--cx-p2${c}), 128)` },
       { name: `--gamut--cx-sg${c}`, expr: `var(--gamut--cx-b${c}s7, 0)` },
       { name: `--gamut--cx-ql${c}`, expr: `round(down, var(--gamut--cx-p2${c}) / 256, 1)` },
@@ -109,9 +112,11 @@ export function extractPart() {
     { name: '--gamut--cx-qhy', expr: '(round(down, var(--gamut--cx-qa) / 4096, 1) + 64 * round(down, var(--gamut--cx-qb) / 4096, 1))' },
     { name: '--gamut--cx-qhz', expr: 'mod(var(--gamut--cx-qb), 4096)' },
   );
-  const alBits = digits('al', '--gamut--cx-a', 'y', 10), ahBits = digits('ah', '--gamut--cx-a', 'x', 10);
+  const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 19, 'xyz', true, 1 / 4096);
+  const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 32);
+  const al2Bits = digitsRange('a2', '--gamut--cx-p2', 'z', 12, 18, 'xyz', false, 4);
   readNoIf.push(
-    { name: '--gamut-alpha', expr: `calc((${alBits} + ${H} * (${ahBits})) / ${P})` },
+    { name: '--gamut-alpha', expr: `calc((${al0Bits} + ${al1Bits} + ${al2Bits}) / ${P})` },
   );
   // 8-bit sRGB: Chrome converts a hex, rgb() or named color to xyz-d65 up to 1.6e-4 off, but holds it in srgb exactly
 
@@ -193,7 +198,7 @@ export function extractPart() {
   //   - --gamut-srgb-linear-r/g/b = e8 directly (LIN_SRGB * SRGB_XYZ = I)
   //   - --gamut-srgb-r/g/b = S8 / 255 directly
   const eightBlock = {
-    at: '@container style(--gamut--cx-a: color(from var(--gamut--cx-a) xyz x y 1 / 1))',
+    at: '@container style(--gamut--cx-p2: color(from var(--gamut--cx-p2) xyz x y z / calc(z - 262143)))',
     rules: [
       {
         selector: '.color-extract-read',
@@ -405,7 +410,7 @@ export function extractPart() {
    extract-hsl --gamut-hsl-h/-s/-l, extract-hwb --gamut-hwb-h/-w/-b (hue 0 where it would be none), each an exact
    double too. */`,
     registers: [
-      ...['px', 'py', 'pz', 'a'].map((n) => ({ name: `--gamut--cx-${n}`, syntax: '<color>', initial: 'color(xyz 0 0 0 / 1)', pin: true })),
+      ...['p1', 'p2'].map((n) => ({ name: `--gamut--cx-${n}`, syntax: '<color>', initial: 'color(xyz 0 0 0 / 1)', pin: true })),
       ...regSpecs,
     ],
     steps: [
@@ -414,9 +419,24 @@ export function extractPart() {
         { name: `--gamut--cx-pf${c}`, expr: packFloat(c) },
         { name: `--gamut--cx-t${c}`, expr: scToeOf(S8[i]) },
       ]),
-      { name: '--gamut--cx-a', expr: `color-mix(in xyz, color(from var(--gamut-in) xyz calc(round(down, ${NA} / ${H}, 1)) calc(mod(${NA}, ${H})) none / 1), color(from var(--gamut--cx-s) xyz none none alpha / 1))` },
       ...sDecls,
-      ...['x', 'y', 'z'].map((c) => ({ name: `--gamut--cx-p${c}`, expr: packChan(c) })),
+      ...['x', 'y', 'z'].map((c) => ({ name: `--gamut--cx-pc${c}`, expr: packChan(c) })),
+      {
+        name: '--gamut--cx-p1',
+        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx) xyz calc(x + 256 * z) none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy) xyz none calc(x + 256 * z) none / 1), color(from var(--gamut--cx-pcz) xyz none none calc(x + 256 * z) / 1)))',
+      },
+      {
+        name: '--gamut--cx-qh',
+        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx) xyz y none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy) xyz none y none / 1), color(from var(--gamut--cx-pcz) xyz none none y / 1)))',
+      },
+      {
+        name: '--gamut--cx-as8',
+        expr: `color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * mod(${NA}, 128)) calc(4096 * mod(round(down, ${NA} / 128, 1), 128)) none / 1), color(from color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * round(down, ${NA} / 16384, 1)) none none / 1), color(from var(--gamut--cx-s) xyz none calc(262144 * alpha) none / 1)) xyz none none calc(x + y) / 1))`,
+      },
+      {
+        name: '--gamut--cx-p2',
+        expr: 'color(from color-mix(in xyz, var(--gamut--cx-qh), var(--gamut--cx-as8)) xyz calc(2 * x) calc(2 * y) calc(2 * z) / 1)',
+      },
       ...nhDecls.map((s) => ({ ...s, when: 'not-alpha' })),
       { name: '--gamut--cx-in-x', expr: nhPick('xyz', 'x y z'), when: 'not-alpha' },
       { name: '--gamut--cx-in-s', expr: nhPick('srgb', 'r g b'), when: 'not-alpha' },

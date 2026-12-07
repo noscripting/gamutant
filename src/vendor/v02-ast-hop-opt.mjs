@@ -393,6 +393,37 @@ export function fuseSameSpaceHops(css, {
     return -1;
   };
 
+  // Count non-@function declarations per custom property so hop fusion never inlines or drops a
+  // custom property that is overridden by a @container / @media / @supports / modifier rule.
+  const globalDeclCount = new Map();
+  const countGlobalDecls = (src) => {
+    let i = 0;
+    while (i < src.length) {
+      if (src.startsWith('/*', i)) {
+        const end = src.indexOf('*/', i + 2);
+        i = end < 0 ? src.length : end + 2;
+        continue;
+      }
+      if (src[i] === '@') {
+        const delim = findTopDelim(src, i);
+        if (delim < 0 || src[delim] === ';') { i = delim < 0 ? src.length : delim + 1; continue; }
+        const head = src.slice(i, delim);
+        let d = 1, j = delim + 1;
+        for (; d && j < src.length; j++) { if (src[j] === '{') d++; else if (src[j] === '}') d--; }
+        if (!/^@(?:property|keyframes|function)\b/i.test(head.trim())) countGlobalDecls(src.slice(delim + 1, j - 1));
+        i = j; continue;
+      }
+      const brace = src.indexOf('{', i);
+      if (brace < 0) break;
+      let d = 1, j = brace + 1;
+      for (; d && j < src.length; j++) { if (src[j] === '{') d++; else if (src[j] === '}') d--; }
+      const body = src.slice(brace + 1, j - 1);
+      if (body.includes('{')) countGlobalDecls(body);
+      else for (const m of body.matchAll(/(?:^|;)\s*(--[\w-]+)\s*:/g)) globalDeclCount.set(m[1], (globalDeclCount.get(m[1]) ?? 0) + 1);
+      i = j;
+    }
+  };
+  countGlobalDecls(css);
   const walk = (src) => {
     let res = '', i = 0;
     while (i < src.length) {
@@ -420,9 +451,11 @@ export function fuseSameSpaceHops(css, {
         if (/^@(?:property|keyframes)\b/i.test(head.trim())) {
           res += src.slice(i, j);
         } else if (/^@function\b/i.test(head.trim())) {
+          const fnCounts = new Map();
+          for (const m of body.matchAll(/(?:^|;)\s*(--[\w-]+)\s*:/g)) fnCounts.set(m[1], (fnCounts.get(m[1]) ?? 0) + 1);
           const tpls = new Map();
           for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)) {
-            if (!regSet.has(m[1])) tpls.set(m[1], m[2].trim());
+            if (!regSet.has(m[1]) && (fnCounts.get(m[1]) ?? 0) === 1) tpls.set(m[1], m[2].trim());
           }
           const newBody = body.replace(/((?:^|;)\s*(?:--[\w-]+|result)\s*:\s*)([^;]+)/g, (m, pre, val) => (
             val.includes('from ') ? `${pre}${fuseExpr(val, tpls)}` : m
@@ -444,7 +477,7 @@ export function fuseSameSpaceHops(css, {
       } else {
         const tpls = new Map();
         for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)) {
-          if (!regSet.has(m[1])) tpls.set(m[1], m[2].trim());
+          if (!regSet.has(m[1]) && (globalDeclCount.get(m[1]) ?? 0) === 1) tpls.set(m[1], m[2].trim());
         }
         const newBody = body.replace(/((?:^|;)\s*[\w-]+\s*:\s*)([^;]+)/g, (m, pre, val) => (
           val.includes('from ') ? `${pre}${fuseExpr(val, tpls)}` : m

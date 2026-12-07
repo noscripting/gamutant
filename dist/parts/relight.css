@@ -1,23 +1,23 @@
-/*! gamutant.css 0.0.2, relight.css: the relight part alone
+/*! gamutant.css 0.0.3, relight.css: the relight part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-relight{--gamut--ea0:calc(1.372*x - .296*y - .053*z) calc(.282*x + .777*y - .0415*z) calc(.044*x - .076*y + 1.0315*z);--gamut--eaw:calc(1.417*x - .3253*y - .065*z) calc(.247*x + .799*y - .031*z) calc(.016*x + .0012*y + .985*z);--gamut--eax:calc(1.104*x - .0786*y - .0186*z) calc(.06*x + .949*y - .0058*z) calc(-.003*x + .006*y + .997*z);--gamut--eay:calc(.8375*x + .1294*y + .023*z) calc(-.008*x + 1.019*y - .0103*z) calc(.035*x - .066*y + 1.03*z);--gamut--eaz:calc(1.3326*x - .271*y - .0412*z) calc(.19*x + .8528*y - .0303*z) calc(.043*x - .082*y + 1.038*z);--gamut--en:var(--gamut--eaw);--gamut-out:color(from var(--gamut-in,black) xyz var(--gamut--en)/alpha)}
+.gamut-relight{--gamut--ea0:calc(1.104*x - .0786*y - .0186*z) calc(.06*x + .949*y - .0058*z) calc(-.003*x + .006*y + .997*z);--gamut--ea1:calc(.8375*x + .1294*y + .023*z) calc(-.008*x + 1.019*y - .0103*z) calc(.035*x - .066*y + 1.03*z);--gamut--ea2:calc(1.3326*x - .271*y - .0412*z) calc(.19*x + .8528*y - .0303*z) calc(.043*x - .082*y + 1.038*z);--gamut--ea3:calc(1.372*x - .296*y - .053*z) calc(.282*x + .777*y - .0415*z) calc(.044*x - .076*y + 1.0315*z);--gamut--eaz:calc(1.417*x - .3253*y - .065*z) calc(.247*x + .799*y - .031*z) calc(.016*x + .0012*y + .985*z);--gamut--ek:var(--gamut--eaz);--gamut-out:color(from var(--gamut-in,black) xyz var(--gamut--ek)/alpha)}
 @container style(--gamut-illuminant:d50){
-.gamut-relight{--gamut--en:var(--gamut--eax)}}
+.gamut-relight{--gamut--ek:var(--gamut--ea0)}}
 @container style(--gamut-illuminant:d65){
-.gamut-relight{--gamut--en:x y z}}
+.gamut-relight{--gamut--ek:x y z}}
 @container style(--gamut-illuminant:fl2){
-.gamut-relight{--gamut--en:var(--gamut--eay)}}
+.gamut-relight{--gamut--ek:var(--gamut--ea1)}}
 @container style(--gamut-illuminant:fl11){
-.gamut-relight{--gamut--en:var(--gamut--eaz)}}
+.gamut-relight{--gamut--ek:var(--gamut--ea2)}}
 @container style(--gamut-illuminant:ledb1){
-.gamut-relight{--gamut--en:var(--gamut--ea0)}}
-.gamut-relight-camera{--gamut--ea0:calc(1.72*x - .259*y - .2369*z) calc(.4824*x + .658*y - .107*z) calc(-.01*x + .0129*y + .304*z);--gamut--eaw:calc(1.748*x - .307*y - .235*z) calc(.443*x + .681*y - .0935*z) calc(-.02*x + .037*y + .31*z);--gamut--eax:calc(1.158*x - .061*y - .0696*z) calc(.092*x + .938*y - .023*z) calc(-.012*x + .02*y + .75*z);--gamut--eay:calc(.91*x + .192*y - .06*z) calc(.041*x + 1.002*y - .0379*z) calc(.009*x - .019*y + .6284*z);--gamut--eaz:calc(1.483*x - .247*y - .1405*z) calc(.279*x + .806*y - .065*z) calc(.01*x - .024*y + .6045*z)}
-.gamut-relight-a{--gamut--en:var(--gamut--eaw)}
-.gamut-relight-d50{--gamut--en:var(--gamut--eax)}
-.gamut-relight-d65{--gamut--en:x y z}
-.gamut-relight-fl2{--gamut--en:var(--gamut--eay)}
-.gamut-relight-fl11{--gamut--en:var(--gamut--eaz)}
-.gamut-relight-ledb1{--gamut--en:var(--gamut--ea0)}}
+.gamut-relight{--gamut--ek:var(--gamut--ea3)}}
+.gamut-relight-camera{--gamut--ea0:calc(1.158*x - .061*y - .0696*z) calc(.092*x + .938*y - .023*z) calc(-.012*x + .02*y + .75*z);--gamut--ea1:calc(.91*x + .192*y - .06*z) calc(.041*x + 1.002*y - .0379*z) calc(.009*x - .019*y + .6284*z);--gamut--ea2:calc(1.483*x - .247*y - .1405*z) calc(.279*x + .806*y - .065*z) calc(.01*x - .024*y + .6045*z);--gamut--ea3:calc(1.72*x - .259*y - .2369*z) calc(.4824*x + .658*y - .107*z) calc(-.01*x + .0129*y + .304*z);--gamut--eaz:calc(1.748*x - .307*y - .235*z) calc(.443*x + .681*y - .0935*z) calc(-.02*x + .037*y + .31*z)}
+.gamut-relight-a{--gamut--ek:var(--gamut--eaz)}
+.gamut-relight-d50{--gamut--ek:var(--gamut--ea0)}
+.gamut-relight-d65{--gamut--ek:x y z}
+.gamut-relight-fl2{--gamut--ek:var(--gamut--ea1)}
+.gamut-relight-fl11{--gamut--ek:var(--gamut--ea2)}
+.gamut-relight-ledb1{--gamut--ek:var(--gamut--ea3)}}

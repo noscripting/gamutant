@@ -15,6 +15,7 @@ import { inv } from '../src/vendor/v19-cam.mjs';
 import { polynomial } from './vendor/v01-train-color-mlp.mjs';
 import { spaces } from './ref/methods.mjs';
 import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
+import { LINEAR_TO_XYZ } from '../src/modules/active-set-gma.mjs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -46,9 +47,46 @@ for (let j = 0; j < 3; j++) REF.push([`Ottosson sRGB->LMS^T, row ${j + 1}`, [SRG
 for (let m = 0; m < 3; m++) REF.push([`2 * Ottosson LMS->OKLab^T, row ${m + 1}`, [2 * LMS_TO_OK[0][m], 2 * LMS_TO_OK[1][m], 2 * LMS_TO_OK[2][m]]]);
 for (let m = 0; m < 3; m++) REF.push([`3 * Ottosson LMS->OKLab^T, row ${m + 1}`, [3 * LMS_TO_OK[0][m], 3 * LMS_TO_OK[1][m], 3 * LMS_TO_OK[2][m]]]);
 const LAB_SRGB = labSpace('srgb');
-LAB_SRGB.M.forEach((r, i) => REF.push([`CIELAB sRGB->XYZ_D50/W, row ${i + 1}`, r]));
-for (let j = 0; j < 3; j++) REF.push([`CIELAB sRGB->XYZ_D50/W^T, row ${j + 1}`, [LAB_SRGB.M[0][j], LAB_SRGB.M[1][j], LAB_SRGB.M[2][j]]]);
-LAB_SRGB.N.forEach((r, i) => REF.push([`CIELAB XYZ_D50/W->sRGB, row ${i + 1}`, r]));
+for (const sp of ['srgb', 'display-p3', 'rec2020']) {
+  const { M, N } = labSpace(sp);
+  M.forEach((r, i) => REF.push([`CIELAB ${sp}->XYZ_D50/W, row ${i + 1}`, r]));
+  for (let j = 0; j < 3; j++) REF.push([`CIELAB ${sp}->XYZ_D50/W^T, row ${j + 1}`, [M[0][j], M[1][j], M[2][j]]]);
+  N.forEach((r, i) => REF.push([`CIELAB XYZ_D50/W->${sp}, row ${i + 1}`, r]));
+  // Quadratic-form metric rows [N[x][0]*N[y][0], N[x][0]*N[y][2] + N[x][2]*N[y][0], N[x][2]*N[y][2]] for active-set CIEDE2000
+  for (const [x, y] of [[0, 0], [1, 1], [2, 2], [0, 1], [0, 2], [1, 2]]) {
+    REF.push([`CIELAB ${sp} metric N[${x}]xN[${y}]`, [N[x][0] * N[y][0], N[x][0] * N[y][2] + N[x][2] * N[y][0], N[x][2] * N[y][2]]]);
+  }
+}
+// Multi-gamut OKLab linear-RGB -> LMS matrices (XYZ_TO_LMS * LINEAR_TO_XYZ[dest]), transposes, and inverses
+const XYZ_TO_LMS_OK = [[0.8190224379967030, 0.3619062600528904, -0.1288737815209879], [0.0329836539323885, 0.9292868615863434, 0.0361446663506424], [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]];
+for (const sp of ['display-p3', 'rec2020']) {
+  const L2X = LINEAR_TO_XYZ[sp];
+  const M = XYZ_TO_LMS_OK.map((r) => [0, 1, 2].map((j) => r.reduce((s, x, k) => s + x * L2X[k][j], 0)));
+  M.forEach((r, i) => REF.push([`OkLab ${sp}->LMS, row ${i + 1}`, r]));
+  for (let j = 0; j < 3; j++) REF.push([`OkLab ${sp}->LMS^T, row ${j + 1}`, [M[0][j], M[1][j], M[2][j]]]);
+  inv(M).forEach((r, i) => REF.push([`OkLab LMS->${sp}, row ${i + 1}`, r]));
+}
+// CAM16 adapted cone matrices (M16 * diag(rgbD * fl) * LINEAR_TO_XYZ[dest] * 100), transposes, and inverses for .gamut-cam16-fit
+const M16 = [[0.401288, 0.650173, -0.051461], [-0.250268, 1.204414, 0.045854], [-0.002079, 0.048952, 0.953127]];
+const wp16 = [95.047, 100, 108.883];
+const y50 = 100 * ((50 + 16) / 116) ** 3;
+const La16 = (200 / Math.PI) * y50 / 100;
+const W16 = M16.map((r) => r[0] * wp16[0] + r[1] * wp16[1] + r[2] * wp16[2]);
+const dAd16 = Math.min(1, Math.max(0, 1 - Math.exp((-La16 - 42) / 92) / 3.6));
+const rgbD16 = W16.map((w) => dAd16 * (100 / w) + 1 - dAd16);
+const k4_16 = (1 / (5 * La16 + 1)) ** 4, fl16 = k4_16 * La16 + 0.1 * (1 - k4_16) ** 2 * Math.cbrt(5 * La16);
+for (const sp of ['srgb', 'display-p3', 'rec2020']) {
+  const L2X = LINEAR_TO_XYZ[sp];
+  const M = M16.map((r, i) => [0, 1, 2].map((j) => r.reduce((s, x, k) => s + x * rgbD16[i] * fl16 * L2X[k][j], 0) * 100));
+  M.forEach((r, i) => REF.push([`CAM16 ${sp}->cone, row ${i + 1}`, r]));
+  for (let j = 0; j < 3; j++) REF.push([`CAM16 ${sp}->cone^T, row ${j + 1}`, [M[0][j], M[1][j], M[2][j]]]);
+  inv(M).forEach((r, i) => REF.push([`CAM16 cone->${sp}, row ${i + 1}`, r]));
+}
+// CAM16 opponent basis B = [[2, 1, 0.05], [1, -12/11, 1/11], [1/9, 1/9, -2/9]], transpose and inverse
+const CAM16_B = [[2, 1, 0.05], [1, -12 / 11, 1 / 11], [1 / 9, 1 / 9, -2 / 9]];
+CAM16_B.forEach((r, i) => REF.push([`CAM16 opponent basis, row ${i + 1}`, r]));
+for (let j = 0; j < 3; j++) REF.push([`CAM16 opponent basis^T, row ${j + 1}`, [CAM16_B[0][j], CAM16_B[1][j], CAM16_B[2][j]]]);
+inv(CAM16_B).forEach((r, i) => REF.push([`CAM16 opponent basis^-1, row ${i + 1}`, r]));
 REF.push(['CIELAB M2^T A0 M2 hyy weights (25, -20, 4)', [25, -20, 4]]);
 for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) REF.push([`OKLab Jacobian d(ok${i})/d(rgb${j})`, [LMS_TO_OK[i][0] * SRGB_TO_LMS[0][j], LMS_TO_OK[i][1] * SRGB_TO_LMS[1][j], LMS_TO_OK[i][2] * SRGB_TO_LMS[2][j]]]);
 LMS_TO_OK.forEach((r,i)=>REF.push(['Ottosson LMS->OkLab, row '+i,r]));
@@ -119,7 +157,7 @@ const ROW = new RegExp(`${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V} ([+-]) ${
 const owner = (at) => { const before = sheet.slice(0, at), f = before.lastIndexOf('@function'), r = before.lastIndexOf('}\n'); return f > r ? sheet.slice(f, f + 60) : sheet.slice(r, r + 200); };
 const rows = new Map(), derivedRows = [...cieRows, ...networkRows];
 for (const x of sheet.matchAll(ROW)) {
-  const firstSign=sheet.slice(Math.max(0,x.index-3),x.index)==='-1*'?-1:1;
+  const firstSign = sheet.slice(Math.max(0, x.index - 3), x.index) === '-1*' || sheet.slice(Math.max(0, x.index - 2), x.index) === '- ' ? -1 : 1;
   const lit = [x[1], x[4], x[7]], v = [firstSign * +x[1], (x[3] === '-' ? -1 : 1) * x[4], (x[6] === '-' ? -1 : 1) * x[7]], key = v.join(' ');
   if (rows.has(key)) { rows.get(key).n++; continue; }
   // a unit of the last digit written (some are cut, not rounded), or 1e-12 where a double is written whole
