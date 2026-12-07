@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import Color from 'colorjs.io';
 import {open,pick,runEngines} from './engines.mjs';
-import {compileColorMlp} from '../build/modules/css-mlp.mjs';
-import {neuralLutPart,neuralRepairPart} from '../build/modules/neural-color.mjs';
-import {compileSpectralUpsample,spectralUpsampleMarkup} from '../build/modules/spectral-upsample.mjs';
+import {compileColorMlp} from '../src/modules/css-mlp.mjs';
+import {neuralLutPart,neuralRepairPart} from '../src/modules/neural-color.mjs';
+import {compileSpectralUpsample,spectralUpsampleMarkup} from '../src/modules/spectral-upsample.mjs';
 import {evalCube,parseCube,mMulV} from './vendor/v01-icc.mjs';
 import {makeCubeText} from './vendor/v02-tensor-lut.mjs';
 import {chart} from './ref/colorchecker.mjs';
@@ -39,7 +39,7 @@ function spectrum(coeff){
   });
   return xyz;
 }
-const load=name=>JSON.parse(readFileSync(new URL('../build/'+name+'-mlp.json',import.meta.url)));
+const load=name=>JSON.parse(readFileSync(new URL('../src/'+name+'-mlp.json',import.meta.url)));
 function nodeSpectrum(rgb) {
   const encoded=rgb.map(gam), res=evaluateNet(load('spectral'),encoded.map(v=>2*v-1));
   const r=res.map((v,c)=>ungam(clip(v+encoded[c]))),c=mMulV(polynomial,r.map(invSig));

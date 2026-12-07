@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import Color from 'colorjs.io';
 import {open,pick,runEngines} from './engines.mjs';
-import {compileHermiteLut} from '../build/modules/hermite-lut.mjs';
-import {gradientMorphPart,gradientMorphRows} from '../build/modules/list-gradient.mjs';
-import {paletteRangeRule} from '../build/modules/palette.mjs';
+import {compileHermiteLut} from '../src/modules/hermite-lut.mjs';
+import {gradientMorphPart,gradientMorphRows} from '../src/modules/list-gradient.mjs';
+import {paletteRangeRule} from '../src/modules/palette.mjs';
 
 const knots=[[0,0,-2],[.125,.8,.5],[.25,.8,-1],[.375,.2,0],[.5,.35,2],[.625,.9,1],[.8125,.4,-.8],[1,1,.1]];
 function hermite(t){

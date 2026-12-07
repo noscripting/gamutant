@@ -8,11 +8,11 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
 import { createRequire } from 'node:module';
-import { buildBundles, composeAll, shippedFnSheet, FUNCTIONS } from '../build/build.mjs';
-import { parts, filtersKit, PARTS } from '../build/parts.mjs';
-import { compilerBundles } from '../build/build-compiler.mjs';
-import { isFixedAbi } from '../build/modules/bundle-abi.mjs';
-import { REGISTRY, BUNDLES, ALL, FN_SHEET, SIZE_LIMITS } from '../build/registry.mjs';
+import { buildBundles, composeAll, shippedFnSheet, FUNCTIONS } from '../src/build.mjs';
+import { parts, filtersKit, PARTS } from '../src/parts.mjs';
+import { compilerBundles } from '../src/build-compiler.mjs';
+import { isFixedAbi } from '../src/modules/bundle-abi.mjs';
+import { REGISTRY, BUNDLES, ALL, FN_SHEET, SIZE_LIMITS } from '../src/registry.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
 const at = (f) => new URL(`../${f}`, import.meta.url);
@@ -26,9 +26,9 @@ const same = (file, built) => {
 };
 
 const compFiles = await compilerBundles();
-for (const [name, text] of Object.entries(compFiles)) same(`compiler/${name}`, text);
+for (const [name, text] of Object.entries(compFiles)) same(`dist/compiler/${name}`, text);
 const extraComp = readdirSync(at('compiler')).filter((f) => f.endsWith('.mjs') && !(f in compFiles));
-if (extraComp.length) bad.push(`compiler/: ${extraComp.join(', ')} not written by the build`);
+if (extraComp.length) bad.push(`dist/compiler/: ${extraComp.join(', ')} not written by the build`);
 
 const kit = filtersKit();
 for (const [name, text] of Object.entries(kit)) same(`dist/filters/${name}`, text);
@@ -36,7 +36,7 @@ const extraFilters = readdirSync(at('filters')).filter((f) => !(f in kit));
 if (extraFilters.length) bad.push(`dist/filters/: ${extraFilters.join(', ')} not written by the build`);
 if (Buffer.byteLength(kit['photo.svg']) > 70000) bad.push(`dist/filters/photo.svg exceeds 70 KB raw (${Buffer.byteLength(kit['photo.svg'])} B)`);
 const staleHtml = readdirSync(at('parts')).filter((f) => f.endsWith('.html'));
-if (staleHtml.length) bad.push(`parts/: unexpected HTML files (${staleHtml.join(', ')})`);
+if (staleHtml.length) bad.push(`dist/parts/: unexpected HTML files (${staleHtml.join(', ')})`);
 
 const cuts = buildBundles();
 for (const [file, text] of Object.entries(cuts)) same(file, text);
@@ -149,8 +149,8 @@ if (pubNonInh.length) bad.push(`${ALL}: ${pubNonInh.length} public inherits:fals
 
 const files = parts(cuts), names = Object.keys(files);
 for (const p of names) {
-  same(`parts/${p}.css`, files[p]);
-  if (/@font-face\b/.test(files[p])) bad.push(`parts/${p}.css: holds an @font-face`);
+  same(`dist/parts/${p}.css`, files[p]);
+  if (/@font-face\b/.test(files[p])) bad.push(`dist/parts/${p}.css: holds an @font-face`);
 }
 const core = cuts[BUNDLES.core.file];
 const coreRegs = (core.match(/@property\s/g) ?? []).length;
@@ -161,7 +161,7 @@ if (/@font-face|data:font/i.test(files['spectral-mix'])) bad.push('spectral-mix 
 const extractRegs = (files['color-extract'].match(/@property\s/g) ?? []).length;
 if (extractRegs > 25) bad.push('color-extract registers ' + extractRegs + ' properties');
 const extra = readdirSync(at('parts')).filter((f) => f.endsWith('.css') && !names.includes(f.slice(0, -4)));
-if (extra.length) bad.push(`parts/: ${extra.join(', ')} not written by the build`);
+if (extra.length) bad.push(`dist/parts/: ${extra.join(', ')} not written by the build`);
 same('test/data/functions.json', JSON.stringify(FUNCTIONS.map(({ cls, args, out, container, number }) => ({ cls, args, out, container, number })), null, 1) + '\n');
 
 const classes = new Set([...full.matchAll(/\.gamut-([a-z0-9-]+)/g)].map((m) => m[1])), owned = new Set(Object.entries(PARTS).flat(2));
@@ -169,7 +169,7 @@ const loose = [...classes].filter((c) => !owned.has(c));
 if (loose.length) bad.push(`registry.mjs: ${loose.map((c) => `.gamut-${c}`).join(', ')} in no part's row`);
 for (const { part, file, checks = [] } of REGISTRY) {
   if (!classes.has(part)) bad.push(`registry.mjs: ${part} has no .gamut-${part} in the sheet`);
-  for (const f of [new URL(file, new URL('../build/registry.mjs', import.meta.url)), ...checks.map((c) => new URL(c, import.meta.url))]) {
+  for (const f of [new URL(file, new URL('../src/registry.mjs', import.meta.url)), ...checks.map((c) => new URL(c, import.meta.url))]) {
     try { readFileSync(f); } catch { bad.push(`registry.mjs: ${part}'s ${f.pathname.split('/').slice(-2).join('/')} is missing`); }
   }
 }

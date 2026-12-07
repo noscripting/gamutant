@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { open, pick, runEngines } from './engines.mjs';
-import { evalCvdSimJs, CVD_TYPES } from '../build/modules/cvd-sim.mjs';
-import { evalAdaptJs, ADAPT_ILLUMINANTS } from '../build/modules/adapt.mjs';
-import { ciede2000Js, evalContrastScoreJs } from '../build/modules/metrics.mjs';
+import { evalCvdSimJs, CVD_TYPES } from '../src/modules/cvd-sim.mjs';
+import { evalAdaptJs, ADAPT_ILLUMINANTS } from '../src/modules/adapt.mjs';
+import { ciede2000Js, evalContrastScoreJs } from '../src/modules/metrics.mjs';
 import { tone as hctTone } from './ref/hct.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;

@@ -7,7 +7,7 @@
 // Usage: node test/invalid-check.mjs   (SHEET= for another sheet, ENGINES= to pick)
 import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
-import { REGISTRY } from '../build/registry.mjs';
+import { REGISTRY } from '../src/registry.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
 const P = 'parent', T = 'transparent';

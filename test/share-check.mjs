@@ -9,7 +9,7 @@
 // Usage: node test/share-check.mjs   (SHEET= for another sheet, ENGINES= to pick)
 import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
-import { REGISTRY } from '../build/registry.mjs';
+import { REGISTRY } from '../src/registry.mjs';
 const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
 const W = {
   'fit-screen': ['--gamut-in: oklch(0.7 0.3 150)', '--gamut-in: oklch(0.4 0.25 300)'],

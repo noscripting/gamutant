@@ -19,7 +19,7 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 
 // each part (registry.mjs) and the classes its selectors pair it with, bare; the sheet's classes are gamut-<name>
 // (build.mjs CLASS_PREFIX)
-const sheetText = readFileSync(new URL(`../${ALL}`, import.meta.url), 'utf8');
+const sheetText = readFileSync(new URL(`../dist/${ALL}`, import.meta.url), 'utf8');
 export const CLASS = (name) => `gamut-${name}`;
 export const PARTS = Object.fromEntries(REGISTRY.map(({ part, more = [] }) => [part, typeof more === 'function' ? more(sheetText) : more]));
 
@@ -74,7 +74,7 @@ export function parts(source = null) {
   const byBundle = source && typeof source === 'object'
     ? source
     : source === null
-      ? Object.fromEntries(Object.values(BUNDLES).map((b) => [b.file, readFileSync(new URL(`../${b.file}`, import.meta.url), 'utf8')]))
+      ? Object.fromEntries(Object.values(BUNDLES).map((b) => [b.file, readFileSync(new URL(b.file === 'gamutant.css' ? '../gamutant.css' : `../dist/${b.file}`, import.meta.url), 'utf8')]))
       : null;
   const out = {};
   for (const [part, more] of Object.entries(PARTS)) {
@@ -113,7 +113,7 @@ export function filtersKit() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const dir = new URL('../parts/', import.meta.url); mkdirSync(dir, { recursive: true });
+  const dir = new URL('../dist/parts/', import.meta.url); mkdirSync(dir, { recursive: true });
   for (const f of readdirSync(dir)) if (f.endsWith('.css') || f.endsWith('.html')) rmSync(new URL(f, dir));
   rmSync(new URL('./classes/', dir), { recursive: true, force: true });
   const filtersDir = new URL('../dist/filters/', import.meta.url); mkdirSync(filtersDir, { recursive: true });

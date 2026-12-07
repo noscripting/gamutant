@@ -129,7 +129,7 @@ export async function compilerBundles() {
   const result = await build({
     absWorkingDir: dir,
     entryPoints,
-    outdir: resolve(dir, 'compiler'),
+    outdir: resolve(dir, 'dist/compiler'),
     entryNames: '[name]',
     chunkNames: 'chunk-[hash]',
     outExtension: { '.js': '.mjs' },
@@ -295,7 +295,7 @@ export async function compilerBundles() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const outDir = new URL('../compiler/', import.meta.url);
+  const outDir = new URL('../dist/compiler/', import.meta.url);
   mkdirSync(outDir, { recursive: true });
   const bundles = await compilerBundles();
   for (const old of readdirSync(outDir)) {

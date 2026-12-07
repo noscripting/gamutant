@@ -7,9 +7,9 @@
 // Usage: node test/colorimetry-parts-check.mjs   (SHEET=, ENGINES=)
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
-import { evalIccCmykJs } from '../build/modules/icc-cmyk.mjs';
-import { RELIGHT_ILLUMINANTS, RELIGHT_MATRICES, evalRelightJs } from '../build/modules/relight.mjs';
-import { evalKelvinJs } from '../build/modules/kelvin.mjs';
+import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
+import { RELIGHT_ILLUMINANTS, RELIGHT_MATRICES, evalRelightJs } from '../src/modules/relight.mjs';
+import { evalKelvinJs } from '../src/modules/kelvin.mjs';
 import { A, ILL, M, key } from './vendor/v06-spectra.mjs';
 
 const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');

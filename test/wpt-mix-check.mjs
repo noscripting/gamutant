@@ -14,7 +14,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pick, open } from './engines.mjs';
-import { compile } from '../build/syntax.mjs';
+import { compile } from '../src/syntax.mjs';
 
 const HOME = process.env.NOSCRIPTING_WPT ?? `${process.env.HOME}/.cache/noscripting-wpt`;
 const FILE = `${HOME}/css/css-color/parsing/color-computed-color-mix-function.html`;

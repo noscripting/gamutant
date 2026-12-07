@@ -8,18 +8,18 @@
 // every place it is written moved colors by 2e-3, inside the color checks' 1/255 and 2/255).
 // Usage: node test/constants-check.mjs   (SHEET= another sheet)
 import { readFileSync } from 'node:fs';
-import { spectralBands, spectralLights, NEURAL_BANDS, NEURAL_LIGHTS } from '../build/modules/spectral-upsample.mjs';
-import { RELIGHT_MATRICES } from '../build/modules/relight.mjs';
-import { bradfordMatrix } from '../build/modules/rcs-macros.mjs';
+import { spectralBands, spectralLights, NEURAL_BANDS, NEURAL_LIGHTS } from '../src/modules/spectral-upsample.mjs';
+import { RELIGHT_MATRICES } from '../src/modules/relight.mjs';
+import { bradfordMatrix } from '../src/modules/rcs-macros.mjs';
 import { inv } from './vendor/v10-cam.mjs';
 import { polynomial } from './vendor/v03-train-color-mlp.mjs';
 import { spaces } from './ref/methods.mjs';
-import { labSpace } from '../build/modules/ciede2000-collapse.mjs';
+import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const req = createRequire(import.meta.url), C0 = req('colorjs.io'), Color = C0.default ?? C0;
-const src = path.join(path.dirname(req.resolve('colorjs.io')), '../build/spaces/');
+const src = path.join(path.dirname(req.resolve('colorjs.io')), '../src/spaces/');
 const [{ M: OK }, { M: JZ }, { M: IC }] = await Promise.all(['oklab.js', 'jzazbz.js', 'ictcp.js'].map((f) => import(pathToFileURL(path.join(src, f)).href)));
 const sheet = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
 // the references, row by row
@@ -69,7 +69,7 @@ for (const [light, rows] of Object.entries(NEURAL_LIGHTS)) {
     cieRows.push(['CIE ' + light + ' 9-band quadrature at ' + NEURAL_BANDS[k], [0, 1, 2].map(j => 3 * (rows[k + j]?.[c] ?? 0))]);
 }
 const networkRows = [];
-const weightsFor = name => JSON.parse(readFileSync(new URL('../build/'+name+'-mlp.json',import.meta.url)));
+const weightsFor = name => JSON.parse(readFileSync(new URL('../src/'+name+'-mlp.json',import.meta.url)));
 for (const name of ['spectral','print','repair']) {
   for (const {weights} of weightsFor(name)) for (const row of weights) {
     for (let j=0; j<row.length; j+=3) for (const scale of [1,2,4,8])

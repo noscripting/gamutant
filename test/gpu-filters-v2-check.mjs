@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { need, open, pick, runEngines } from './engines.mjs';
-import { compileOklab14, evalOklab14Js } from '../build/modules/oklab-gpu.mjs';
+import { compileOklab14, evalOklab14Js } from '../src/modules/oklab-gpu.mjs';
 
 const { PNG } = need('pngjs');
 const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');

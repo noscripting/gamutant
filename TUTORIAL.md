@@ -128,7 +128,7 @@ Reload. The box is `#00C248` and the five tones the same on every screen. Read i
 
 ## 6. Read a color channel as a number in 0 frames
 
-`.gamut-color-extract` reads every channel of a color to 24 bits in style alone (`parts/color-extract.css`, 7.2 KB gzipped). When you only need one channel as a number (for a bar width, an opacity, or a layout rule) and want a ~20-line companion with zero `@container style()` rules, `shape-outside` + anchor positioning + `100cqw / 1px` extracts any channel to 13 bits in 0 frames and updates synchronously when `--c` changes (checked in Chrome 158, WebKit 26.4 and Firefox 161):
+`.gamut-color-extract` reads every channel of a color to 24 bits in style alone (`dist/parts/color-extract.css`, 7.2 KB gzipped). When you only need one channel as a number (for a bar width, an opacity, or a layout rule) and want a ~20-line companion with zero `@container style()` rules, `shape-outside` + anchor positioning + `100cqw / 1px` extracts any channel to 13 bits in 0 frames and updates synchronously when `--c` changes (checked in Chrome 158, WebKit 26.4 and Firefox 161):
 
 ```html
 <style>

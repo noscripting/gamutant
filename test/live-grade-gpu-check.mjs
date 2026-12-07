@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {open,pick,runEngines,need} from './engines.mjs';
-import {compileLiveGrade} from '../build/modules/live-grade-gpu.mjs';
+import {compileLiveGrade} from '../src/modules/live-grade-gpu.mjs';
 const {PNG}=need('pngjs');
 const source=process.argv.includes('--source');
 const compiled=source ? compileLiveGrade() : null;

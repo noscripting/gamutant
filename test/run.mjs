@@ -84,11 +84,11 @@ const CHECKS = [
   ['constants', 'constants-check.mjs', [], 'the sheet\'s matrices: each row of three products a row of a published matrix (Color.js 0.7.1\'s conversions, OkLab, Jzazbz, ICtCp, Compositing 1) to its digits'],
   ['spaces-hostile', 'spaces-hostile-check.mjs', [], 'the spaces parts on hostile inputs: none hues, alpha 0, angle hues, none and percentages, negative HDR channels'],
   ['twin-calibration', 'twin-calibration-check.mjs', [], 'test/ref/engine-twin.mjs + twin-eval.mjs: 40 cross-space, transfer, color-mix, math and @property hop expressions calibrated against live Chrome, WebKit and Firefox'],
-  ['twin-shrink-node', '../build/twin-shrink.mjs', ['--self-test'], '3-engine twin guard, clamp, digit-precision shrinker and part fuzzer self-test (Node)'],
+  ['twin-shrink-node', '../src/twin-shrink.mjs', ['--self-test'], '3-engine twin guard, clamp, digit-precision shrinker and part fuzzer self-test (Node)'],
   ['tutorial', 'tutorial-check.mjs', [], 'TUTORIAL.md: every color and ratio it states, measured on its final page'],
   ['reftests', 'wpt-check.mjs', [], 'wpt/: every part as a WPT reftest'],
   ['bundles', 'parts-check.mjs', ['bundles'], 'the six sheets cut from gamutant-all.css: each the whole\'s own text with its parts, no name two of them hold written two ways, and every single, pair, and full-set combination painting as the whole sheet does'],
-  ['parts', 'parts-check.mjs', [], 'parts/: each part file the whole sheet\'s own text, and any order beside the others'],
+  ['parts', 'parts-check.mjs', [], 'dist/parts/: each part file the whole sheet\'s own text, and any order beside the others'],
 ];
 const PRESETS = {
   '--node': ['build', 'plumb-gate', 'arithmetic', 'constants', 'docs', 'autodiff-node', 'egraph-node', 'twin-shrink-node', 'minimax-node', 'lut3d-tetra-node', 'spectral-up-node', 'zcam-hdr-node', 'expect', 'quotes'],

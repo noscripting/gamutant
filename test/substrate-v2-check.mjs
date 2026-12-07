@@ -8,8 +8,8 @@
 import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { pick, open } from './engines.mjs';
-import { compilePixelFeedback } from '../compiler/filters.mjs';
-import { evalPixelFeedbackJs } from '../build/modules/pixel-feedback.mjs';
+import { compilePixelFeedback } from '../dist/compiler/filters.mjs';
+import { evalPixelFeedbackJs } from '../src/modules/pixel-feedback.mjs';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const allCss = read('dist/gamutant-all.css');

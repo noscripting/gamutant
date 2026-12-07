@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { need, open, pick, runEngines } from './engines.mjs';
 import { png } from './vendor/v04-paint.mjs';
-import { zcamV4Part } from '../build/modules/zcam-v4.mjs';
-import { compileCvdPalette, decode, exactCvdPalette } from '../build/modules/cvd-palette.mjs';
-import { compileRetinexAwb, evalRetinexAwbJs } from '../build/modules/retinex-awb.mjs';
-import { spectralLookup, spectralBands, spectralLights } from '../build/modules/spectral-upsample.mjs';
-import { compileSpatialGma, evalSpatialGmaJs } from '../build/modules/spatial-gma.mjs';
+import { zcamV4Part } from '../src/modules/zcam-v4.mjs';
+import { compileCvdPalette, decode, exactCvdPalette } from '../src/modules/cvd-palette.mjs';
+import { compileRetinexAwb, evalRetinexAwbJs } from '../src/modules/retinex-awb.mjs';
+import { spectralLookup, spectralBands, spectralLights } from '../src/modules/spectral-upsample.mjs';
+import { compileSpatialGma, evalSpatialGmaJs } from '../src/modules/spatial-gma.mjs';
 const { PNG } = need('pngjs');
 const compiledPart = (part) => {
   if (part === 'zcam') { const z = zcamV4Part(); return { css: z.css, markup: z.wrap('<span style="background:var(--gamut-out)">Color</span>') }; }
@@ -117,7 +117,7 @@ const results = await runEngines(pick(),async eng=>{
         continue;
       }
       const markup = `<div class="gamut-${part}"></div>`;
-      const paths=process.env.SHEET?[process.env.SHEET]:['parts/'+part+'.css','gamutant-'+bundle+'.css','dist/gamutant-all.css'];
+      const paths=process.env.SHEET?[process.env.SHEET]:['dist/parts/'+part+'.css','gamutant-'+bundle+'.css','dist/gamutant-all.css'];
       for(const path of paths) {
         try {await measure(s.page,part,markup,process.env.SHEET?readFileSync(path,'utf8'):read(path),engine);}
         catch(e){failures.push(part+' '+path+': '+e.message);}

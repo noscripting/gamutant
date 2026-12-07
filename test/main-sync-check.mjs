@@ -9,16 +9,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open, runEngines } from './engines.mjs';
-import { colorGraph } from '../build/modules/autodiff-color.mjs';
-import { slpVectorize } from '../build/modules/slp-vectorize.mjs';
-import { compileListGradient } from '../build/modules/list-gradient.mjs';
-import { compileOklab14, evalOklab14Js } from '../build/modules/oklab-gpu.mjs';
+import { colorGraph } from '../src/modules/autodiff-color.mjs';
+import { slpVectorize } from '../src/modules/slp-vectorize.mjs';
+import { compileListGradient } from '../src/modules/list-gradient.mjs';
+import { compileOklab14, evalOklab14Js } from '../src/modules/oklab-gpu.mjs';
 import {
   compilePoisson14, evalPoisson14Js, encodeField14Svg,
   compileSpatialCnn, evalSpatialCnnJs,
   compileWhtDenoise, evalWhtDenoiseJs,
-} from '../build/modules/spatial-gpu.mjs';
-import { compileCurrentColorMinde3D, compileCurrentColorToneCurve } from '../build/modules/currentcolor-pipe.mjs';
+} from '../src/modules/spatial-gpu.mjs';
+import { compileCurrentColorMinde3D, compileCurrentColorToneCurve } from '../src/modules/currentcolor-pipe.mjs';
 
 const req = createRequire(import.meta.url);
 const C0 = req('colorjs.io');

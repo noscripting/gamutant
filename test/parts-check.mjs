@@ -13,8 +13,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { pick, open, runEngines } from './engines.mjs';
-import { PARTS } from '../build/parts.mjs';
-import { BUNDLES, ALL } from '../build/registry.mjs';
+import { PARTS } from '../src/parts.mjs';
+import { BUNDLES, ALL } from '../src/registry.mjs';
 import { ENV, hung } from './hung.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url)), dir = path.join(here, '../parts');
 const postcss = createRequire(import.meta.url)('postcss');
@@ -37,7 +37,7 @@ const leaves = (css) => { const out = []; postcss.parse(css).walk((n) => {
 // 1. text
 const extra = readdirSync(dir).filter((f) => (f.endsWith('.css') && !(f.slice(0, -4) in PARTS)) || f.endsWith('.html'));
 if (!want || want === 'text') {
-  say(!extra.length, `parts/ holds the ${Object.keys(PARTS).length} part files and nothing else${extra.length ? `: ${extra.join(', ')}` : ''}`);
+  say(!extra.length, `dist/parts/ holds the ${Object.keys(PARTS).length} part files and nothing else${extra.length ? `: ${extra.join(', ')}` : ''}`);
   // the banner's version is package.json's: on 2026-10-31 all 24 still said 1.0.0, written before 0.0.1 and never rewritten
   const { version } = JSON.parse(readFileSync(path.join(here, '../package.json'), 'utf8'));
   const stale = Object.entries(files).filter(([p, css]) => !css.startsWith(`/*! gamutant.css ${version}, ${p}.css:`)).map(([p]) => p);

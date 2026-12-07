@@ -8,7 +8,7 @@
 // the cusp's maximum saturation and the gamut's edge at L found by bisection on Color.js 0.7.1's conversions, and its
 // get_ST_mid as ok_color.h has it (a smooth curve chosen under the cusp, not an approximation of a number).
 import { createRequire } from 'node:module';
-import { OKHSL_GAMUTS } from '../../build/okhsl-fit.mjs';
+import { OKHSL_GAMUTS } from '../../src/okhsl-fit.mjs';
 const toeK1 = 0.206, toeK2 = 0.03, toeK3 = (1 + toeK1) / (1 + toeK2);
 const toe = (x) => 0.5 * (toeK3 * x - toeK1 + Math.sqrt((toeK3 * x - toeK1) ** 2 + 4 * toeK2 * toeK3 * x));
 const toeInv = (x) => (x * x + toeK1 * x) / (toeK3 * (x + toeK2));

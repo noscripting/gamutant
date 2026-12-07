@@ -5,7 +5,7 @@
 // https://doi.org/10.6084/m9.figshare.13640927
 import assert from 'node:assert/strict';
 import { CAT02, D65, ILLUMINANT_A, M16, SURROUNDS, conditions, inv, mmul, mul } from '../vendor/v10-cam.mjs';
-import { JZAZBZ, pqEotfExact, pqOetfExact } from '../../build/modules/color-constants.mjs';
+import { JZAZBZ, pqEotfExact, pqOetfExact } from '../../src/modules/color-constants.mjs';
 import { LMS_OK, XYZ_LMS, spaces } from './methods.mjs';
 
 const deg = 180 / Math.PI;

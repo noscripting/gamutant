@@ -133,7 +133,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   for(const [name,train] of Object.entries(modes)){
     if(process.argv[2] && process.argv[2]!==name)continue;
     const layers=train();
-    writeFileSync(new URL('../../build/'+name+'-mlp.json',import.meta.url),JSON.stringify(layers,(_key,v)=>typeof v==='number' && name!=='quadrature' ? +v.toPrecision(name==='repair'?3:4) : v)+'\n');
+    writeFileSync(new URL('../../src/'+name+'-mlp.json',import.meta.url),JSON.stringify(layers,(_key,v)=>typeof v==='number' && name!=='quadrature' ? +v.toPrecision(name==='repair'?3:4) : v)+'\n');
     console.log(name,name==='quadrature' ? layers.length+' wavelengths' : layers.map(l=>l.weights.length).join(' → '));
   }
 }

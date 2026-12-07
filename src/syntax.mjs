@@ -32,7 +32,7 @@ import { A75, ADAPTIVE_TARGETS, CAP_SC, ES_ENC, FF_CAP, RAY_FAR, STEPS, adaptive
 import { GRAD_CIRC_K, gradientMinde } from './vendor/v02-mix.mjs';
 
 // Read sibling parts/*.css lazily on demand (both scripts/syntax.mjs and compiler/ resolve ../parts/).
-const readPartCss = (file) => readFileSync(new URL(`../parts/${file}.css`, import.meta.url), 'utf8');
+const readPartCss = (file) => readFileSync(new URL(`../dist/parts/${file}.css`, import.meta.url), 'utf8');
 
 let ColorCls;
 try { const C0 = createRequire(import.meta.url)('colorjs.io'); ColorCls = C0.default ?? C0; } catch { ColorCls = null; }

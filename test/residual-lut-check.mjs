@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
-import { makeCubeText, compileResidualLut, lutMarkup } from '../build/modules/lut.mjs';
+import { makeCubeText, compileResidualLut, lutMarkup } from '../src/modules/lut.mjs';
 import { parseCube, evalCube } from './vendor/v01-icc.mjs';
 
 const text = makeCubeText('cine', 65), cube = parseCube(text);

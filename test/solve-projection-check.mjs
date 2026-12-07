@@ -10,7 +10,7 @@ const css = process.argv.includes('--source') ? await sourceSheet()
   : readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
 
 async function sourceSheet() {
-  const { apcaTextPart, wcagCvdPart, brandRepairPart, themeSolvePart } = await import('../build/modules/solve.mjs');
+  const { apcaTextPart, wcagCvdPart, brandRepairPart, themeSolvePart } = await import('../src/modules/solve.mjs');
   return [apcaTextPart, wcagCvdPart, brandRepairPart, themeSolvePart].map((emit) => emit())
     .join('\n').replace(/\.(apca-text|wcag-cvd|brand-repair|theme-solve)\b/g, '.gamut-$1');
 }

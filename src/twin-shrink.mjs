@@ -440,7 +440,7 @@ function runSelfTest() {
   assert(dRes.length === 3 && dRes[0].trimmed === '.2126', `over-precise constants trimmed (${dRes.map((x) => `${x.raw}->${x.trimmed}`).join(', ')})`);
 
   // 3. Real gamutant part parse + evaluate (parts/contrast-score.css)
-  const csPath = new URL('../parts/contrast-score.css', import.meta.url);
+  const csPath = new URL('../dist/parts/contrast-score.css', import.meta.url);
   const parsed = parsePartCss(readFileSync(csPath, 'utf8'));
   const io = detectPartIO(parsed.decls, parsed.regs);
   const fz = fuzzDecls(parsed.decls, parsed.regs, { inputProps: io.inputs, outProp: io.outProp, n: 40, scale: 1 });

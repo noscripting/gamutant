@@ -1,7 +1,7 @@
 // Read the two signed state registers after live seed, input and halt changes.
 import assert from 'node:assert/strict';
 import { open, pick, runEngines } from './engines.mjs';
-import { compileColorHyperblock, simColorHyperblock } from '../build/modules/hyperblock.mjs';
+import { compileColorHyperblock, simColorHyperblock } from '../src/modules/hyperblock.mjs';
 
 const state = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 };
 const cases = [4, 5, 6].flatMap((count) => ['xyz-d65', 'srgb-linear'].map((space, variant) => {

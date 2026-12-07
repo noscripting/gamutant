@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { launch, need, pick, benchLock } from './engines.mjs';
-import { colorInterpolatePart } from '../build/modules/mix.mjs';
+import { colorInterpolatePart } from '../src/modules/mix.mjs';
 import { prefixSheet } from './ref/classes.mjs';
 
 const { PNG } = need('pngjs');

@@ -30,8 +30,8 @@ import {
   evalVibranceJs,
   evalWhiteBalanceJs,
   viridisPalette,
-} from '../build/modules/live-media.mjs';
-import { zcamV4Part } from '../build/modules/zcam-v4.mjs';
+} from '../src/modules/live-media.mjs';
+import { zcamV4Part } from '../src/modules/zcam-v4.mjs';
 import { cases as zcamCases, deltaE, errors as zcamErrors } from './ref/zcam-hdr-cases.mjs';
 
 const { PNG } = need('pngjs');

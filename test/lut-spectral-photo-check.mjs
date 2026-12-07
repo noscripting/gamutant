@@ -5,8 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
-import { lutMarkup, LUT_FORMULAS } from '../build/modules/lut.mjs';
-import { compileSpectral } from '../build/modules/spectral.mjs';
+import { lutMarkup, LUT_FORMULAS } from '../src/modules/lut.mjs';
+import { compileSpectral } from '../src/modules/spectral.mjs';
 import { LIGHTS, MATERIALS, xyz, bytes } from './vendor/v09-model.mjs';
 
 const req = createRequire(import.meta.url);

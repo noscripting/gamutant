@@ -35,30 +35,30 @@
     "./filters": "./dist/filters/filters.css",
     "./shaders": "./dist/filters/shaders.css",
     "./filters/*": "./dist/filters/*",
-    "./parts/*": "./parts/*",
+    "./parts/*": "./dist/parts/*",
     "./dist/*.css": "./dist/*.css",
     "./package.json": "./package.json",
-    "./compiler": "./compiler/index.mjs",
-    "./compiler/syntax": "./compiler/syntax.mjs",
-    "./compiler/sheet": "./compiler/sheet.mjs",
-    "./compiler/icc": "./compiler/icc.mjs",
-    "./compiler/spectral": "./compiler/spectral.mjs",
-    "./compiler/filters": "./compiler/filters.mjs",
-    "./compiler/ir": "./compiler/ir.mjs",
-    "./compiler/experimental": "./compiler/experimental.mjs"
+    "./compiler": "./dist/compiler/index.mjs",
+    "./compiler/syntax": "./dist/compiler/syntax.mjs",
+    "./compiler/sheet": "./dist/compiler/sheet.mjs",
+    "./compiler/icc": "./dist/compiler/icc.mjs",
+    "./compiler/spectral": "./dist/compiler/spectral.mjs",
+    "./compiler/filters": "./dist/compiler/filters.mjs",
+    "./compiler/ir": "./dist/compiler/ir.mjs",
+    "./compiler/experimental": "./dist/compiler/experimental.mjs"
   },
   "files": [
     "gamutant.css",
     "dist/*.css",
     "dist/fn/*.css",
-    "parts/*.css",
+    "dist/parts/*.css",
     "dist/filters/*.css",
     "dist/filters/*.svg",
     "README.md",
     "TUTORIAL.md",
     "LICENSE",
     "LICENSE-THIRD-PARTY",
-    "compiler/*.mjs"
+    "dist/compiler/*.mjs"
   ],
   "peerDependencies": {
     "@csstools/css-tokenizer": "^4.0.0",
@@ -85,7 +85,7 @@
     }
   },
   "scripts": {
-    "build": "node build/build.mjs && node build/parts.mjs && node build/build-compiler.mjs",
+    "build": "node src/build.mjs && node src/parts.mjs && node src/build-compiler.mjs",
     "browsers": "node test/browsers.mjs",
     "test": "node test/run.mjs"
   },

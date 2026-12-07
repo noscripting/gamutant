@@ -27,7 +27,7 @@ import { withFunctions } from './ref/classes.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 const baseCss = process.env.SHEET
   ? readFileSync(process.env.SHEET, 'utf8')
-  : `${readFileSync(new URL('../gamutant.css', import.meta.url), 'utf8')}\n${readFileSync(new URL('../parts/palette-step.css', import.meta.url), 'utf8')}`;
+  : `${readFileSync(new URL('../gamutant.css', import.meta.url), 'utf8')}\n${readFileSync(new URL('../dist/parts/palette-step.css', import.meta.url), 'utf8')}`;
 const fnCss = withFunctions(baseCss);
 const N = +(process.argv[2] ?? (process.env.QUICK ? 20 : 60));
 let seed = 10579; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;

@@ -14,8 +14,8 @@ import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { launch, pick, runEngines } from './engines.mjs';
-import { compile } from '../build/syntax.mjs';
-import { makeCubeText } from '../build/modules/lut.mjs';
+import { compile } from '../src/syntax.mjs';
+import { makeCubeText } from '../src/modules/lut.mjs';
 import { winner, rgba } from './contrast-color-check.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 
@@ -124,7 +124,7 @@ const refusedRight = no.filter(([call, why]) => { const r = compile(`a { color: 
 say(refusedRight.length === no.length, `${refusedRight.length} of ${no.length} calls outside what the parts do are refused with their reason and left as written${refusedRight.length === no.length ? '' : ': not ' + no.filter((x) => !refusedRight.includes(x)).map((x) => x[0]).join('; ')}`);
 
 // --- the browsers -------------------------------------------------------------------------------------------------
-const partsCss = ['color-mix', 'device-cmyk', 'hdr-color'].map((p) => readFileSync(new URL(`../parts/${p}.css`, import.meta.url), 'utf8')).join('\n');
+const partsCss = ['color-mix', 'device-cmyk', 'hdr-color'].map((p) => readFileSync(new URL(`../dist/parts/${p}.css`, import.meta.url), 'utf8')).join('\n');
 const body = `<b id="canvas" style="background: Canvas"></b>${cases.map((_, i) => `<i class="c${i}"></i>`).join('')}
 ${twins.map((t, i) => `<u class="t${i}" style="${t.on ?? ''}"></u><s class="${t.cls}" style="${t.on ?? ''} ${t.style} color: var(--gamut-out)"></s>`).join('')}
 <i class="live" id="live"></i><i class="two" id="two"></i><i class="pair-a pair-b" id="pair"></i><i class="three" id="three"></i>
@@ -205,7 +205,7 @@ say(fitBuilt.refused.length === 0 && !/--gamut-fit-screen\(/.test(fitBuilt.css) 
 const oneFit = compile('.a { color: --gamut-fit-screen(oklch(0.7 0.35 150)); }').css;
 console.log(`     bytes for one --gamut-fit-screen() call: ${oneFit.length} (${gzipSync(oneFit).length} gzipped)`);
 
-const fitPartCss = readFileSync(new URL('../parts/fit-screen.css', import.meta.url), 'utf8');
+const fitPartCss = readFileSync(new URL('../dist/parts/fit-screen.css', import.meta.url), 'utf8');
 const fitBody = `${fitCases.map((c, i) => `<div style="--gamut-target:${c.target};--gamut-method:${c.method}"><i class="f${i}"></i><s class="gamut-fit-screen" style="--gamut-in:${c.col};color:var(--gamut-out)"></s></div>`).join('')}
 <i class="f-dup-a" id="fda"></i><i class="f-dup-b" id="fdb"></i><i class="f-scr" id="fscr"></i>
 <i class="f-brand" id="fbr"></i><i class="f-local" id="floc"></i><i class="f-cc" id="fcc"></i>
@@ -347,7 +347,7 @@ const slowSizes = [
 console.log(`     bytes for one call: ${slowSizes.join(', ')}`);
 
 const slowPartsCss = ['readable-text', 'palette-step', 'color-mix', 'fit-gradient']
-  .map((p) => readFileSync(new URL(`../parts/${p}.css`, import.meta.url), 'utf8')).join('\n');
+  .map((p) => readFileSync(new URL(`../dist/parts/${p}.css`, import.meta.url), 'utf8')).join('\n');
 const slowBody = `
 ${rtCases.map((c, i) => `<div class="rt-pair"><i class="rt${i}"></i><s class="gamut-readable-text" style="${c.style} color: var(--gamut-text)"></s></div>`).join('')}
 ${palCases.map((c, i) => `<div class="pl-pair" style="--gamut-in: ${c.seed}"><i class="pl${i}"></i><s class="gamut-palette-step" style="${c.style} color: var(--gamut-out)"></s></div>`).join('')}
@@ -488,7 +488,7 @@ await eachEngine(async ({ name, p, log }) => {
 });
 
 // --- Standalone compiler bundle exports (0-browser) -------------------------------------------------------------
-const compilerMod = await import(new URL('../compiler/index.mjs', import.meta.url));
+const compilerMod = await import(new URL('../dist/compiler/index.mjs', import.meta.url));
 const cube17 = makeCubeText('cine', 17);
 const parsed17 = compilerMod.parseCube(cube17);
 const tetraEval = compilerMod.evalCubeTetra(parsed17, [0.5, 0.25, 0.75]);

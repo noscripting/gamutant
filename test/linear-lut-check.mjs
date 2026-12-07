@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { open, pick, runEngines } from './engines.mjs';
-import { compileLinearLut, linearLutPart, linearLutRows } from '../build/modules/linear-lut.mjs';
+import { compileLinearLut, linearLutPart, linearLutRows } from '../src/modules/linear-lut.mjs';
 
 const rgb = Array.from({length:256}, (_,i)=>[i,(i*37)%256,(255-i*7)&255]);
 const wide = rgb.map((_,i)=>[(i%16)/16,((i%33)-16)/8,((i*7%33)-16)/8]);
