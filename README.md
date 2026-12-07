@@ -25,18 +25,7 @@ Or link it from a CDN. This page fits an orange to the screen:
 "></div>
 ```
 
-`gamutant.css` is the core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`). Five other sheets under `dist/` hold the rest, `dist/all.css` holds all 46 parts in one file, and `dist/fn.css` adds the `@function` forms:
-
-| Sheet | Parts | Bytes | Brotli 11 | `@property` | Fonts | gzip -9 |
-| --- | --- | --: | --: | --: | --: | --: |
-| `gamutant.css` | `.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe` | 45,890 | 5,996 | 14 | 0 | 6,963 |
-| `dist/spaces.css` | `.gamut-okhsl`, `.gamut-okhsv`, `.gamut-okhsl-from`, `.gamut-device-cmyk`, `.gamut-icc-cmyk`, `.gamut-adapt`, `.gamut-hdr-color`, `.gamut-bt2390-pq`, `.gamut-rec2100-pq`, `.gamut-rec2100-hlg`, `.gamut-rec2100-linear`, `.gamut-jzazbz`, `.gamut-jzczhz`, `.gamut-ictcp`, `.gamut-alpha`, `.gamut-color-equal`, `.gamut-light-dark` | 33,654 | 5,312 | 17 | 0 | 5,977 |
-| `dist/mix.css` | `.gamut-fit-gradient`, `.gamut-color-mix`, `.gamut-color-interpolate`, `.gamut-color-layers`, `.gamut-palette-step`, `.gamut-hct` | 75,008 | 7,752 | 39 | 0 | 9,414 |
-| `dist/analysis.css` | `.gamut-minde-3d`, `.gamut-ciede2000-fit`, `.gamut-color-extract`, `.gamut-extract-24`, `.gamut-delta-e` | 74,431 | 8,201 | 27 | 0 | 10,172 |
-| `dist/contrast.css` | `.gamut-readable-text`, `.gamut-contrast-color`, `.gamut-contrast-score`, `.gamut-apca-text`, `.gamut-wcag-cvd`, `.gamut-theme-solve`, `.gamut-brand-repair`, `.gamut-cvd-sim` | 40,637 | 4,507 | 17 | 0 | 5,050 |
-| `dist/spectral.css` | `.gamut-paint-unmix`, `.gamut-spectral-mix`, `.gamut-relight`, `.gamut-kelvin`, `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak` | 31,137 | 3,785 | 14 | 0 | 4,459 |
-| `dist/all.css` | every part | 292,514 | 30,448 | 87 | 0 | 37,661 |
-| `dist/fn.css` | opt-in CSS `@function` add-on (`--gamut-*()`) | 165,430 | 19,922 | 0 | 0 | 23,670 |
+`gamutant.css` is the core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`). Five split sheets under `dist/` hold the rest (`spaces.css`, `mix.css`, `analysis.css`, `contrast.css`, `spectral.css`), `dist/all.css` combines all 46 parts, and `dist/fn.css` adds the `@function` forms.
 
 A page with text that must read on a fitted color links two:
 
@@ -653,17 +642,13 @@ Color of a blackbody at `--gamut-temp` (1,000 to 25,000 K, default 6500) with `-
 
 ### SVG and CSS filters (`dist/filters/`)
 
-Filters for images and video live under `dist/filters/` (`import "gamutant.css/filters";` or link `dist/filters/filters.css`) with three `<svg>` sprites: [dist/filters/photo.svg](dist/filters/photo.svg), [dist/filters/dither.svg](dist/filters/dither.svg) and [dist/filters/grade-live.svg](dist/filters/grade-live.svg).
+Image and video filters live under `dist/filters/`. Link `dist/filters/filters.css` (`import "gamutant.css/filters"`) beside the `<svg>` sprite you need: [dist/filters/photo.svg](dist/filters/photo.svg) for tone mapping, white balance, daltonization and soft-proofing; [dist/filters/dither.svg](dist/filters/dither.svg) for Bayer dither and CMY halftone; or [dist/filters/grade-live.svg](dist/filters/grade-live.svg) for live matrix grading and relighting. For pure-CSS image grading with no SVG, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`).
 
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.2/dist/filters/filters.css">
 ```
 
-- **Photo and accessibility (`dist/filters/photo.svg`)**: `.gamut-photoreceptor`, `.gamut-detail-pyramid`, `.gamut-film-kodak`, `.gamut-scielab-diff`, `.gamut-video-caption` (with `.gamut-video-caption-ink`), `.gamut-daltonize` (`.gamut-daltonize-protan`, `.gamut-daltonize-tritan`), `.gamut-pigment-glaze` (`--gamut-glaze`), `.gamut-soft-proof` / `.gamut-soft-proof-warn` (`--gamut-proof-warn`), `.gamut-white-balance` (`.gamut-white-balance-tungsten`, `.gamut-white-balance-warm`, `.gamut-white-balance-cloudy`, `.gamut-white-balance-shade`), `.gamut-aces-tone` (`.gamut-aces-tone-low`, `.gamut-aces-tone-high`), `.gamut-split-tone` (`--gamut-shadows`, `--gamut-highlights`), `.gamut-shadow-lift` / `.gamut-shadow-lift-highlight`, `.gamut-vibrance` (`.gamut-vibrance-strong`, `.gamut-vibrance-muted`), `.gamut-dehaze`, `.gamut-luma-curve` / `.gamut-luma-curve-tint` (`--gamut-tint`), `.gamut-false-color`.
-- **Halftone and dithering (`dist/filters/dither.svg`)**: `.gamut-dither` (8×8 Bayer dither) and `.gamut-dither-halftone` (CMY halftone).
-- **Live matrix grading and relighting (`dist/filters/grade-live.svg`)**: `.gamut-grade-live` (`--gamut-grade-row-r`, `--gamut-grade-row-g`, `--gamut-grade-row-b`, `--gamut-gain`), `.gamut-affine-live` (`--gamut-m00`, `--gamut-m01`, `--gamut-m02`, `--gamut-m10`, `--gamut-m11`, `--gamut-m12`, `--gamut-m20`, `--gamut-m21`, `--gamut-m22`, `--gamut-b0`, `--gamut-b1`, `--gamut-b2`), and `.gamut-relight-live` (`--gamut-light-az`, `--gamut-light-el`, `--gamut-light-r`, `--gamut-light-g`, `--gamut-light-b`).
-- **CSS shaders without SVG (`dist/filters/shaders.css`)**: link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img` to an image URL, and add `.gamut-css-gain` (`--gamut-gain`, `--gamut-gain-r`, `--gamut-gain-g`, `--gamut-gain-b`), `.gamut-css-grade` (`--gamut-bias`, `--gamut-bias-r`, `--gamut-bias-g`, `--gamut-bias-b`), `.gamut-css-split-tone` (`--gamut-shadows`, `--gamut-highlights`, `--gamut-split-amt`), `.gamut-css-tint` (`--gamut-tint`), `.gamut-css-vibrance` (`--gamut-vibrance`), `.gamut-css-desat` (`--gamut-desat`), `.gamut-css-hue`, `.gamut-css-overlay`, `.gamut-css-hard-light`, `.gamut-css-grade-full` (`--gamut-mask-alpha`), or `.gamut-css-swizzle-g`.
-- **Scoping**: set filter inputs on an ancestor shared by the `<svg>` sprite and the filtered element so `<feFlood>` inherits them. To namespace filter IDs across multiple roots or Shadow DOM, generate matching pairs with `filtersSvg({ group, idPrefix })` and `filtersCss({ group, idPrefix })` from `gamutant.css/compiler/filters`.
+Set filter custom properties on an ancestor shared by the `<svg>` sprite and the filtered element so `<feFlood>` inherits them. To namespace filter IDs across multiple roots or Shadow DOM, generate matching pairs with `filtersSvg({ group, idPrefix })` and `filtersCss({ group, idPrefix })` from `gamutant.css/compiler/filters`.
 
 ## Browsers
 
