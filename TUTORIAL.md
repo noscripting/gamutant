@@ -4,13 +4,13 @@ You build one page: a vivid green fitted to the screen, text that reads on it, a
 
 ## Before you start
 
-- A browser. This page is checked in Chrome 155, WebKit 26.4 and Firefox 159.
-- `gamutant.css` from this repository, in a new folder.
+- A browser. This page is checked in Chrome 158, WebKit 26.4 and Firefox 161.
+- `gamutant.css`, `gamutant-contrast.css` and `gamutant-mix.css` from this repository, in a new folder: the core fits colors, the second picks text colors, the third has the tones.
 - A new file in that folder, `page.html`.
 
-## 1. Link the sheet
+## 1. Link the sheets
 
-Write the page's start, with the sheet linked and a few styles of your own:
+Write the page's start, with the sheets linked and a few styles of your own:
 
 ```html
 <!doctype html>
@@ -18,12 +18,14 @@ Write the page's start, with the sheet linked and a few styles of your own:
 <meta charset="utf-8">
 <title>A green that fits</title>
 <link rel="stylesheet" href="gamutant.css">
+<link rel="stylesheet" href="gamutant-contrast.css">
+<link rel="stylesheet" href="gamutant-mix.css">
 <style>
   body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem; }
 </style>
 ```
 
-Open it in the browser. The page is empty: the sheet does nothing until an element asks for a part by its class.
+Open it in the browser. The page is empty: the sheets do nothing until an element asks for a part by its class.
 
 ## 2. Fit a vivid color to the screen
 
@@ -103,6 +105,8 @@ The whole page, as it ends:
 <meta charset="utf-8">
 <title>A green that fits</title>
 <link rel="stylesheet" href="gamutant.css">
+<link rel="stylesheet" href="gamutant-contrast.css">
+<link rel="stylesheet" href="gamutant-mix.css">
 <style>
   :root { --gamut-target: srgb; }
   body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem; }
@@ -122,6 +126,58 @@ The whole page, as it ends:
 
 Reload. The box is `#00C248` and the five tones the same on every screen. Read in script, `getComputedStyle()` gives the box's color in linear light, `color(srgb-linear …)`: the same color, written another way, not a hex. The text is worked out for the screen it is on, so it could differ on a wide-gamut one; here it is `#004815` on an sRGB screen and on a Display P3 one alike.
 
+## 6. Read a color channel as a number in 0 frames
+
+`.gamut-color-extract` reads every channel of a color to 24 bits in style alone (`parts/color-extract.css`, 7.2 KB gzipped). When you only need one channel as a number (for a bar width, an opacity, or a layout rule) and want a ~20-line companion with zero `@container style()` rules, `shape-outside` + anchor positioning + `100cqw / 1px` extracts any channel to 13 bits in 0 frames and updates synchronously when `--c` changes (checked in Chrome 158, WebKit 26.4 and Firefox 161):
+
+```html
+<style>
+  @property --c  { syntax: '<color>';  inherits: true; initial-value: #00C248; }
+  @property --hi { syntax: '<number>'; inherits: true; initial-value: -1; }
+  @property --l  { syntax: '<number>'; inherits: true; initial-value: -1; }
+  .bit { position: relative; width: 300px; height: 20px; }
+  .src { position: relative; width: 300px; height: 20px; font-size: 0; line-height: 20px; }
+  .src::before { content: ""; float: left; width: 256px; height: 20px; shape-image-threshold: 0.5; }
+  .hi > .src::before {
+    shape-outside: linear-gradient(to right,
+      oklab(from var(--c) 0 0 0 / calc(0.5 + 0.5 * (round(down, l * 32) + 0.5) / 32)),
+      oklab(from var(--c) 0 0 0 / calc(0.5 * (round(down, l * 32) + 0.5) / 32)));
+  }
+  .lo > .src::before {
+    shape-outside: linear-gradient(to right,
+      oklab(from var(--c) 0 0 0 / calc(0.5 + 0.5 * mod(l * 32, 1))),
+      oklab(from var(--c) 0 0 0 / calc(0.5 * mod(l * 32, 1))));
+  }
+  .hi > .src::after { content: ""; display: inline-block; width: 1px; height: 1px; vertical-align: top; anchor-name: --tok-h; }
+  .lo > .src::after { content: ""; display: inline-block; width: 1px; height: 1px; vertical-align: top; anchor-name: --tok-l; }
+  .pos { position: absolute; position-area: left; width: 100%; height: 1px; }
+  .hi > .pos { position-anchor: --tok-h; }
+  .lo > .pos { position-anchor: --tok-l; }
+  .cq { width: 100%; height: 1px; container-type: inline-size; }
+  .hi-val { --hi: calc(100cqw / 1px); }
+  .l-out { --l: calc((round(down, round(var(--hi)) / 8) + round(100cqw / 1px) / 256) / 32); }
+</style>
+<div style="--c: #00C248">
+  <div class="bit hi"><div class="src"></div><div class="pos"><div class="cq"><div class="hi-val">
+    <div class="bit lo"><div class="src"></div><div class="pos"><div class="cq"><i class="l-out"></i></div></div></div>
+  </div></div></div></div>
+</div>
+```
+
+On `#00C248`, `.l-out` computes `--l` to `0.709` (OkLab lightness); changing `--c` to `#004815` updates `--l` synchronously to `0.350` in the same frame.
+
+## 7. Compose stages on one element, call `@function`s, or grade an image
+
+`gamutant.css` also includes `.gamut-pipe`, which chains up to four stages on one element across all three engines using `@layer` slots (`.gamut-s1-*` through `.gamut-s4-*`) with zero wrapper markup and zero `@function` calls:
+
+```html
+<button class="gamut-pipe gamut-s1-adapt-d50 gamut-s2-fit-srgb gamut-s3-readable-text"
+        style="--gamut-in: oklch(0.75 0.35 145); background: var(--gamut-pipe-out); color: var(--gamut-text)">
+  Adapted, fitted, readable
+</button>
+```
+
+Where native CSS `@function` parses, link `fn/gamutant-fn.css` (`import "gamutant.css/fn"`) to call any of the 41 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
 
 ## Next
 

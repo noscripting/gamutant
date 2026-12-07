@@ -1,6 +1,8 @@
-/*! gamutant.css 0.0.1, light-dark.css: the light-dark part alone
+/*! gamutant.css 0.0.2, light-dark.css: the light-dark part alone
    SPDX-License-Identifier: MIT */
-@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }
-@property --gamut-light { syntax: '<color>'; inherits: true; initial-value: transparent; }
-@property --gamut-dark { syntax: '<color>'; inherits: true; initial-value: transparent; }
-.gamut-light-dark { --gamut-out: light-dark(var(--gamut-light), var(--gamut-dark)); }
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut-dark{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --gamut-light{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@layer gamutant{
+.gamut-light-dark{--gamut-out:light-dark(var(--gamut-light),var(--gamut-dark))}}

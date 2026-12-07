@@ -1,0 +1,67 @@
+/*! gamutant.css 0.0.2, pipe.css: the pipe part alone
+   SPDX-License-Identifier: MIT
+   Copyright (c) 2021 Lea Verou, Chris Lilley
+   Its css and ray-trace methods follow Color.js 0.7.1's (MIT), and its targets' constants are computed with it
+   Their licences are in LICENSE-THIRD-PARTY. */
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut--p2{syntax:'<color>';inherits:false;initial-value:transparent}
+@property --gamut-text{syntax:'<color>';inherits:true;initial-value:black}
+@property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --gamut-pipe-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@layer gamutant-s1{
+.gamut-s1-fit-srgb{--gamut--p1:color(from color-mix(in srgb,color(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from var(--gamut--cbg) var(--gamut--cbi)) l a b/calc(alpha + .25*var(--gamut--caa))) l a b/calc(alpha + .125*var(--gamut--caa))) l a b/calc(alpha + .0625*var(--gamut--caa))) l a b/calc(alpha + .03125*var(--gamut--caa))) l a b/calc(alpha + .015625*var(--gamut--caa))) l a b/calc(alpha + .0078125*var(--gamut--caa))) l a b/calc(alpha + .0039063*var(--gamut--caa))) var(--gamut--cbj)) srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none),color(from var(--gamut--cbg) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1))}
+.gamut-s1-readable-text{--gamut--cbk:var(--gamut--cbg)}
+.gamut-s1-tint{--gamut--p1:color-mix(white var(--gamut--c5),var(--gamut--cbg))}
+.gamut-s1-shade{--gamut--p1:color-mix(black var(--gamut--c5),var(--gamut--cbg))}
+.gamut-s1-alpha{--gamut--c6:var(--gamut--cbb)}
+.gamut-s1-cvd-deutan{--gamut--c6:var(--gamut--ca8)}
+.gamut-s1-cvd-protan{--gamut--c6:var(--gamut--ca9)}
+.gamut-s1-cvd-tritan{--gamut--c6:var(--gamut--cba)}
+.gamut-s1-adapt-d50{--gamut--c6:var(--gamut--cbc)}
+.gamut-s1-adapt-a{--gamut--c6:var(--gamut--cbd)}
+.gamut-s1-relight-a{--gamut--c6:var(--gamut--cbe)}
+.gamut-s1-relight-fl11{--gamut--c6:var(--gamut--cbf)}}
+@layer gamutant-s2{
+.gamut-s2-fit-srgb{--gamut--p2:color(from color-mix(in srgb,color(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from var(--gamut--p1) var(--gamut--cbi)) l a b/calc(alpha + .25*var(--gamut--caa))) l a b/calc(alpha + .125*var(--gamut--caa))) l a b/calc(alpha + .0625*var(--gamut--caa))) l a b/calc(alpha + .03125*var(--gamut--caa))) l a b/calc(alpha + .015625*var(--gamut--caa))) l a b/calc(alpha + .0078125*var(--gamut--caa))) l a b/calc(alpha + .0039063*var(--gamut--caa))) var(--gamut--cbj)) srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none),color(from var(--gamut--p1) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1))}
+.gamut-s2-readable-text{--gamut--cbk:var(--gamut--p1)}
+.gamut-s2-tint{--gamut--p2:color-mix(white var(--gamut--c5),var(--gamut--p1))}
+.gamut-s2-shade{--gamut--p2:color-mix(black var(--gamut--c5),var(--gamut--p1))}
+.gamut-s2-alpha{--gamut--c7:var(--gamut--cbb)}
+.gamut-s2-cvd-deutan{--gamut--c7:var(--gamut--ca8)}
+.gamut-s2-cvd-protan{--gamut--c7:var(--gamut--ca9)}
+.gamut-s2-cvd-tritan{--gamut--c7:var(--gamut--cba)}
+.gamut-s2-adapt-d50{--gamut--c7:var(--gamut--cbc)}
+.gamut-s2-adapt-a{--gamut--c7:var(--gamut--cbd)}
+.gamut-s2-relight-a{--gamut--c7:var(--gamut--cbe)}
+.gamut-s2-relight-fl11{--gamut--c7:var(--gamut--cbf)}}
+@layer gamutant-s3{
+.gamut-s3-fit-srgb{--gamut--p3:color(from color-mix(in srgb,color(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from var(--gamut--p2) var(--gamut--cbi)) l a b/calc(alpha + .25*var(--gamut--caa))) l a b/calc(alpha + .125*var(--gamut--caa))) l a b/calc(alpha + .0625*var(--gamut--caa))) l a b/calc(alpha + .03125*var(--gamut--caa))) l a b/calc(alpha + .015625*var(--gamut--caa))) l a b/calc(alpha + .0078125*var(--gamut--caa))) l a b/calc(alpha + .0039063*var(--gamut--caa))) var(--gamut--cbj)) srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none),color(from var(--gamut--p2) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1))}
+.gamut-s3-readable-text{--gamut--cbk:var(--gamut--p2)}
+.gamut-s3-tint{--gamut--p3:color-mix(white var(--gamut--c5),var(--gamut--p2))}
+.gamut-s3-shade{--gamut--p3:color-mix(black var(--gamut--c5),var(--gamut--p2))}
+.gamut-s3-alpha{--gamut--c8:var(--gamut--cbb)}
+.gamut-s3-cvd-deutan{--gamut--c8:var(--gamut--ca8)}
+.gamut-s3-cvd-protan{--gamut--c8:var(--gamut--ca9)}
+.gamut-s3-cvd-tritan{--gamut--c8:var(--gamut--cba)}
+.gamut-s3-adapt-d50{--gamut--c8:var(--gamut--cbc)}
+.gamut-s3-adapt-a{--gamut--c8:var(--gamut--cbd)}
+.gamut-s3-relight-a{--gamut--c8:var(--gamut--cbe)}
+.gamut-s3-relight-fl11{--gamut--c8:var(--gamut--cbf)}}
+@layer gamutant-s4{
+.gamut-s4-fit-srgb{--gamut--cbh:color(from color-mix(in srgb,color(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from oklab(from var(--gamut--p3) var(--gamut--cbi)) l a b/calc(alpha + .25*var(--gamut--caa))) l a b/calc(alpha + .125*var(--gamut--caa))) l a b/calc(alpha + .0625*var(--gamut--caa))) l a b/calc(alpha + .03125*var(--gamut--caa))) l a b/calc(alpha + .015625*var(--gamut--caa))) l a b/calc(alpha + .0078125*var(--gamut--caa))) l a b/calc(alpha + .0039063*var(--gamut--caa))) var(--gamut--cbj)) srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none),color(from var(--gamut--p3) srgb none none none/calc(.5 + alpha/2))) srgb r g b/calc(2*alpha - 1))}
+.gamut-s4-readable-text{--gamut--cbk:var(--gamut--p3)}
+.gamut-s4-tint{--gamut--cbh:color-mix(white var(--gamut--c5),var(--gamut--p3))}
+.gamut-s4-shade{--gamut--cbh:color-mix(black var(--gamut--c5),var(--gamut--p3))}
+.gamut-s4-alpha{--gamut--c9:var(--gamut--cbb)}
+.gamut-s4-cvd-deutan{--gamut--c9:var(--gamut--ca8)}
+.gamut-s4-cvd-protan{--gamut--c9:var(--gamut--ca9)}
+.gamut-s4-cvd-tritan{--gamut--c9:var(--gamut--cba)}
+.gamut-s4-adapt-d50{--gamut--c9:var(--gamut--cbc)}
+.gamut-s4-adapt-a{--gamut--c9:var(--gamut--cbd)}
+.gamut-s4-relight-a{--gamut--c9:var(--gamut--cbe)}
+.gamut-s4-relight-fl11{--gamut--c9:var(--gamut--cbf)}}
+@layer gamutant{
+.gamut-pipe{--gamut--c4:clamp(0,var(--gamut-severity,1),1);--gamut--c5:var(--gamut-pipe-amount,20%);--gamut--ca8:srgb-linear clamp(0,r + var(--gamut--c4)*(.8606*(g - r) - .228*(b - r)),1) clamp(0,g + var(--gamut--c4)*(.2801*(r - g) + .04741*(b - g)),1) clamp(0,b + var(--gamut--c4)*(-.01182*(r - b) + .04294*(g - b)),1)/alpha;--gamut--ca9:srgb-linear clamp(0,r + var(--gamut--c4)*(1.053*(g - r) - .2049*(b - r)),1) clamp(0,g + var(--gamut--c4)*(.1145*(r - g) + .09922*(b - g)),1) clamp(0,b + var(--gamut--c4)*(-.003882*(r - b) - .04812*(g - b)),1)/alpha;--gamut--cba:srgb-linear clamp(0,r + var(--gamut--c4)*(-.07675*(g - r) - .1788*(b - r)),1) clamp(0,g + var(--gamut--c4)*(-.07841*(r - g) + .1476*(b - g)),1) clamp(0,b + var(--gamut--c4)*(.004733*(r - b) + .6914*(g - b)),1)/alpha;--gamut--cbb:srgb-linear r g b/var(--gamut-alpha-value,alpha);--gamut--cbc:xyz-d65 calc(1.0479*x + .0229*y - .0502*z) calc(.0296*x + .9904*y - .0171*z) calc(-.0092*x + .0151*y + .7519*z)/alpha;--gamut--cbd:xyz-d65 calc(1.2165*x + .111*y - .155*z) calc(.1534*x + .9152*y - .056*z) calc(-.0239*x + .0359*y + .3147*z)/alpha;--gamut--cbe:xyz-d65 calc(1.4166*x - .32532*y - .06488*z) calc(.2473*x + .79877*y - .03105*z) calc(.01643*x + .0012*y + .98456*z)/alpha;--gamut--cbf:xyz-d65 calc(1.3326*x - .2712*y - .0412*z) calc(.1896*x + .8528*y - .0303*z) calc(.0432*x - .0824*y + 1.038*z)/alpha;--gamut--cbg:var(--gamut-pipe-in,var(--gamut-in,var(--gamut-out)));--gamut--cbh:color(from var(--gamut--p3) var(--gamut--c9,srgb-linear r g b/alpha));--gamut--p1:color(from var(--gamut--cbg) var(--gamut--c6,srgb-linear r g b/alpha));--gamut--p2:color(from var(--gamut--p1) var(--gamut--c7,srgb-linear r g b/alpha));--gamut--p3:color(from var(--gamut--p2) var(--gamut--c8,srgb-linear r g b/alpha));--gamut-pipe-out:var(--gamut--cbh)}
+.gamut-pipe.gamut-pipe-from-out{--gamut--cbg:var(--gamut-out)}
+.gamut-s1-fit-srgb,.gamut-s2-fit-srgb,.gamut-s3-fit-srgb,.gamut-s4-fit-srgb{--gamut--caa:(2*sign(max(0,.50002 - max(abs(4.0767*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b) - 3.3077*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b) + .23097*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b) - .5),abs(-1.2684*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b) + 2.6098*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b) - .34132*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b) - .5),abs(-.0041961*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b)*max(0,l + .39634*alpha*a + .2158*alpha*b) - .70342*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b)*max(0,l - .10556*alpha*a - .063854*alpha*b) + 1.7076*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b)*max(0,l - .089484*alpha*a - 1.2915*alpha*b) - .5)))) - 1);--gamut--cbi:clamp(0,l,1) calc(a*max(0,sign(l*(1 - l)))) calc(b*max(0,sign(l*(1 - l))))/.5;--gamut--cbj:l calc(a*min(1,alpha + .0039063*max(0,var(--gamut--caa)))) calc(b*min(1,alpha + .0039063*max(0,var(--gamut--caa))))/1}
+.gamut-s1-readable-text,.gamut-s2-readable-text,.gamut-s3-readable-text,.gamut-s4-readable-text{--gamut-text:color(from color(from color(from color(from color(from color(from var(--gamut--cbk) srgb calc(round(clamp(0,r,1)*255)/255) calc(round(clamp(0,g,1)*255)/255) calc(round(clamp(0,b,1)*255)/255)) srgb-linear r g b/calc(.2126*r + .7152*g + .0722*b)) srgb-linear r g b/calc(.5 + (max(0,sign(.17913 - alpha)) - .5)*min(1,(max(1,var(--gamut-ratio,4.5)) - 1)*(alpha + .05)/max(1e-6,max(0,sign(.17913 - alpha))*(1 - alpha) + (1 - max(0,sign(.17913 - alpha)))*max(1,var(--gamut-ratio,4.5))*alpha)))) srgb-linear calc(r + (max(0,sign(alpha - .5)) - r)*abs(2*alpha - 1)) calc(g + (max(0,sign(alpha - .5)) - g)*abs(2*alpha - 1)) calc(b + (max(0,sign(alpha - .5)) - b)*abs(2*alpha - 1))/calc(.375 + .125*sign(alpha - .5))) xyz-d65 x y z/alpha) srgb calc(clamp(0,round(down,r*255 + (alpha - .25)*4),255)/255) calc(clamp(0,round(down,g*255 + (alpha - .25)*4),255)/255) calc(clamp(0,round(down,b*255 + (alpha - .25)*4),255)/255)/1)}}

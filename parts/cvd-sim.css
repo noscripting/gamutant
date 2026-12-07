@@ -1,0 +1,16 @@
+/*! gamutant.css 0.0.2, cvd-sim.css: the cvd-sim part alone
+   SPDX-License-Identifier: MIT */
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@layer gamutant{
+.gamut-cvd-sim{--gamut--ko:clamp(0,var(--gamut-severity,1),1);--gamut--kp:clamp(0,r + var(--gamut--ko)*(-.84771*r + 1.0526*g - .20487*b),1) clamp(0,g + var(--gamut--ko)*(.1145*r - .21372*g + .099216*b),1) clamp(0,b + var(--gamut--ko)*(-.003882*r - .048116*g + .051998*b),1)/alpha;--gamut--kq:clamp(0,r + var(--gamut--ko)*(-.63268*r + .86065*g - .22797*b),1) clamp(0,g + var(--gamut--ko)*(.28008*r - .3275*g + .047413*b),1) clamp(0,b + var(--gamut--ko)*(-.01182*r + .04294*g - .031119*b),1)/alpha;--gamut--kr:clamp(0,r + var(--gamut--ko)*(.25553*r - .076749*g - .17878*b),1) clamp(0,g + var(--gamut--ko)*(-.078411*r - .069191*g + .1476*b),1) clamp(0,b + var(--gamut--ko)*(.004733*r + .69137*g - .6961*b),1)/alpha}
+.gamut-cvd-sim{--gamut--ks:var(--gamut--kq);--gamut-out:color(from var(--gamut-in,black) srgb-linear var(--gamut--ks))}
+@container style(--gamut-cvd:deutan){
+.gamut-cvd-sim{--gamut--ks:var(--gamut--kq)}}
+@container style(--gamut-cvd:protan){
+.gamut-cvd-sim{--gamut--ks:var(--gamut--kp)}}
+@container style(--gamut-cvd:tritan){
+.gamut-cvd-sim{--gamut--ks:var(--gamut--kr)}}
+.gamut-cvd-sim-protan{--gamut--ks:var(--gamut--kp)}
+.gamut-cvd-sim-tritan{--gamut--ks:var(--gamut--kr)}
+.gamut-cvd-sim-deutan{--gamut--ks:var(--gamut--kq)}}

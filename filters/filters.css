@@ -1,0 +1,25 @@
+/*! gamutant.css 0.0.2, filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)
+   SPDX-License-Identifier: MIT
+   Include the matching SVG sprite (filters/photo.svg, filters/dither.svg, or filters/grade-live.svg) in the document. */
+@layer gamutant{
+.gamut-grade-live{filter:url(#gamut-grade-live-filter)}
+.gamut-affine-live{filter:url(#gamut-affine-live-filter)}
+.gamut-relight-live{filter:url(#gamut-relight-live-filter)}
+.gamut-photoreceptor{filter:url(#gamut-photoreceptor-f);transform:translateZ(0)}
+.gamut-detail-pyramid{filter:url(#gamut-detail-pyramid-f);transform:translateZ(0)}
+.gamut-film-kodak{filter:url(#gamut-film-kodak-f);transform:translateZ(0)}
+.gamut-scielab-diff{display:grid;isolation:isolate;filter:url(#gamut-scielab-heat);transform:translateZ(0)}.gamut-scielab-diff>*{grid-area:1/1;filter:url(#gamut-scielab-op);transform:translateZ(0)}.gamut-scielab-diff>:last-child{mix-blend-mode:difference}
+.gamut-video-caption{display:inline-grid;position:relative;isolation:isolate}.gamut-video-caption>:first-child{display:block;filter:url(#gamut-video-caption-f);transform:translateZ(0)}.gamut-video-caption-ink{position:absolute;inset:8%;display:grid;place-items:center;color:white;mix-blend-mode:difference}
+.gamut-daltonize,.gamut-daltonize-deutan{filter:url(#gamut-daltonize-deutan);transform:translateZ(0)}.gamut-daltonize-protan{filter:url(#gamut-daltonize-protan);transform:translateZ(0)}.gamut-daltonize-tritan{filter:url(#gamut-daltonize-tritan);transform:translateZ(0)}
+.gamut-pigment-glaze{filter:url(#gamut-pigment-glaze-f);transform:translateZ(0)}
+.gamut-soft-proof{filter:url(#gamut-soft-proof-f);transform:translateZ(0)}.gamut-soft-proof-warn{filter:url(#gamut-soft-proof-warn-f);transform:translateZ(0)}
+.gamut-white-balance,.gamut-white-balance-tungsten{filter:url(#gamut-wb-tungsten);transform:translateZ(0)}.gamut-white-balance-warm{filter:url(#gamut-wb-warm);transform:translateZ(0)}.gamut-white-balance-cloudy{filter:url(#gamut-wb-cloudy);transform:translateZ(0)}.gamut-white-balance-shade{filter:url(#gamut-wb-shade);transform:translateZ(0)}
+.gamut-aces-tone{filter:url(#gamut-aces-mid);transform:translateZ(0)}.gamut-aces-tone-low{filter:url(#gamut-aces-low);transform:translateZ(0)}.gamut-aces-tone-high{filter:url(#gamut-aces-high);transform:translateZ(0)}
+.gamut-split-tone{filter:url(#gamut-split-tone-f);transform:translateZ(0)}
+.gamut-shadow-lift{filter:url(#gamut-shadow-lift-f);transform:translateZ(0)}.gamut-shadow-lift-highlight{filter:url(#gamut-highlight-recover-f);transform:translateZ(0)}
+.gamut-vibrance{filter:url(#gamut-vibrance-mid);transform:translateZ(0)}.gamut-vibrance-strong{filter:url(#gamut-vibrance-strong);transform:translateZ(0)}.gamut-vibrance-muted{filter:url(#gamut-vibrance-muted);transform:translateZ(0)}
+.gamut-dehaze{filter:url(#gamut-dehaze-f);transform:translateZ(0)}
+.gamut-dither{filter:url(#gamut-dither-f);transform:translateZ(0)}.gamut-dither-halftone{filter:url(#gamut-halftone-f);transform:translateZ(0)}
+.gamut-luma-curve{filter:url(#gamut-luma-curve-f);transform:translateZ(0)}.gamut-luma-curve-tint{filter:url(#gamut-tint-luma-f);transform:translateZ(0)}
+.gamut-false-color{filter:url(#gamut-false-color-f);transform:translateZ(0)}
+}

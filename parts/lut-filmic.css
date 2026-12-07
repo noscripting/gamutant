@@ -1,0 +1,13 @@
+/*! gamutant.css 0.0.2, lut-filmic.css: the lut-filmic part alone
+   SPDX-License-Identifier: MIT */
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --gamut--vn0{syntax:'<number>';inherits:false;initial-value:0}
+@property --gamut--vn1{syntax:'<number>';inherits:false;initial-value:0}
+@property --gamut--vn2{syntax:'<number>';inherits:false;initial-value:0}
+@property --gamut-lut-out-b{syntax:'<number>';inherits:true;initial-value:0}
+@property --gamut-lut-out-g{syntax:'<number>';inherits:true;initial-value:0}
+@property --gamut-lut-out-r{syntax:'<number>';inherits:true;initial-value:0}
+@layer gamutant{
+.gamut-lut-filmic{--gamut--eo:.0625;--gamut--ep:min(1 - var(--gamut--eo),round(down,var(--gamut--vn2),var(--gamut--eo)));--gamut--eq:calc(var(--gamut--ep) + var(--gamut--eo));--gamut--er:calc((var(--gamut--vn2) - var(--gamut--ep))/var(--gamut--eo));--gamut--es:min(1 - var(--gamut--eo),round(down,var(--gamut--vn1),var(--gamut--eo)));--gamut--et:calc(var(--gamut--es) + var(--gamut--eo));--gamut--eu:calc((var(--gamut--vn1) - var(--gamut--es))/var(--gamut--eo));--gamut--ev:min(1 - var(--gamut--eo),round(down,var(--gamut--vn0),var(--gamut--eo)));--gamut--ew:calc(var(--gamut--ev) + var(--gamut--eo));--gamut--ex:calc((var(--gamut--vn0) - var(--gamut--ev))/var(--gamut--eo));--gamut--vn0:clamp(0,var(--gamut-lut-b,0),1);--gamut--vn1:clamp(0,var(--gamut-lut-g,0),1);--gamut--vn2:clamp(0,var(--gamut-lut-r,0),1);--gamut-out:color(srgb var(--gamut-lut-out-r) var(--gamut-lut-out-g) var(--gamut-lut-out-b))}
+.gamut-lut-filmic{--gamut-lut-out-b:calc(.871 + .04287*var(--gamut--vn0) + (1 - var(--gamut--ex))*(.731/(var(--gamut--ev) + .5207) - .6183/(var(--gamut--ev) + .2718)) + var(--gamut--ex)*(.731/(var(--gamut--ew) + .5207) - .6183/(var(--gamut--ew) + .2718)));--gamut-lut-out-g:calc(.871 + .04287*var(--gamut--vn1) + (1 - var(--gamut--eu))*(.731/(var(--gamut--es) + .5207) - .6183/(var(--gamut--es) + .2718)) + var(--gamut--eu)*(.731/(var(--gamut--et) + .5207) - .6183/(var(--gamut--et) + .2718)));--gamut-lut-out-r:calc(.871 + .04287*var(--gamut--vn2) + (1 - var(--gamut--er))*(.731/(var(--gamut--ep) + .5207) - .6183/(var(--gamut--ep) + .2718)) + var(--gamut--er)*(.731/(var(--gamut--eq) + .5207) - .6183/(var(--gamut--eq) + .2718)))}}
