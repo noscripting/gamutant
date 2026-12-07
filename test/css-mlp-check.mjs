@@ -7,12 +7,12 @@ import {open,pick,runEngines} from './engines.mjs';
 import {compileColorMlp} from '../src/modules/css-mlp.mjs';
 import {neuralLutPart,neuralRepairPart} from '../src/modules/neural-color.mjs';
 import {compileSpectralUpsample,spectralUpsampleMarkup} from '../src/modules/spectral-upsample.mjs';
-import {evalCube,parseCube,mMulV} from './vendor/v01-icc.mjs';
-import {makeCubeText} from './vendor/v02-tensor-lut.mjs';
+import {evalCube,parseCube,mMulV} from '../src/vendor/v01-icc.mjs';
+import {makeCubeText} from '../src/vendor/v06-tensor-lut.mjs';
 import {chart} from './ref/colorchecker.mjs';
 import {daylight,observer} from './ref/daylight.mjs';
 import {spaces,gam,ungam} from './ref/methods.mjs';
-import {evaluateNet,printFeatures,invSig,polynomial,random,ok} from './vendor/v03-train-color-mlp.mjs';
+import {evaluateNet,printFeatures,invSig,polynomial,random,ok} from './vendor/v01-train-color-mlp.mjs';
 
 const axes=[0,1,2],clip=x=>Math.min(1,Math.max(0,x));
 const cssColor=(space,v)=>'color('+space+' '+v.join(' ')+')';
@@ -81,7 +81,7 @@ assert.throws(()=>compileColorMlp({layers:[{weights:[[NaN],[0],[0]]}]}),RangeErr
 if (!process.argv.includes('--node')) {
  const source=process.argv.includes('--source');
  const compiledMlps = neuralLutPart().replaceAll('.neural-lut{','.gamut-neural-lut{')+'\n'+neuralRepairPart().replaceAll('.neural-repair{','.gamut-neural-repair{');
- const css=(source?compileSpectralUpsample({neural:true}).css:readFileSync(process.env.SHEET??new URL('../dist/gamutant-all.css',import.meta.url),'utf8'))+'\n'+compiledMlps;
+ const css=(source?compileSpectralUpsample({neural:true}).css:readFileSync(process.env.SHEET??new URL('../dist/all.css',import.meta.url),'utf8'))+'\n'+compiledMlps;
  const markup=spectralUpsampleMarkup(2,{neural:true});
  const legacy=spectralUpsampleMarkup(2,{tensor:true});
  const grays=['black','#141414','#808080','color(display-p3 .5 .5 .5)','#f0f0f0','white'];

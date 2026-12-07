@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { MACHADO } from '../vendor/v08-solver.mjs';
+import { MACHADO } from '../vendor/v05-solver.mjs';
 const Color = createRequire(import.meta.url)('colorjs.io').default;
 export const clamp01 = (v) => Math.max(0, Math.min(1, v));
 export const eotf = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);

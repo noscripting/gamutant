@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
-import { MEASURED, OBSERVER_1NM } from './vendor/v09-model.mjs';
+import { MEASURED, OBSERVER_1NM } from './vendor/v06-model.mjs';
 import { compileSpectral1nm } from '../src/modules/spectral.mjs';
 
 const css = compileSpectral1nm();

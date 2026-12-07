@@ -43,7 +43,7 @@
 // Usage: node modules/css-linker.mjs [sheet] [--out file] [--min-stage N] [--min-gain N] [--pool reuse|fresh] [--no-fold]
 //        [--no-color] [--no-conditions] [--standard]
 // SPDX-License-Identifier: MIT
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { gzipSync, brotliCompressSync, constants as zlibConstants } from 'node:zlib';
@@ -1203,7 +1203,7 @@ export function linkSheet(css, { preserve = null, color = true, union = false, f
 }
 
 // Every name the docs and the registry speak of: none of them is renamed, private stem or not.
-export function documentedNames(dir = fileURLToPath(new URL('..', import.meta.url))) {
+export function documentedNames(dir = fileURLToPath(existsSync(new URL('../README.md', import.meta.url)) ? new URL('..', import.meta.url) : new URL('../..', import.meta.url))) {
   const out = new Set();
   for (const f of ['README.md', 'TUTORIAL.md', 'QUIRKS.md', 'registry.mjs', 'test/data/functions.json']) {
     let t = ''; try { t = readFileSync(`${dir}/${f}`, 'utf8'); } catch { continue; }
@@ -1232,7 +1232,7 @@ export function surfaceDiff(before, after, map, { stagePrefix = '--gamut--h' } =
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2), flag = (f) => { const i = args.indexOf(f); return i < 0 ? undefined : args[i + 1]; };
-  const file = args.find((a, i) => !a.startsWith('--') && !(args[i - 1] ?? '').match(/^--(out|min-stage|pool|min-gain)$/)) ?? fileURLToPath(new URL('../gamutant-all.css', import.meta.url));
+  const file = args.find((a, i) => !a.startsWith('--') && !(args[i - 1] ?? '').match(/^--(out|min-stage|pool|min-gain)$/)) ?? fileURLToPath(new URL('../dist/all.css', import.meta.url));
   const css = readFileSync(file, 'utf8');
   const t0 = performance.now();
   const dupBefore = duplicateStages(css);

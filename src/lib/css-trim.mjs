@@ -11,7 +11,7 @@
 //   sheets read (an @property a @keyframes animates, a font family, a counter style, a @function and every function it
 //   calls), @import, and a shared rule's custom properties trimmed to the ones read.
 //   trim(sheet, html, { other, runtime, graph }) -> { css, ids }
-//   node build/lib/css-trim.mjs <sheet.css> <page.html> [--other a.css ...] [--out cut.css]   the cut's size, raw and gzipped
+//   node src/lib/css-trim.mjs <sheet.css> <page.html> [--other a.css ...] [--out cut.css]   the cut's size, raw and gzipped
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';

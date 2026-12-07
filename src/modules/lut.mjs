@@ -11,8 +11,8 @@ import {
   compileTensorLut,
   makeCubeText,
   LUT_FORMULAS,
-} from '../vendor/v08-tensor-lut.mjs';
-import { compileResidualLut, residualLutMarkup } from '../vendor/v09-residual.mjs';
+} from '../vendor/v06-tensor-lut.mjs';
+import { compileResidualLut, residualLutMarkup } from '../vendor/v07-residual.mjs';
 import { compileFamilyClass, compilePartFunction, schedulePartIr } from './part-ir.mjs';
 
 const channels = ['r', 'g', 'b'];

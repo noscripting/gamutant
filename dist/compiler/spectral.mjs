@@ -1,4 +1,4 @@
-import"./chunk-D2L4LHWM.mjs";import{a as k1,b as Q1,c as X1,f as J1}from"./chunk-VBMAID47.mjs";import{q as t1,r as j0}from"./chunk-Y3PWOHCN.mjs";var P0=Array.from({length:81},(n,t)=>380+5*t),tn=n=>n.trim().split(`
+import"./chunk-YBUT5TSN.mjs";import{a as k1,b as Q1,c as X1,f as J1}from"./chunk-WFKI4MW7.mjs";import{q as t1,r as j0}from"./chunk-NOQGFDZV.mjs";var P0=Array.from({length:81},(n,t)=>380+5*t),tn=n=>n.trim().split(`
 `).map(t=>t.split(",")),F0=tn(`380,0.001368,0.000039,0.00645
 381,0.0015019999999999999,0.00004283,0.007083
 382,0.0016419999999999998,0.000046909999999999996,0.007745

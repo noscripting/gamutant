@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 import { gamut, withFunctions } from './ref/classes.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 
 const cmyk = (c, m, y, k, a) => `--gamut-cmyk-c: ${c}; --gamut-cmyk-m: ${m}; --gamut-cmyk-y: ${y}; --gamut-cmyk-k: ${k};${a === undefined ? '' : ` --gamut-cmyk-alpha: ${a}`}`;
 // css-color-5 §6: "clamped to 0/0% or 1/100% at computed-value time"; §6.1: red = 1 - min(1, c * (1 - k) + k)

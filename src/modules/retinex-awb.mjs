@@ -67,7 +67,7 @@
 
 import { srgbToLinear, linearToSrgb } from './common.mjs';
 import { compileGpuColorTexture } from './gpu-texture.mjs';
-import { compileScheduledFilter } from '../vendor/v05-ir-core.mjs';
+import { compileScheduledFilter } from '../vendor/v03-ir-core.mjs';
 
 const clampByte = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
 const rb = (v) => clampByte(Math.round(v));

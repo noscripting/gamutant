@@ -18,7 +18,7 @@ const toXYZ = (rgb) => LIN2020_XYZ.map((r) => r[0] * rgb[0] + r[1] * rgb[1] + r[
 export const rec2100 = (space, rgb) => toXYZ(rgb.map(space === 'pq' ? pqDecode : space === 'hlg' ? hlgDecode : (v) => v));
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+  const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
   const GRID = [0, 0.05, 0.25, 0.38, 0.5, 0.58, 0.75, 0.9, 1];
   const cases = [];
   for (const space of ['pq', 'hlg', 'linear']) {

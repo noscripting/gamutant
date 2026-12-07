@@ -7,9 +7,9 @@ import { neuralSpectralIr, neuralSpectralPart } from './neural-color.mjs';
 import { compileHelperFunction, compilePartFunction } from './part-ir.mjs';
 import { compileTensorLut } from './tensor-lut.mjs';
 import { inflateRawSync } from 'node:zlib';
-import { buildDualSignAvarFont } from '../vendor/v18-var.mjs';
-import { metricRuns } from '../vendor/v19-metric-runs.mjs';
-import { SPD, bradford } from '../vendor/v20-spectra.mjs';
+import { buildDualSignAvarFont } from '../vendor/v16-var.mjs';
+import { metricRuns } from '../vendor/v17-metric-runs.mjs';
+import { SPD, bradford } from '../vendor/v18-spectra.mjs';
 import { readFileSync } from 'node:fs';
 import { allocate4, mix4Channel } from './ir.mjs';
 

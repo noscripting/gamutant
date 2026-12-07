@@ -5,12 +5,12 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open, runEngines } from './engines.mjs';
-import { minDe3DOracle } from './vendor/v07-gma.mjs';
+import { minDe3DOracle } from './vendor/v04-gma.mjs';
 import { exactMinDe2000, labOfLch, labOfLinear, de2000 } from '../src/modules/ciede2000-collapse.mjs';
 import { srgbEncode, srgbDecode } from '../src/modules/active-set-gma.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-analysis.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/analysis.css', import.meta.url), 'utf8');
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const parseCssRgb255 = (s) => {

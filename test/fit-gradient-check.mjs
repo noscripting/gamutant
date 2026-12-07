@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { gradientPairs, TARGETS, want, colorsIn, off } from './ref/gradient-cases.mjs';
 import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
-const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-mix.css', import.meta.url), 'utf8'));
+const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8'));
 const N = +(process.argv[2] ?? 60), only = process.env.ONLY;
 const PAIRS = gradientPairs(N);
 const row = (style) => `<i style="display:block;height:2px;${style}"></i>`;

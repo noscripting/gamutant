@@ -31,7 +31,7 @@ import { pick, open } from './engines.mjs';
 import { equivalent, blind, hasNone, SRGB, EPS } from './ref/equal.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const only = process.argv.slice(2), want = (k) => !only.length || only.includes(k);
 if (only.some((k) => !['light-dark', 'color-equal', 'recipe'].includes(k))) { console.log(`FAIL unknown part: ${only.join(' ')} (light-dark, color-equal, recipe)`); process.exit(1); }
 let seed = 2026102713; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);

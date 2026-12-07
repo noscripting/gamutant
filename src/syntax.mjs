@@ -24,15 +24,18 @@
 // Refused, each with its reason, its declaration left as written: see each reader below.
 // color-hdr() reads the page's --gamut-headroom (no CSS gives the screen's), which is not suffixed.
 import postcss from 'postcss';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { GUARD, IF_SUPPORTS, IN0, SEED } from './modules/common.mjs';
 import { A75, ADAPTIVE_TARGETS, CAP_SC, ES_ENC, FF_CAP, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, minde, rayTrace, secRows, secVals } from './modules/mapping.mjs';
-import { GRAD_CIRC_K, gradientMinde } from './vendor/v02-mix.mjs';
+import { GRAD_CIRC_K, gradientMinde } from './modules/mix.mjs';
 
-// Read sibling parts/*.css lazily on demand (both scripts/syntax.mjs and compiler/ resolve ../parts/).
-const readPartCss = (file) => readFileSync(new URL(`../dist/parts/${file}.css`, import.meta.url), 'utf8');
+// Read dist/parts/*.css lazily on demand (works from dist/compiler/, scripts/, and src/).
+const PARTS_DIR = ['../parts/', '../dist/parts/', '../../dist/parts/']
+  .map((p) => new URL(p, import.meta.url))
+  .find((u) => existsSync(new URL('fit-screen.css', u))) ?? new URL('../parts/', import.meta.url);
+const readPartCss = (file) => readFileSync(new URL(`${file}.css`, PARTS_DIR), 'utf8');
 
 let ColorCls;
 try { const C0 = createRequire(import.meta.url)('colorjs.io'); ColorCls = C0.default ?? C0; } catch { ColorCls = null; }

@@ -462,7 +462,7 @@ const univSheet = univCases.map((c, i) => (c.num ? `.u${i} { opacity: calc(${c.c
 const univBuilt = compile(univSheet);
 say(univBuilt.refused.length === 0 && univBuilt.calls === univCases.length && !/--gamut-[a-z0-9-]+\(/.test(univBuilt.css),
   `universal --gamut-*() compiler: ${univBuilt.calls} of ${univCases.length} functions compiled (${univBuilt.hoisted} hoisted), 0 refused${univBuilt.refused.length ? ': ' + univBuilt.refused[0] : ''}`);
-const univAllCss = readFileSync(new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const univAllCss = readFileSync(new URL('../dist/all.css', import.meta.url), 'utf8');
 const univBody = univCases.map((c, i) => {
   const refEl = c.child
     ? `<s class="${c.cls}" style="${c.style}"><b style="opacity: calc(var(${c.out})${c.scale ? ` / ${c.scale}` : ''})"></b></s>`

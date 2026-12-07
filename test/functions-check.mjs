@@ -123,7 +123,7 @@ const diff = (x, y) => {
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+  const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
   const only = process.argv.slice(2), fns = FUNCTIONS.filter((f) => !only.length || only.includes(f.cls));
   const unknown = only.filter((k) => !FUNCTIONS.some((f) => f.cls === k));
   if (unknown.length) { console.log(`FAIL no function for ${unknown.join(' ')}`); process.exit(1); }

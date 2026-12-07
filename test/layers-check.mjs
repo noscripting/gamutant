@@ -1,4 +1,4 @@
-// Checks .gamut-color-layers (build/modules/mix.mjs layersPart()) two ways, in Chrome, WebKit and Firefox:
+// Checks .gamut-color-layers (src/modules/mix.mjs layersPart()) two ways, in Chrome, WebKit and Firefox:
 // - against Compositing 1 in JS (source-over, §10.1 and §10.2's 15 blend modes, separable and not, in sRGB, first layer on top): WPT's own
 //   color-layers-no-blend-mode cases, then random stacks (translucent and Display P3 colors) in every mode; within
 //   1/255 a channel (bytes at most 1 apart: 1.5/255; premultiplied where the stack's alpha is under 0.15), 2/255 alpha;
@@ -63,7 +63,7 @@ export function layers(colors, mode = 'normal', bytes = false) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+  const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
   const N = +(process.argv[2] ?? 600), MAX = 6;
   // WebKit paints these modes off Compositing 1's formulas (by up to 20/255; saturation 4.7 and luminosity 5.8 on one
   // pair of opaque boxes, where Chrome and Firefox are within 0.5): its paint is not held against the sheet

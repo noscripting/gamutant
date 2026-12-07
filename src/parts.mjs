@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'nod
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { filtersSvg, filtersCss } from './modules/companions.mjs';
-import { cssShadersCss } from './vendor/v01-css-shaders.mjs';
+import { cssShadersCss } from './modules/css-shaders.mjs';
 import { RUNTIME, trim } from './lib/css-trim.mjs';
 import { REGISTRY, BUNDLES, BUNDLE_OF, ALL } from './registry.mjs';
 
@@ -19,7 +19,7 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 
 // each part (registry.mjs) and the classes its selectors pair it with, bare; the sheet's classes are gamut-<name>
 // (build.mjs CLASS_PREFIX)
-const sheetText = readFileSync(new URL(`../dist/${ALL}`, import.meta.url), 'utf8');
+const sheetText = readFileSync(new URL(`../${ALL}`, import.meta.url), 'utf8');
 export const CLASS = (name) => `gamut-${name}`;
 export const PARTS = Object.fromEntries(REGISTRY.map(({ part, more = [] }) => [part, typeof more === 'function' ? more(sheetText) : more]));
 
@@ -74,7 +74,7 @@ export function parts(source = null) {
   const byBundle = source && typeof source === 'object'
     ? source
     : source === null
-      ? Object.fromEntries(Object.values(BUNDLES).map((b) => [b.file, readFileSync(new URL(b.file === 'gamutant.css' ? '../gamutant.css' : `../dist/${b.file}`, import.meta.url), 'utf8')]))
+      ? Object.fromEntries(Object.values(BUNDLES).map((b) => [b.file, readFileSync(new URL(`../${b.file}`, import.meta.url), 'utf8')]))
       : null;
   const out = {};
   for (const [part, more] of Object.entries(PARTS)) {
@@ -101,8 +101,8 @@ export async function bundles() {
 }
 
 export function filtersKit() {
-  const header = `/*! gamutant.css ${version}, filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)\n   SPDX-License-Identifier: MIT\n   Include the matching SVG sprite (filters/photo.svg, filters/dither.svg, or filters/grade-live.svg) in the document. */\n`;
-  const shadersHeader = `/*! gamutant.css ${version}, filters/shaders.css: zero-SVG 1-element pure-CSS 2D GPU color shader kit (11 shaders)\n   SPDX-License-Identifier: MIT\n   Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */\n`;
+  const header = `/*! gamutant.css ${version}, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)\n   SPDX-License-Identifier: MIT\n   Include the matching SVG sprite (dist/filters/photo.svg, dist/filters/dither.svg, or dist/filters/grade-live.svg) in the document. */\n`;
+  const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG 1-element pure-CSS 2D GPU color shader kit (11 shaders)\n   SPDX-License-Identifier: MIT\n   Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */\n`;
   return {
     'filters.css': header + filtersCss({ group: 'all', layer: 'gamutant' }) + '\n',
     'shaders.css': shadersHeader + cssShadersCss({ layer: 'gamutant' }) + '\n',
@@ -122,5 +122,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const [name, text] of Object.entries(kit)) writeFileSync(new URL(name, filtersDir), text);
   const t = Date.now(), files = parts();
   for (const [part, text] of Object.entries(files)) writeFileSync(new URL(`${part}.css`, dir), text);
-  console.log(`parts/: ${Object.keys(files).length} pure-CSS files + filters/: ${Object.keys(kit).length} files in ${Date.now() - t} ms`);
+  console.log(`dist/parts/: ${Object.keys(files).length} pure-CSS files + dist/filters/: ${Object.keys(kit).length} files in ${Date.now() - t} ms`);
 }

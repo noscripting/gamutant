@@ -1,0 +1,3 @@
+src/vendor/** linguist-vendored
+test/vendor/** linguist-vendored
+lab/** linguist-documentation

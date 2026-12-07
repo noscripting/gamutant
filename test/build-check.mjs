@@ -1,4 +1,4 @@
-// The build against the files it wrote: gamutant-all.css, the six bundles cut from it (gamutant.css the core),
+// The build against the files it wrote: dist/all.css, the six bundles cut from it (gamutant.css the core),
 // each parts/<part>.css, filters/*, compiler/*.mjs and test/data/functions.json built again in memory,
 // compared byte for byte with the files as committed. A change to a part, a constant or a folding pass that moves
 // one byte of the published CSS fails here, before any engine runs; `npm run build` writes the files again. Then the
@@ -27,15 +27,15 @@ const same = (file, built) => {
 
 const compFiles = await compilerBundles();
 for (const [name, text] of Object.entries(compFiles)) same(`dist/compiler/${name}`, text);
-const extraComp = readdirSync(at('compiler')).filter((f) => f.endsWith('.mjs') && !(f in compFiles));
+const extraComp = readdirSync(at('dist/compiler')).filter((f) => f.endsWith('.mjs') && !(f in compFiles));
 if (extraComp.length) bad.push(`dist/compiler/: ${extraComp.join(', ')} not written by the build`);
 
 const kit = filtersKit();
 for (const [name, text] of Object.entries(kit)) same(`dist/filters/${name}`, text);
-const extraFilters = readdirSync(at('filters')).filter((f) => !(f in kit));
+const extraFilters = readdirSync(at('dist/filters')).filter((f) => !(f in kit));
 if (extraFilters.length) bad.push(`dist/filters/: ${extraFilters.join(', ')} not written by the build`);
 if (Buffer.byteLength(kit['photo.svg']) > 70000) bad.push(`dist/filters/photo.svg exceeds 70 KB raw (${Buffer.byteLength(kit['photo.svg'])} B)`);
-const staleHtml = readdirSync(at('parts')).filter((f) => f.endsWith('.html'));
+const staleHtml = readdirSync(at('dist/parts')).filter((f) => f.endsWith('.html'));
 if (staleHtml.length) bad.push(`dist/parts/: unexpected HTML files (${staleHtml.join(', ')})`);
 
 const cuts = buildBundles();
@@ -63,7 +63,7 @@ if (/@font-face\b/.test(fnFull)) bad.push(`${FN_SHEET}: holds an @font-face`);
 // All bundles carry zero @font-face, zero private inherits:true / public inherits:false registrations,
 // zero DOM-geometry side effects (::before, anchor-size, display, position, transform, filter:url(#), empty @layer),
 // wrap class rules in @layer gamutant, keep @layer/@property/@keyframes unnested at top level, and expose @layer gamutant-anim where animated.
-const ANIM_BUNDLES = new Set([ALL, 'gamutant.css', 'dist/gamutant-spaces.css', 'dist/gamutant-mix.css']);
+const ANIM_BUNDLES = new Set([ALL, BUNDLES.core.file, BUNDLES.spaces.file, BUNDLES.mix.file]);
 for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
   if (/@font-face\b/.test(text)) bad.push(`${file}: holds an @font-face`);
   if (!/@layer gamutant\{/.test(text)) bad.push(`${file}: missing @layer gamutant block`);
@@ -95,7 +95,7 @@ const pubNonInh = allProps.filter((m) => !m[1].startsWith('--gamut--') && /inher
 if (privInh.length) bad.push(`${ALL}: ${privInh.length} private inherits:true registrations (${privInh.map((m) => m[1]).join(', ')})`);
 if (pubNonInh.length) bad.push(`${ALL}: ${pubNonInh.length} public inherits:false registrations (${pubNonInh.map((m) => m[1]).join(', ')})`);
 
-// Static invariants on gamutant-all.css and gamutant-fn.css: zero undeclared private reads in public @function, zero conflicting FL4 writes.
+// Static invariants on dist/all.css and gamutant-fn.css: zero undeclared private reads in public @function, zero conflicting FL4 writes.
 {
   const root = postcss.parse(css);
   const fnRoot = postcss.parse(fnFull);
@@ -160,7 +160,7 @@ if (allProps.length > SIZE_LIMITS.allRegisters) bad.push('whole-sheet register b
 if (/@font-face|data:font/i.test(files['spectral-mix'])) bad.push('spectral-mix contains a font');
 const extractRegs = (files['color-extract'].match(/@property\s/g) ?? []).length;
 if (extractRegs > 25) bad.push('color-extract registers ' + extractRegs + ' properties');
-const extra = readdirSync(at('parts')).filter((f) => f.endsWith('.css') && !names.includes(f.slice(0, -4)));
+const extra = readdirSync(at('dist/parts')).filter((f) => f.endsWith('.css') && !names.includes(f.slice(0, -4)));
 if (extra.length) bad.push(`dist/parts/: ${extra.join(', ')} not written by the build`);
 same('test/data/functions.json', JSON.stringify(FUNCTIONS.map(({ cls, args, out, container, number }) => ({ cls, args, out, container, number })), null, 1) + '\n');
 

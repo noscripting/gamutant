@@ -7,11 +7,11 @@ import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 import { lutMarkup, LUT_FORMULAS } from '../src/modules/lut.mjs';
 import { compileSpectral } from '../src/modules/spectral.mjs';
-import { LIGHTS, MATERIALS, xyz, bytes } from './vendor/v09-model.mjs';
+import { LIGHTS, MATERIALS, xyz, bytes } from './vendor/v06-model.mjs';
 
 const req = createRequire(import.meta.url);
 const Color = req('colorjs.io').default;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8') + '\n' + compileSpectral();
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8') + '\n' + compileSpectral();
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const toRgb255 = (s) => new Color(s).to('srgb').coords.map((x) => clamp01(x) * 255);

@@ -5,11 +5,11 @@
 // The result's inherited XYZ channels contain (a,b,c) in the polynomial
 // (a*t+b)*t+c, with t=(wavelength_nm-550)/150. Input is encoded Display P3.
 // Kolda & Bader (2009), https://doi.org/10.1137/07070111X, §4.2.
-import { svdTruncated, tuckerFactorize } from '../vendor/v15-tensor.mjs';
-import { cat, pack, toBase64 } from '../vendor/v10-binary.mjs';
-import { buildBaseTables, packSfnt } from '../vendor/v11-sfnt.mjs';
-import { toWoff2 } from '../vendor/v12-woff2.mjs';
-import { buildAvar2, buildFvar, buildIvs } from '../vendor/v18-var.mjs';
+import { svdTruncated, tuckerFactorize } from '../vendor/v13-tensor.mjs';
+import { cat, pack, toBase64 } from '../vendor/v08-binary.mjs';
+import { buildBaseTables, packSfnt } from '../vendor/v09-sfnt.mjs';
+import { toWoff2 } from '../vendor/v10-woff2.mjs';
+import { buildAvar2, buildFvar, buildIvs } from '../vendor/v16-var.mjs';
 import { allocate4 } from './ir.mjs';
 import { compileCurrentColorPipeline } from './currentcolor-pipe.mjs';
 

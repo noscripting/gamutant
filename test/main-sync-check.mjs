@@ -25,7 +25,7 @@ const C0 = req('colorjs.io');
 const Color = C0.default ?? C0;
 const { PNG } = req('pngjs');
 
-const allCss = readFileSync(new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const allCss = readFileSync(new URL('../dist/all.css', import.meta.url), 'utf8');
 
 // ---------------------------------------------------------------------------
 // Build fixtures for all 5 checks

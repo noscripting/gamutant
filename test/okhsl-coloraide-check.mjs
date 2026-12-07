@@ -11,7 +11,7 @@ import { pick, open } from './engines.mjs';
 import { exact, okhslToOklab, okhsvToOklab } from './ref/okhsl.mjs';
 import { gamut, withFunctions } from './ref/classes.mjs';
 
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const { cases } = JSON.parse(readFileSync(new URL('./data/okhsl-p3-coloraide.json', import.meta.url), 'utf8'));
 const v = { okhsl: ['s', 'l'], okhsv: ['s', 'v'] };
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs, X = exact('display-p3');

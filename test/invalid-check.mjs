@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
 import { REGISTRY } from '../src/registry.mjs';
 import { withFunctions } from './ref/classes.mjs';
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const P = 'parent', T = 'transparent';
 // [part, its inputs with one unreadable, what it gives: P, T, or the inputs whose output it is]
 const CASES = [

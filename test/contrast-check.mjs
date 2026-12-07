@@ -14,7 +14,7 @@ import { lum8 } from './ref/methods.mjs';
 import { srgbScreen } from './ref/screen.mjs';
 const { PNG } = need('pngjs');
 // the sheet's sRGB-screen branch, on any screen (ref/screen.mjs)
-const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-contrast.css', import.meta.url), 'utf8'));
+const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/contrast.css', import.meta.url), 'utf8'));
 const L = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255];
 const grid = []; for (const r of L) for (const g of L) for (const b of L) grid.push(`rgb(${r} ${g} ${b})`);
 let seed = 20261021; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { launch, pick } from './engines.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 const srgba = (c) => { const k = new Color(c.replace(/-?[0-9.]+e[-+]?[0-9]+/g, (m) => (+m).toFixed(12))).to('srgb'); return [...k.coords.map((x) => (Number.isNaN(x) ? 0 : x)), Number.isNaN(k.alpha) ? 1 : k.alpha]; };
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const cases = [
   ['oklab', ['oklab(.2 .2 0)', 'oklab(.5 none 0)', 'oklab(.8 -.2 0)'], [0.25, 0.75, 0.6]],
   ['oklch', ['oklch(0.6 0.2 30)', 'oklch(1 0 none)', 'oklch(0.5 0.2 264)'], [0.2, 0.5, 0.75, 0.9]],

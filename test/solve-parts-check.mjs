@@ -9,10 +9,10 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open, runEngines } from './engines.mjs';
-import { MACHADO } from './vendor/v08-solver.mjs';
+import { MACHADO } from './vendor/v05-solver.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const eotf = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);

@@ -1,4 +1,4 @@
-// Checks .gamut-jzazbz, .gamut-jzczhz and .gamut-ictcp (build/modules/hdr.mjs hdrSpacesPart()) by round trip through CSS Color HDR's own encoders
+// Checks .gamut-jzazbz, .gamut-jzczhz and .gamut-ictcp (src/modules/hdr.mjs hdrSpacesPart()) by round trip through CSS Color HDR's own encoders
 // (css-color-hdr-1/jzazbz.js XYZ_to_Jzazbz, ICtCp.js XYZ_to_ICtCp with Yw 203, which run as written; its decoders
 // don't): 200 random sRGB colors and HDR colors up to 52 times media white are encoded in JS, decoded by the sheet
 // in Chrome, WebKit and Firefox, and must come back to their XYZ within 2e-4 (relative above 1; the PQ inverse
@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { gamut } from './ref/classes.mjs';
 const req = createRequire(import.meta.url), cjs = req('colorjs.io'), Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 // the spec's encoders, line for line (Yw defined, as XYZ_to_ICtCp expects)
 const Yw = 203, mm = (M, v) => M.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]), spow = (b, e) => Math.sign(b) * Math.abs(b) ** e;

@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
-const sheet = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-mix.css', import.meta.url), 'utf8');
+const sheet = readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? 30);
 
 import { easing, KEYWORDS } from './ref/easing.mjs';

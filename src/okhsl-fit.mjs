@@ -7,7 +7,7 @@
 // over its branch's hues, every 0.05 degrees. get_ST_mid stays ok_color.h's own, as ColorAide's Okhsl P3 keeps it:
 // it is a smooth curve under the cusp, and a wider gamut's cusp lies further out.
 // build.mjs reads OKHSL_GAMUTS (rounded, below); test/ref/okhsl.mjs runs them.
-// Usage: node build/okhsl-fit.mjs   prints each gamut's constants, and the method run on ok_color.h's own sRGB matrix
+// Usage: node src/okhsl-fit.mjs   prints each gamut's constants, and the method run on ok_color.h's own sRGB matrix
 // beside ok_color.h's published constants.
 import { pathToFileURL } from 'node:url';
 

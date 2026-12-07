@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-export const observer = readFileSync(new URL('../vendor/data/d01-cie1931-2deg.csv', import.meta.url), 'utf8')
+export const observer = readFileSync(new URL('../../src/vendor/data/d02-cie1931-2deg.csv', import.meta.url), 'utf8')
   .trim().split(/\r?\n/).map(row => row.split(',').map(Number));
 // CIE's 1 nm D65 table, 360–830 nm (DOI 10.25039/CIE.DS.hjfjmt59).
 export const daylight = `

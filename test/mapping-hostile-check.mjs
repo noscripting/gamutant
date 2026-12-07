@@ -21,7 +21,7 @@ import { hctOf, tone } from './ref/hct.mjs';
 import { toLch, boundary } from './ref/methods.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
-const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const TARGETS = { srgb: ['srgb-linear', 'srgb'], 'a98-rgb': ['a98rgb-linear', 'a98rgb'] };
 const parse = (s) => { try { return new Color(s); } catch { return null; } };
 const num = (v) => (v == null || Number.isNaN(+v) ? 0 : +v);

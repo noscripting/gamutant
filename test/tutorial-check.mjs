@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
 import { ratio8 } from './ref/methods.mjs';
 // the three sheets TUTORIAL.md links: the core, the text colors and the tones
-const css = process.env.SHEET ? readFileSync(process.env.SHEET, 'utf8') : ['gamutant.css', 'dist/gamutant-contrast.css', 'dist/gamutant-mix.css'].map((f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n'), doc = readFileSync(new URL('../TUTORIAL.md', import.meta.url), 'utf8');
+const css = process.env.SHEET ? readFileSync(process.env.SHEET, 'utf8') : ['gamutant.css', 'dist/contrast.css', 'dist/mix.css'].map((f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n'), doc = readFileSync(new URL('../TUTORIAL.md', import.meta.url), 'utf8');
 const page = `<!doctype html><html lang="en"><meta charset="utf-8"><style>${css}</style><style>
   :root { --gamut-target: srgb; } body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem; }
   .gamut-fit-screen { background: var(--gamut-out); padding: 1.5rem; border-radius: 12px; }

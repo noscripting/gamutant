@@ -21,7 +21,7 @@ import { srgbScreen } from './ref/screen.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const { PNG } = need('pngjs');
 // the sheet's sRGB-screen branch, on any screen (ref/screen.mjs)
-const css = srgbScreen(withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8')));
+const css = srgbScreen(withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8')));
 
 import { css8, cases, style } from './ref/readable-cases.mjs';
 const page = `<style>${css} body{margin:0} #g{display:grid;grid-template-columns:repeat(64,8px);grid-auto-rows:8px} #g i{background:var(--gamut-bg)} #g i b{display:block;margin:2px;height:4px;background:var(--gamut-text)}</style>

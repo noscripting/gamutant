@@ -1,4 +1,4 @@
-// Checks .gamut-color-interpolate (build/modules/mix.mjs colorInterpolatePart(), as gamutant.css holds it) in Chrome, WebKit and Firefox against Color.js 0.7.1's
+// Checks .gamut-color-interpolate (src/modules/mix.mjs colorInterpolatePart(), as gamutant.css holds it) in Chrome, WebKit and Firefox against Color.js 0.7.1's
 // mix() (premultiplied, shorter hue): the computed --gamut-out of 1,384 cases (1 to 8 stops in oklab, oklch, srgb-linear,
 // srgb and lab; interior points, the stops themselves, coincident positions and a step either side of them, t past both
 // ends, absent counts and colors) within 1/255 a channel in sRGB, unclipped (this sheet's own bar); a stop within the
@@ -36,7 +36,7 @@ const expectedRegisters = [
 ];
 const css = prefixSheet(colorInterpolatePart());   // its classes as the sheet ships them
 // and the pages run on the sheet itself (SHEET= another), so a rule elsewhere in it that reaches the part shows
-const sheetText = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const sheetText = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 // Map each colorInterpolatePart() private register to its banked name in gamutant.css (preserving the exact register count & inherits:false contract)
 const scaleRule = [...sheetText.matchAll(/\.gamut-color-interpolate\s*\{([^}]+)\}/g)].map((m) => m[1]).join('\n');
 if (!scaleRule) { console.log('FAIL gamutant.css has no .gamut-color-interpolate rule: rebuild (npm run build)'); process.exit(1); }
@@ -262,7 +262,7 @@ async function checkEngine(e, origin) {
         nested: get('.scale-nested').getPropertyValue('--gamut-out').trim(),
         background: bare.backgroundColor, image: bare.backgroundImage,
         animations: document.getAnimations().length,
-        // the part's standalone source contract (build/modules/mix.mjs colorInterpolatePart())
+        // the part's standalone source contract (src/modules/mix.mjs colorInterpolatePart())
         rules: (() => { const own = new CSSStyleSheet(); own.replaceSync(src); return [...own.cssRules].map((rule) => ({ name: rule.name, syntax: rule.syntax, inherits: rule.inherits, selector: rule.selectorText })); })(),
       };
     }, [scaleColorRegs, scaleNumRegs, scalePctRegs, css]);

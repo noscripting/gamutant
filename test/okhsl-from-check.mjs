@@ -1,4 +1,4 @@
-// Checks .gamut-okhsl-from (build/modules/spaces.mjs okhslFromPart()) against okhsl.mjs (ok_color.h in doubles), both ways, in Chrome,
+// Checks .gamut-okhsl-from (src/modules/spaces.mjs okhslFromPart()) against okhsl.mjs (ok_color.h in doubles), both ways, in Chrome,
 // WebKit and Firefox: random colors (sRGB and some Display P3, some translucent), with l, s, both or neither replaced.
 // A case passes when its sRGB bytes are at most 1 apart (1.5/255) and its alpha is kept; colors past sRGB or given s
 // above 1 (Okhsl extrapolates there, and past its pole the reference's own s turns negative) are reported apart.
@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { okhslFromCases } from './ref/okhsl-from-cases.mjs';
 const r2 = createRequire(import.meta.url); const cjs = r2('colorjs.io'); const Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-spaces.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/spaces.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? (process.env.QUICK ? 300 : 1000));
 const read = (c) => { const k = new Color(c.replace(/-?[0-9.]+e[-+]?[0-9]+/g, (m) => (+m).toFixed(12))); return [...k.to('srgb').coords, k.alpha ?? 1]; };
 const cases = okhslFromCases(N);

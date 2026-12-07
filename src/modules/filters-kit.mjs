@@ -1,13 +1,16 @@
-// Lightweight runtime kit reader for compiler/filters.mjs: slices shipped filters/*.svg and filters/filters.css
+// Lightweight runtime kit reader for dist/compiler/filters.mjs: slices shipped dist/filters/*.svg and dist/filters/filters.css
 // with byte-identical parity to modules/filters-svg.mjs without bundling build-time filter generators.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 let kitCache;
 const spriteCache = new Map();
 
 function loadKit() {
   if (kitCache) return kitCache;
-  const read = (file) => readFileSync(new URL(`../filters/${file}`, import.meta.url), 'utf8').trim();
+  const dir = ['../filters/', '../dist/filters/', '../../dist/filters/']
+    .map((p) => new URL(p, import.meta.url))
+    .find((u) => existsSync(new URL('filters.css', u))) ?? new URL('../filters/', import.meta.url);
+  const read = (file) => readFileSync(new URL(file, dir), 'utf8').trim();
   const cssRaw = read('filters.css');
   const body = cssRaw.match(/@layer\s+gamutant\{\n([\s\S]*?)\n\}/)?.[1] ?? '';
   const parts = new Map();

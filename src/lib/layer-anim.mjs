@@ -207,13 +207,13 @@ export function shieldAnimSheet(css, layer, { baseLayer = null, extraRules = [] 
   return `${decl}${rest}@layer ${layer}{${shielded.join('')}}`;
 }
 
-// node build/lib/layer-anim.mjs <layer> <sheet.css>... [--check]: rewrite each hand-written sheet in place, its !important
+// node src/lib/layer-anim.mjs <layer> <sheet.css>... [--check]: rewrite each hand-written sheet in place, its !important
 // animations and transitions moved into @layer <layer> and `@layer <layer>;` declared before its first rule (after
 // @charset and the header comment). --check rewrites nothing and exits 1 when a sheet still has one to move.
 if (import.meta.main) {
   const { readFileSync, writeFileSync } = await import('node:fs');
   const args = process.argv.slice(2), check = args.includes('--check'), [layer, ...files] = args.filter((a) => a !== '--check');
-  if (!layer || !files.length || !/^[a-z][a-z0-9-]*$/.test(layer)) { console.error('usage: node build/lib/layer-anim.mjs <layer> <sheet.css>... [--check]'); process.exit(2); }
+  if (!layer || !files.length || !/^[a-z][a-z0-9-]*$/.test(layer)) { console.error('usage: node src/lib/layer-anim.mjs <layer> <sheet.css>... [--check]'); process.exit(2); }
   let left = 0;
   for (const file of files) {
     const text = readFileSync(file, 'utf8');

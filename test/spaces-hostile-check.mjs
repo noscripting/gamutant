@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 import { gamut, withFunctions } from './ref/classes.mjs';
 const req = createRequire(import.meta.url), cjs = req('colorjs.io'), Color = cjs.default ?? cjs;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 
 // a case: the element (class and style, or a function call in Chrome) and what it must equal: another element's
 // output ('=' id), a value ('v' [x, y, z, alpha] in xyz-d65, or a function of the outputs read)

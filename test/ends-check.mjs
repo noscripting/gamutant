@@ -9,7 +9,7 @@ import { launch, pick } from './engines.mjs';
 import { readFixture } from './renderer-budget.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const INS = ['oklch(1 0.2 150)', 'oklch(1 0.1 300)', 'oklch(1 0.37 30)', 'oklch(1.2 0.2 150)', 'oklch(0 0.2 150)', 'oklch(0 0.3 264)', 'oklch(-0.1 0.2 30)',
   'oklch(0.999 0.2 150)', 'oklch(0.001 0.2 150)', 'oklch(0.995 0.4 359)', 'oklch(0.005 0.3 264)',
   // at lightness 0 the cap's own color is within Chrome's in-gamut test at hues 330 to 350

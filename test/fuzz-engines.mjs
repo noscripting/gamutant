@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { open, pick } from './engines.mjs';
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'), N = +(process.argv[2] ?? 300);
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'), N = +(process.argv[2] ?? 300);
 const dir = mkdtempSync(path.join(tmpdir(), 'gamutant-fuzz-'));   // its page and results
 let s = 4242; const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647), f = (x, d = 4) => +x.toFixed(d), pickOne = (a) => a[Math.floor(rnd() * a.length)];
 const hostile = ['none', '0', '1', '-1', '1e-7', '1e9', '0.5'];

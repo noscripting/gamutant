@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 import { brotliCompressSync, constants as zlibConst } from 'node:zlib';
 import { evalPool as makeEvalPool } from '../lib/fold.mjs';
-import { optimizeAstAndHops } from '../vendor/v04-ast-hop-opt.mjs';
+import { optimizeAstAndHops } from '../vendor/v02-ast-hop-opt.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
 

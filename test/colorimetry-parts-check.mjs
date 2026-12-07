@@ -10,9 +10,9 @@ import { open, pick, runEngines } from './engines.mjs';
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
 import { RELIGHT_ILLUMINANTS, RELIGHT_MATRICES, evalRelightJs } from '../src/modules/relight.mjs';
 import { evalKelvinJs } from '../src/modules/kelvin.mjs';
-import { A, ILL, M, key } from './vendor/v06-spectra.mjs';
+import { A, ILL, M, key } from '../src/vendor/v18-spectra.mjs';
 
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 // 1. Verify embedded RELIGHT_MATRICES match reference spectra * XYZ_D65_to_sRGB_lin to 1e-6.
 const mmul = (X, Y) => X.map((r) => Y[0].map((_, j) => r.reduce((s, v, k) => s + v * Y[k][j], 0)));
@@ -42,7 +42,7 @@ if (worstMat > 1e-6) {
 }
 
 // 2. Verify evalKelvinJs Planckian curve against exact CIE 1931 2-deg Planck integration (1,000-25,000 K).
-const CMF = readFileSync(new URL('./vendor/data/d01-cie1931-2deg.csv', import.meta.url), 'utf8')
+const CMF = readFileSync(new URL('../src/vendor/data/d02-cie1931-2deg.csv', import.meta.url), 'utf8')
   .trim().split('\n').map((l) => l.split(',').map(Number));
 const C2 = 1.438776877e-2;
 const exactPlanckUv = (T) => {

@@ -1,4 +1,4 @@
-// Checks .gamut-color-mix.gamut-mix-paint (build/modules/mix.mjs paintPart()), csswg-drafts #8715's pigment mixing, against
+// Checks .gamut-color-mix.gamut-mix-paint (src/modules/mix.mjs paintPart()), csswg-drafts #8715's pigment mixing, against
 // spectral.js 3.0.0's mix() (Kubelka-Munk over 38 reflectance samples, its own tables): pairs of sRGB colors in hex,
 // rgb(), named and color(srgb) syntax, spectral.js's own examples and the primaries against each other at 0 to 100%,
 // random pairs and percentages (given, omitted, summing under and over 100), one color alone; each color's factor is its
@@ -11,7 +11,7 @@ import { pick, open } from './engines.mjs';
 import { spectral } from './vendor/spectral.mjs';
 import { withFunctions } from './ref/classes.mjs';
 
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const N = +(process.argv[2] ?? 160);
 let seed = 8715; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
 const byte = () => Math.floor(rnd() * 256), hex = (c) => '#' + c.map((x) => x.toString(16).padStart(2, '0')).join('');

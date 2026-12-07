@@ -1,6 +1,6 @@
 # The checks
 
-Each check loads `gamutant-all.css` (every part; `gamutant.css`, the core, where a check's parts are all gamut mapping) in headless Chrome for Testing, WebKit and Firefox, reads what the browser computes, and compares
+Each check loads `dist/all.css` (every part; `gamutant.css`, the core, where a check's parts are all gamut mapping) in headless Chrome for Testing, WebKit and Firefox, reads what the browser computes, and compares
 it with a reference written apart from the sheet:
 
 - CSS Color 4's conversions and gamut mapping: Color.js 0.7.1, and the draft's own pseudocode for Ray Trace and
@@ -34,15 +34,15 @@ Firefox, which the checks need (on a machine without it, `ENGINES=Chrome,WebKit`
 in README.md were measured in. Playwright's own Chromium (148) and Firefox
 (150) are older, and some checks fail there.
 
-`node test/cost.mjs gamutant-all.css gamutant-all.css fit-screen` measures a part's style cost (the two sheets side by side; any part it lists). `node test/fuzz-engines.mjs` runs a cross-engine fuzz: the same seeded inputs in
+`node test/cost.mjs dist/all.css dist/all.css fit-screen` measures a part's style cost (the two sheets side by side; any part it lists). `node test/fuzz-engines.mjs` runs a cross-engine fuzz: the same seeded inputs in
 the three engines, compared with each other. `parts-check.mjs` holds each part file to the whole sheet's own text and
 runs them all on one page in any order, twice, beside the sheet; `build-check.mjs` builds the sheet and its parts again
 and fails on any byte that differs. Two results come from the source repository's own tools, not these: every check
 run on each part's file alone, and the tally of requirements in compat.json.
 
-A check's comment that names `QUIRKS.md` and an entry (Q3) means that engine bug, with its repro in `quirks/wpt/`. Some name files of the library's source repository that are not here: its requirements (`SPEC.md`, as G16 or H3, the ids `compat.json` carries), and the probes and tools a comment cites as where a number was measured.
+Some comments name files of the library's source repository that are not here: its requirements (`SPEC.md`, as G16 or H3), engine quirk notes (`QUIRKS.md`), and the probes and tools a comment cites as where a number was measured.
 
 `npm test` runs every check, four at a time. `node test/mapper-check.mjs` runs one; `ENGINES=WebKit` (or
 `ENGINES=Chrome,Firefox`) narrows the engines, and `SHEET=` names another sheet to check (the reftests in `wpt/`
-link `gamutant-all.css` itself). `CHROME=` and `FIREFOX=` name other
+link `dist/all.css` itself). `CHROME=` and `FIREFOX=` name other
 executables.

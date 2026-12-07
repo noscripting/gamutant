@@ -1,5 +1,5 @@
 // Three-engine verification for BT.2390 PQ EETF, single-child 20-bit ZCAM+CAM16,
-// and the seven 60 fps live GPU media filters in gamutant-all.css:
+// and the seven 60 fps live GPU media filters in dist/all.css:
 //   .gamut-bt2390-pq     ITU-R BT.2390-8 / BT.2408 PQ Hermite EETF (0 animations)
 //   .gamut-zcam          single-child 20-bit ZCAM + CAM16 forward & inverse
 //   .gamut-photoreceptor Reinhard & Devlin (2005) local photoreceptor adaptation
@@ -13,8 +13,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { need, open, pick, runEngines } from './engines.mjs';
-import { eetf, pqInv } from './vendor/v05-hdr.mjs';
-import { png } from './vendor/v04-paint.mjs';
+import { eetf, pqInv } from './vendor/v03-hdr.mjs';
+import { png } from './vendor/v02-paint.mjs';
 import {
   evalAcesToneJs,
   evalDaltonizeJs,
@@ -37,7 +37,7 @@ import { cases as zcamCases, deltaE, errors as zcamErrors } from './ref/zcam-hdr
 const { PNG } = need('pngjs');
 const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const zcamBuilt = zcamV4Part();
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8') + '\n' + read('dist/filters/filters.css');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8') + '\n' + read('dist/filters/filters.css');
 const maxCh = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 
 // BT.2390 PQ test cases spanning SDR/HDR mastering and display peaks + black floors.

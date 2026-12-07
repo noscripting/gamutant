@@ -6,12 +6,12 @@
 // clamp to the table domain. Output values may be negative or greater than one.
 // Kasson et al., https://research.ibm.com/publications/performing-color-space-conversions-with-three-dimensional-linear-interpolation
 import { brotliCompressSync } from 'node:zlib';
-import { cat, pack, toBase64 } from '../vendor/v10-binary.mjs';
-import { buildBaseTables, packSfnt, packWoff } from '../vendor/v11-sfnt.mjs';
-import { toWoff2 } from '../vendor/v12-woff2.mjs';
-import { buildGsubMulti, covRange, wrapLookup } from '../vendor/v13-ot.mjs';
-import { makeAltLookup } from '../vendor/v14-lut.mjs';
-import { lutTag, read } from '../vendor/v03-icc.mjs';
+import { cat, pack, toBase64 } from '../vendor/v08-binary.mjs';
+import { buildBaseTables, packSfnt, packWoff } from '../vendor/v09-sfnt.mjs';
+import { toWoff2 } from '../vendor/v10-woff2.mjs';
+import { buildGsubMulti, covRange, wrapLookup } from '../vendor/v11-ot.mjs';
+import { makeAltLookup } from '../vendor/v12-lut.mjs';
+import { lutTag, read } from '../vendor/v01-icc.mjs';
 
 const buildFont = ({ format = 'woff', compress = true, ...opts }) => {
   const tables = buildBaseTables(opts);

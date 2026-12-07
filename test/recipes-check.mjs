@@ -16,7 +16,7 @@ import { srgbScreen } from './ref/screen.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 const { PNG } = need('pngjs');
 // the sheet's sRGB-screen branch, on any screen (ref/screen.mjs)
-const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 // the recipes, as README.md gave them until it became a reference only (2026-10-28, 2026-10-30)
 const RECIPES = {
  "The background color, as a variable": "<style>\n  .surface { background: var(--gamut-bg); }\n  .item { --gamut-layer-1: transparent; --gamut-layer-2: var(--gamut-bg); background: var(--gamut-out); display: inline-block; padding: 8px 12px; }\n  .item:hover { --gamut-layer-1: rgb(0 0 0 / 0.12); }\n  .item > * { --gamut-bg: var(--gamut-out); }\n  .label { color: var(--gamut-text); border-bottom: 2px solid var(--gamut-text); }\n  .dot { --gamut-try-1: #cb4b16; --gamut-try-2: #268bd2; --gamut-ratio: 3; display: inline-block; width: 8px; height: 8px;\n         border-radius: 50%; background: var(--gamut-text); box-shadow: 0 0 0 2px var(--gamut-bg); }\n</style>\n<nav class=\"surface\" style=\"--gamut-bg: #fdf6e3\">\n  <a class=\"item gamut-color-layers\" href=\"#\"><span class=\"label gamut-readable-text\">Home</span> <i class=\"dot gamut-contrast-color\"></i></a>\n</nav>\n",

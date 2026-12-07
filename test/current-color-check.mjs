@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 const lch = (c) => new Color(c).to('oklch').coords.map((v) => v || 0);
 // [input, the element's color, the input resolved at that color]
 const CASES = [

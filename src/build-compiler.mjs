@@ -7,7 +7,9 @@ import { build } from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const dir = fileURLToPath(new URL('..', import.meta.url));
-const srcDir = existsSync(resolve(dir, 'modules')) ? dir : resolve(dir, 'build');
+const srcDir = ['modules', 'src/modules', 'build/modules']
+  .map((p) => resolve(dir, p, '..'))
+  .find((d) => existsSync(resolve(d, 'modules'))) ?? dir;
 const syntaxEntry = existsSync(resolve(srcDir, 'scripts/syntax.mjs')) ? './scripts/syntax.mjs' : './syntax.mjs';
 
 export const COMPILER_EXPORTS = {
@@ -305,5 +307,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     writeFileSync(new URL(name, outDir), text);
   }
   const summary = Object.entries(bundles).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k} ${Buffer.byteLength(v)}`).join(', ');
-  console.log(`compiler/: ${Object.keys(bundles).length} files (${summary})`);
+  console.log(`dist/compiler/: ${Object.keys(bundles).length} files (${summary})`);
 }

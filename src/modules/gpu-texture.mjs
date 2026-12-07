@@ -2,7 +2,7 @@
 // Self-contained `<feFlood>` DAC generator keeps lightweight GPU filter pipelines free of heavy filter optimizer passes.
 // SPDX-License-Identifier: MIT
 
-import { compileScheduledFilter } from '../vendor/v05-ir-core.mjs';
+import { compileScheduledFilter } from '../vendor/v03-ir-core.mjs';
 
 const whole = (n) => Number.isInteger(n) && n > 0;
 const clampByte = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0)));

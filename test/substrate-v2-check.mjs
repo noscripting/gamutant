@@ -12,8 +12,8 @@ import { compilePixelFeedback } from '../dist/compiler/filters.mjs';
 import { evalPixelFeedbackJs } from '../src/modules/pixel-feedback.mjs';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
-const allCss = read('dist/gamutant-all.css');
-const fnCss = read('dist/fn/gamutant-fn.css');
+const allCss = read('dist/all.css');
+const fnCss = read('dist/fn.css');
 const shadersCss = read('dist/filters/shaders.css');
 
 // ---- Minimal PNG encode/decode helpers (node:zlib only) for zero-SVG shader pixel verification ----
@@ -224,7 +224,7 @@ for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) {
       && worstPair <= 1.0 && inSrgb(r6a5) && Math.abs(r6a5[3] - 0.5) < 0.02 && r6a0[3] <= 0.01 && dNest <= 0.5,
       `${e[0]}: .gamut-pipe all 12 stages + alpha + nesting (WCAG ${c1.toFixed(2)}/${c2.toFixed(2)}/${c3.toFixed(2)}/${c5.toFixed(2)}, parity<=${worstPair.toFixed(2)}/255, a5=${r6a5[3].toFixed(2)}, a0=${r6a0[3].toFixed(2)}, nest=${dNest.toFixed(2)}/255)`);
 
-    // Standalone gamutant-fn.css (no gamutant-all.css loaded)
+    // Standalone gamutant-fn.css (no dist/all.css loaded)
     await page.setContent(`<!doctype html><style>${fnCss}</style>
       <div id="f1" style="background:rgb(1 2 3);background:--gamut-fit-screen(oklch(0.75 0.35 145), srgb)"></div>
       <div id="f2" style="opacity:0.25;opacity:calc(--gamut-delta-e(#1a73e8, #e11d48) / 100)"></div>`);

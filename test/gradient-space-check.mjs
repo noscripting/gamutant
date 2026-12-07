@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
 
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-mix.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8');
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
 const PAIRS = [['oklch(0.75 0.3 145)', 'oklch(0.55 0.3 285)'], ['oklch(0.7 0.4 30)', 'oklch(0.7 0.4 250)'], ['#ff0000', '#0000ff'],
   ['oklch(0.9 0.3 100)', 'oklch(0.4 0.3 300)'],

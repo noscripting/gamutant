@@ -84,7 +84,7 @@ export const REGISTRY = [
   { part: 'contrast-score', module: 'contrast', file: 'modules/metrics.mjs', fn: { out: '--gamut-wcag', args: ['--gamut-fg', '--gamut-bg', '--gamut-metric: wcag'], result: 'if(style(--gamut-metric: apca): var(--gamut-apca); else: var(--gamut-wcag))', number: true }, checks: ['v004-api-check.mjs'] },
 ];
 
-// Standalone SVG GPU pixel filter kit (filters/filters.css + filters/*.svg), kept separate from pure-CSS color-value parts.
+// Standalone SVG GPU pixel filter kit (dist/filters/filters.css + dist/filters/*.svg), kept separate from pure-CSS color-value parts.
 export const SVG_FILTERS = [
   'grade-live', 'affine-live', 'relight-live', 'photoreceptor', 'detail-pyramid', 'film-kodak', 'scielab-diff',
   'video-caption', 'daltonize', 'pigment-glaze', 'soft-proof', 'white-balance',
@@ -93,18 +93,18 @@ export const SVG_FILTERS = [
 ];
 
 // The sheets the build writes from the parts. Each of the six themed bundles (BUNDLES) compiles independently against
-// a shared fixed output-class register ABI, and gamutant-all.css is composed directly from them so every bundle loads
+// a shared fixed output-class register ABI, and dist/all.css is composed directly from them so every bundle loads
 // beside any other in any order with zero collisions. gamutant.css, the package's default entry, is the core.
-export const ALL = 'gamutant-all.css';
-export const FN_SHEET = 'fn/gamutant-fn.css';
+export const ALL = 'dist/all.css';
+export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = { coreBrotli: 8500, coreRegisters: 26, allRegisters: 155, maxBundleBrotli: 12000 };
 export const BUNDLES = {
   core: { file: 'gamutant.css', what: 'the core, gamut mapping and 4-slot composition pipeline', parts: ['fit-screen', 'screen-edge', 'pipe'] },
-  spaces: { file: 'gamutant-spaces.css', what: 'color spaces, HDR and utilities', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'adapt', 'hdr-color', 'bt2390-pq', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'alpha', 'color-equal', 'light-dark'] },
-  mix: { file: 'gamutant-mix.css', what: 'mixing, gradients and palettes', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct'] },
-  analysis: { file: 'gamutant-analysis.css', what: '3D gamut solvers, channel extraction and color difference', parts: ['minde-3d', 'ciede2000-fit', 'color-extract', 'extract-24', 'delta-e'] },
-  contrast: { file: 'gamutant-contrast.css', what: 'readable text and contrast', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim'] },
-  spectral: { file: 'gamutant-spectral.css', what: 'spectra, pigments, lighting and lookup tables', parts: ['paint-unmix', 'spectral-mix', 'relight', 'kelvin', 'lut-filmic', 'lut-cine', 'lut-kodak'] },
+  spaces: { file: 'dist/spaces.css', what: 'color spaces, HDR and utilities', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'adapt', 'hdr-color', 'bt2390-pq', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'alpha', 'color-equal', 'light-dark'] },
+  mix: { file: 'dist/mix.css', what: 'mixing, gradients and palettes', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct'] },
+  analysis: { file: 'dist/analysis.css', what: '3D gamut solvers, channel extraction and color difference', parts: ['minde-3d', 'ciede2000-fit', 'color-extract', 'extract-24', 'delta-e'] },
+  contrast: { file: 'dist/contrast.css', what: 'readable text and contrast', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim'] },
+  spectral: { file: 'dist/spectral.css', what: 'spectra, pigments, lighting and lookup tables', parts: ['paint-unmix', 'spectral-mix', 'relight', 'kelvin', 'lut-filmic', 'lut-cine', 'lut-kodak'] },
 };
 export const BUNDLE_OF = Object.fromEntries(Object.entries(BUNDLES).flatMap(([k, b]) => b.parts.map((p) => [p, k])));
 { const placed = Object.values(BUNDLES).flatMap((b) => b.parts), names = REGISTRY.map((r) => r.part);

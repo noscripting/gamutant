@@ -5,7 +5,7 @@
 // match is worked out in CSS: one relative color takes the difference, the alpha clamp turns it into 1 or 0, and that
 // is the green's alpha. Writes test/wpt/<name>.html, one reftest per test, each matching
 // ref-filled-green-100px-square.html (WPT's own /css/reference/ref-filled-green-100px-square.xht, copied); the tests link
-// the sheet as ../../dist/gamutant-all.css, so another output folder sits two levels under a copy of it.
+// the sheet as ../../dist/all.css, so another output folder sits two levels under a copy of it.
 // Usage: npm run build && node test/wpt.mjs [folder=test/wpt] && node test/wpt-check.mjs [folder]
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -358,7 +358,7 @@ for (const t of tests) {
 ${match ? '<link rel="match" href="'+match+'">' : ''}
 <meta name="assert" content="${esc(t.assert)}">
 ${match && t.fuzzy ? '<meta name="fuzzy" content="maxDifference=0-'+t.fuzzy[0]+';totalPixels=0-'+t.fuzzy[1]+'">' : ''}
-<link rel="stylesheet" href="../../dist/gamutant-all.css">${t.sheets ? '\n' + t.sheets.map((s) => `<link rel="stylesheet" href="${s}">`).join('\n') : ''}
+<link rel="stylesheet" href="../../dist/all.css">${t.sheets ? '\n' + t.sheets.map((s) => `<link rel="stylesheet" href="${s}">`).join('\n') : ''}
 <style>
 ${SHEET}${t.rules ? `\n${t.rules}` : ''}
 </style>

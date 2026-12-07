@@ -2,7 +2,7 @@
 // Approximation Practice (2013), https://people.maths.ox.ac.uk/trefethen/ATAP/.
 // The barycentric AAA seed follows
 // Nakatsukasa, Sète & Trefethen (2018), https://doi.org/10.1137/16M1106122.
-import { svdTruncated } from '../vendor/v15-tensor.mjs';
+import { svdTruncated } from '../vendor/v13-tensor.mjs';
 import { ST2084_PQ, pqEotfExact, pqOetfExact } from './color-constants.mjs';
 import { compileCurrentColorPipeline } from './currentcolor-pipe.mjs';
 import { allocate4, stageColor } from './ir.mjs';

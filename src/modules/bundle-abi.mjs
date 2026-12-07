@@ -4,11 +4,14 @@
 //   1. Editing any part in one bundle changes 0 bytes in the other 5 bundles.
 //   2. Any subset of bundles composes in any load order with 0 @property, @keyframes, or unregistered collisions.
 //   3. gamutant-all.css is composed verbatim from the 6 independently built bundles.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { pieces } from '../lib/fold.mjs';
 import { ALL, BUNDLES, REGISTRY } from '../registry.mjs';
 
-const { version: VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const pkgUrl = existsSync(new URL('../package.json', import.meta.url))
+  ? new URL('../package.json', import.meta.url)
+  : new URL('../../package.json', import.meta.url);
+const { version: VERSION } = JSON.parse(readFileSync(pkgUrl, 'utf8'));
 const FROM = Object.fromEntries(REGISTRY.map(({ part, from = [] }) => [part, from]));
 
 export const BUNDLE_TAG = Object.freeze({

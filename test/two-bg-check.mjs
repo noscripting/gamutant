@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { pick, open, need } from './engines.mjs';
 import { srgbScreen } from './ref/screen.mjs';
 // the sheet's sRGB-screen branch, on any screen (ref/screen.mjs)
-const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'));
+const css = srgbScreen(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
 let s = 9; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
 const color = (light) => `oklch(${(light ? 0.55 + r() * 0.45 : r() * 0.45).toFixed(3)} ${(r() * 0.15).toFixed(3)} ${(r() * 360).toFixed(1)})`;
 const P = [['#ffffff', '#cd3f79', 4.5, true], ['#000000', '#6a6a6a', 3, false], ['#0a0a2a', '#4a6aa0', 3, false], ['#000000', '#757576', 4.5, false], ['#000000', 'rgb(118 117 117)', 4.5, false],

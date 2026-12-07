@@ -17,7 +17,7 @@ import { gamut, withFunctions } from './ref/classes.mjs';
 import { srgbScreen } from './ref/screen.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'); const Color = cjs.default ?? cjs;
 // the sheet's sRGB-screen branch, on any screen (ref/screen.mjs)
-const css = srgbScreen(withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8')));
+const css = srgbScreen(withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8')));
 
 // a color as srgb channels and alpha, a missing component as 0 (CSS Color 4 §4.4)
 const rgba = (s) => { const c = new Color(s).to('srgb'); const a = c.alpha; return [...c.coords.map((x) => (Number.isNaN(x) || x === null ? 0 : x)), Number.isNaN(a) || a === null || a === undefined ? 0 : a]; };

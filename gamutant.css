@@ -6,7 +6,7 @@
    Its css and ray-trace methods follow Color.js 0.7.1's (MIT), and its targets' constants are computed with it
    Its matrices to rec2020, a98-rgb and prophoto-rgb are Color.js 0.7.1's (MIT)
    Their licences are in LICENSE-THIRD-PARTY.
-   The other parts are in gamutant-spaces.css, gamutant-mix.css, gamutant-analysis.css, gamutant-contrast.css, gamutant-spectral.css; gamutant-all.css holds every part, and parts/ each part alone.
+   The other parts are in dist/spaces.css, dist/mix.css, dist/analysis.css, dist/contrast.css, dist/spectral.css; dist/all.css holds every part, and parts/ each part alone.
 
    Add a part's class to an element and set its custom properties (README.md lists the parts):
 

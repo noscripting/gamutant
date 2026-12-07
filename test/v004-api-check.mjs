@@ -12,7 +12,7 @@ import { ciede2000Js, evalContrastScoreJs } from '../src/modules/metrics.mjs';
 import { tone as hctTone } from './ref/hct.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 const parseCoords = (s) => {
   const m = s.match(/^color\((?:srgb(?:-linear)?|xyz(?:-d65)?) ([^/)]+)/);

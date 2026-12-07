@@ -1,4 +1,4 @@
-// Checks .gamut-color-extract (build/modules/extract.mjs extractPart()) in Chrome, WebKit and Firefox, in two parts:
+// Checks .gamut-color-extract (src/modules/extract.mjs extractPart()) in Chrome, WebKit and Firefox, in two parts:
 // - the numbers: for a color exactly in 8-bit sRGB (hex, rgb(), named), --gamut-x, -y, -z (on a read with a space's class
 //   and on one without) against CSS Color 4's
 //   conversion of those 8 bits within 1e-12 (1e-5 in Firefox); for any other, against what the engine itself gives as color(from <in> xyz-d65
@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { rgbToHsl, rgbToHwb } from './ref/methods.mjs';
 import { keep, KEPT } from './vendor/keep.mjs';
 const req = createRequire(import.meta.url), cjs = req('colorjs.io'), Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-analysis.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/analysis.css', import.meta.url), 'utf8');
 let seed = 2026102102; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648), f4 = (x) => +x.toFixed(4);
 const cols = ['white', 'black', 'grey', 'rgb(128 128 128 / 0.5)', 'transparent', 'red', 'lime', 'blue', 'color(display-p3 1 0 0)',
   // HDR and past any gamut: large, negative, tiny

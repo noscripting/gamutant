@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { launch, pick } from './engines.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 const srgba = (c) => { const k = new Color(c.replace(/-?[0-9.]+e[-+]?[0-9]+/g, (m) => (+m).toFixed(12))).to('srgb'); return [...k.coords.map((x) => (Number.isNaN(x) ? 0 : x)), Number.isNaN(k.alpha) ? 1 : k.alpha]; };
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? 300); if (!(N >= 1)) { console.log(`FAIL ${process.argv[2]} cases: at least 1`); process.exit(1); }
 const SPACES = ['oklab', 'oklch', 'srgb', 'srgb-linear', 'lab', 'lch', 'hsl', 'display-p3', 'oklch longer hue'];
 let seed = 20261022; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;

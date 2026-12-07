@@ -25,13 +25,13 @@
   ],
   "exports": {
     ".": "./gamutant.css",
-    "./all": "./dist/gamutant-all.css",
-    "./fn": "./dist/fn/gamutant-fn.css",
-    "./spaces": "./dist/gamutant-spaces.css",
-    "./mix": "./dist/gamutant-mix.css",
-    "./analysis": "./dist/gamutant-analysis.css",
-    "./contrast": "./dist/gamutant-contrast.css",
-    "./spectral": "./dist/gamutant-spectral.css",
+    "./all": "./dist/all.css",
+    "./fn": "./dist/fn.css",
+    "./spaces": "./dist/spaces.css",
+    "./mix": "./dist/mix.css",
+    "./analysis": "./dist/analysis.css",
+    "./contrast": "./dist/contrast.css",
+    "./spectral": "./dist/spectral.css",
     "./filters": "./dist/filters/filters.css",
     "./shaders": "./dist/filters/shaders.css",
     "./filters/*": "./dist/filters/*",
@@ -50,15 +50,14 @@
   "files": [
     "gamutant.css",
     "dist/*.css",
-    "dist/fn/*.css",
     "dist/parts/*.css",
     "dist/filters/*.css",
     "dist/filters/*.svg",
+    "dist/compiler/*.mjs",
     "README.md",
     "TUTORIAL.md",
     "LICENSE",
-    "LICENSE-THIRD-PARTY",
-    "dist/compiler/*.mjs"
+    "LICENSE-THIRD-PARTY"
   ],
   "peerDependencies": {
     "@csstools/css-tokenizer": "^4.0.0",

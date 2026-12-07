@@ -6,7 +6,7 @@
 //     Exact 8-corner 3D trilinear interpolation (9^3..33^3) using single-active-bank
 //     @container style(--<pfx>bk: k) animation-name selection over 1 active G-stop linear tube.
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
-import { parseCube, evalCube } from '../vendor/v03-icc.mjs';
+import { parseCube, evalCube } from '../vendor/v01-icc.mjs';
 
 const CHANNELS = ['r', 'g', 'b'];
 const NAME_RE = /^[a-z][a-z0-9-]*$/;

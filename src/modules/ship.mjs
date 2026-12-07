@@ -2,9 +2,9 @@
 // prefixing, same-element dominance leak resets, @layer animation shielding, AST optimization,
 // register linking, Huffman-locality private-name compaction, and @layer gamutant wrapping.
 import { createRequire } from 'node:module';
-import { optimizeAstAndHops } from '../vendor/v04-ast-hop-opt.mjs';
-import { superoptimizeColors } from '../vendor/v16-twin-superopt.mjs';
-import { canonicalizeAtRules } from '../vendor/v17-brotli-opt.mjs';
+import { optimizeAstAndHops } from '../vendor/v02-ast-hop-opt.mjs';
+import { superoptimizeColors } from '../vendor/v14-twin-superopt.mjs';
+import { canonicalizeAtRules } from '../vendor/v15-brotli-opt.mjs';
 import { layerImportantAnim } from '../lib/layer-anim.mjs';
 import { linkSheet } from './css-linker.mjs';
 import {

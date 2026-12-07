@@ -1,4 +1,4 @@
-// Checks .gamut-color-mix (build/modules/mix.mjs mixPart()) against CSS Color 5 §3.3 in Chrome, WebKit and Firefox: the spec's algorithm
+// Checks .gamut-color-mix (src/modules/mix.mjs mixPart()) against CSS Color 5 §3.3 in Chrome, WebKit and Firefox: the spec's algorithm
 // run in JS (normalized percentages, the stack of two-color mixes, the alpha multiplier) written out as literal nested
 // two-color color-mix()es for the same engine to compute; the same steps in doubles in JS (CSS Color 4 §13's
 // interpolation written out, Color.js only converting), which no engine computes; and in Firefox, which ships it, its own color-mix()
@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { rgbToHsl, hslToRgb, rgbToHwb, hwbToRgb } from './ref/methods.mjs';
 const r2 = createRequire(import.meta.url); const cjs = r2('colorjs.io'); const Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? 600);
 const read = (c) => { const k = new Color(c.replace(/-?[0-9.]+e[-+]?[0-9]+/g, (m) => (+m).toFixed(12))); return [...k.to('srgb').coords.map((x) => (Number.isNaN(x) ? 0 : x)), k.alpha ?? 1]; };
 // CSS Color 5 §3.3, with css-values-5's normalize mix percentages (force normalization on)

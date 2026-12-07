@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.2, filters/shaders.css: zero-SVG 1-element pure-CSS 2D GPU color shader kit (11 shaders)
+/*! gamutant.css 0.0.2, dist/filters/shaders.css: zero-SVG 1-element pure-CSS 2D GPU color shader kit (11 shaders)
    SPDX-License-Identifier: MIT
    Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */
 @layer gamutant{

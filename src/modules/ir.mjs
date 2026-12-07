@@ -5,7 +5,7 @@
 //      Chrome if() short-circuiting), and
 
 import { allocate, allocate4, mix4Channel } from '../lib/lanes.mjs';
-import { auditArithmetic } from '../vendor/v07-audit.mjs';
+import { auditArithmetic } from '../vendor/v05-audit.mjs';
 import { IF_SUPPORTS, NOT_IF_SUPPORTS } from './common.mjs';
 export { allocate, allocate4, mix4Channel };
 export {

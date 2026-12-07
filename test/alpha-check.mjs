@@ -1,4 +1,4 @@
-// Checks .gamut-alpha (build/modules/core.mjs alphaPart()) against CSS Color 5 §4.10's alpha() as the spec model computes it
+// Checks .gamut-alpha (src/modules/core.mjs alphaPart()) against CSS Color 5 §4.10's alpha() as the spec model computes it
 // (specs/css-color/model.mjs; npm install --prefix specs/css-color), in Chrome, WebKit and Firefox: 22 origins, every
 // kind of color and past sRGB, missing components included, by 10 alphas (unset, numbers, a percentage, past 0 and 1,
 // calc() of the origin's alpha, none). A case passes when the part's color, read in the spec's own space (Color.js
@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from './vendor/css-color/model.mjs';
 import { serialize, compare, EPSILON } from './vendor/css-color/read.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const ORIGINS = ['red', '#336699', '#33669980', 'rgb(20% 40% 60% / 0.3)', 'hsl(200 60% 40%)', 'hwb(120 10% 20% / 0.6)', 'lab(50 20 -30)',
   'lch(70 40 120 / 0.8)', 'oklab(0.6 -0.1 0.05)', 'oklch(0.7 0.15 30 / 0.4)', 'oklch(0.6 0.1 none)', 'lch(60 30 none)', 'hsl(none 50% 50%)', 'lab(40 none 20)', 'oklch(0.65 0.3 150)',
   'color(display-p3 1 0 0)', 'color(rec2020 0 1 0 / 0.5)', 'color(xyz-d65 0.3 0.2 0.6)', 'color(srgb-linear 0.2 0.5 0.9)',

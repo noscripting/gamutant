@@ -3,11 +3,11 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
-import { MACHADO } from './vendor/v08-solver.mjs';
+import { MACHADO } from './vendor/v05-solver.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;
 const css = process.argv.includes('--source') ? await sourceSheet()
-  : readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+  : readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 async function sourceSheet() {
   const { apcaTextPart, wcagCvdPart, brandRepairPart, themeSolvePart } = await import('../src/modules/solve.mjs');

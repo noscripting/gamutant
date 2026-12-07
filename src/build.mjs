@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { nest, across, share } from './lib/fold.mjs';
 import { spectralMixPart } from './modules/spectral-mix.mjs';
-import { BUNDLES, REGISTRY } from './registry.mjs';
+import { ALL, BUNDLES, FN_SHEET, REGISTRY } from './registry.mjs';
 import { contrastColor, readableTextBgPart, readableTextPart } from './modules/contrast.mjs';
 import { SHARED_CURRENT_CSS, coreParts } from './modules/core.mjs';
 import { extractPart } from './modules/extract.mjs';
@@ -315,17 +315,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const bundleSheets = buildBundles();
   for (const [file, text] of Object.entries(bundleSheets)) {
-    writeFileSync(new URL(file === 'gamutant.css' ? '../gamutant.css' : `../dist/${file}`, import.meta.url), text);
+    const outUrl = new URL(`../${file}`, import.meta.url);
+    mkdirSync(new URL('.', outUrl), { recursive: true });
+    writeFileSync(outUrl, text);
     console.log(`${file} ${text.length}`);
   }
   const allCss = composeAll(bundleSheets);
-  writeFileSync(new URL('../dist/gamutant-all.css', import.meta.url), allCss);
-  console.log(`gamutant-all.css ${allCss.length}`);
+  const allOutUrl = new URL(`../${ALL}`, import.meta.url);
+  mkdirSync(new URL('.', allOutUrl), { recursive: true });
+  writeFileSync(allOutUrl, allCss);
+  console.log(`${ALL} ${allCss.length}`);
   const fnSheet = shippedFnSheet(undefined, { rawCss: allCss });
-  const fnOutUrl = new URL('../dist/fn/gamutant-fn.css', import.meta.url);
+  const fnOutUrl = new URL(`../${FN_SHEET}`, import.meta.url);
   mkdirSync(new URL('.', fnOutUrl), { recursive: true });
   writeFileSync(fnOutUrl, fnSheet);
-  console.log(`fn/gamutant-fn.css ${fnSheet.length}`);
+  console.log(`${FN_SHEET} ${fnSheet.length}`);
   const fj = new URL('../test/data/functions.json', import.meta.url);
   mkdirSync(new URL('.', fj), { recursive: true });
   writeFileSync(fj, JSON.stringify(FUNCTIONS.map(({ cls, args, out, container, number }) => ({ cls, args, out, container, number })), null, 1) + '\n');

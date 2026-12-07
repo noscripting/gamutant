@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { pick, open } from './engines.mjs';
 import { REGISTRY } from '../src/registry.mjs';
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const W = {
   'fit-screen': ['--gamut-in: oklch(0.7 0.3 150)', '--gamut-in: oklch(0.4 0.25 300)'],
   'screen-edge': ['--gamut-in: oklch(0.6 0.2 30); --gamut-rel: 0.8', '--gamut-in: oklch(0.8 0.1 200); --gamut-rel: 0.5'],

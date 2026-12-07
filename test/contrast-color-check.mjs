@@ -1,4 +1,4 @@
-// Checks .gamut-contrast-color (build/modules/contrast.mjs contrastColor()) against CSS Color 6 §2 as written, in JS: the spec's own examples,
+// Checks .gamut-contrast-color (src/modules/contrast.mjs contrastColor()) against CSS Color 6 §2 as written, in JS: the spec's own examples,
 // then random bases, candidate lists and targets (translucent and Display P3 colors included), in Chrome, WebKit and
 // Firefox, each on a light page and a dark one (color-scheme), the reference laying a translucent background over that
 // engine's own Canvas, read from the page. A case passes when the output is the winning candidate (within 1/255 a
@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { launch, pick } from './engines.mjs';
 import { ungam, spaces } from './ref/methods.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'); const Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? 1500), MAX = 6; // the sheet's candidate slots
 
 // --- CSS Color 6 §2, in JS ---------------------------------------------------------------------------------------

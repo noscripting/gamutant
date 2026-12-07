@@ -1,2 +1,2 @@
 
-export * from '../vendor/v12-color-twin.mjs';
+export * from '../../src/vendor/v25-color-twin.mjs';

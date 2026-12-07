@@ -1,4 +1,4 @@
-// Checks .gamut-okhsl (build/modules/spaces.mjs okhslPart()) against okhsl.mjs, ok_color.h's okhsl_to_srgb ported in doubles, in
+// Checks .gamut-okhsl (src/modules/spaces.mjs okhslPart()) against okhsl.mjs, ok_color.h's okhsl_to_srgb ported in doubles, in
 // Chrome, WebKit and Firefox: the hue circle at every degree, the corners, random h, s, l. A case passes when its sRGB
 // bytes are at most 1 apart (1.5/255).
 // Usage: node test/okhsl-check.mjs [cases]
@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { okhslToOklab, setBranch, atCorner } from './ref/okhsl.mjs';
 const r2 = createRequire(import.meta.url); const cjs = r2('colorjs.io'); const Color = cjs.default ?? cjs;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-spaces.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/spaces.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? (process.env.QUICK ? 600 : 2000));
 const srgb = (c) => new Color(c.replace(/-?[0-9.]+e[-+]?[0-9]+/g, (m) => (+m).toFixed(12))).to('srgb').coords.map((x) => (Number.isNaN(x) ? 0 : x));
 const cases = [];

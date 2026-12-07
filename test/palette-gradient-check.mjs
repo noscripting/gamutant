@@ -15,7 +15,7 @@ function hermite(t){
 }
 const src=process.argv.includes('--source');
 const morphCss=gradientMorphPart().replace('.gradient-morph{','.gamut-gradient-morph{');
-const css=(src?paletteRangeRule('.gamut-palette-step'):readFileSync(process.env.SHEET??new URL('../dist/gamutant-all.css',import.meta.url),'utf8'))+'\n'+morphCss;
+const css=(src?paletteRangeRule('.gamut-palette-step'):readFileSync(process.env.SHEET??new URL('../dist/all.css',import.meta.url),'utf8'))+'\n'+morphCss;
 const phase=Array.from({length:257},(_,i)=>i/256);
 assert.equal((compileHermiteLut(knots).match(/cubic-bezier\(/g)??[]).length,7);
 assert.ok(!/var\(/.test(gradientMorphPart().split('@keyframes')[1].split('.gradient-morph{')[0]));
@@ -114,7 +114,7 @@ if (!process.argv.includes('--node')) await runEngines(pick(),async eng=>{
   if (process.argv.includes('--timing')) {
     // The public grade bundle and its actual eight-stop background on both
     // paths. Change a batch of progress inputs before forcing style, as a page does.
-    const grade=readFileSync(new URL('../dist/gamutant-spectral.css',import.meta.url),'utf8');
+    const grade=readFileSync(new URL('../dist/spectral.css',import.meta.url),'utf8');
     const names=Array.from({length:8},(_,i)=>'--comparison-'+i);
     const singles=names.map((key,k)=>
       '@property '+key+'{syntax:"<color>";inherits:false;initial-value:black}'+

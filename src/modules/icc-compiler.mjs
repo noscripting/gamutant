@@ -9,8 +9,8 @@ import {
   lutTag,
   parseCube,
   evalCube,
-} from '../vendor/v03-icc.mjs';
-import { keep } from '../vendor/v06-keep.mjs';
+} from '../vendor/v01-icc.mjs';
+import { keep } from '../vendor/v04-keep.mjs';
 import { compileLut3dTetra } from './lut3d-tetra.mjs';
 import { compileResidualLut } from './lut.mjs';
 import { compileCpCubeLut, compileTrilinearCubeLut } from './cp-cube-lut.mjs';

@@ -1,4 +1,4 @@
-// The test suite: every check against gamutant-all.css (every part) or gamutant.css (the core, where a check's parts
+// The test suite: every check against dist/all.css (every part) or gamutant.css (the core, where a check's parts
 // are all gamut mapping), each in Chrome for Testing, WebKit and release Firefox (Playwright,
 // through test/engines.mjs), four at a time (JOBS=n; 8 took 793 s against 433 s, and failed two timed checks). Prints each check's verdict lines and exits 1 when any check fails.
 // Usage: npm test   (or node test/run.mjs [--node | --fast | name ...])
@@ -69,7 +69,7 @@ const CHECKS = [
   ['live-media', 'live-media-check.mjs', [], 'BT.2390 PQ EETF, single-child 20-bit ZCAM+CAM16, and seventeen 60 fps live GPU photo/video/accessibility filters'],
   ['colorimetry-parts', 'colorimetry-parts-check.mjs', [], '.gamut-icc-cmyk (FOGRA39 16-primary Demichel/Yule-Nielsen), .gamut-relight (Mallett-Yuksel 2019 6 illuminants + camera), and .gamut-kelvin (Planckian 1,000-25,000 K + Ohno Duv)'],
   ['v004-api', 'v004-api-check.mjs', [], '.gamut-cvd-sim, .gamut-adapt, .gamut-hct, .gamut-delta-e and .gamut-contrast-score across Chrome, WebKit and Firefox'],
-  ['build', 'build-check.mjs', [], 'the build: gamutant-all.css, the six sheets cut from it, parts/, filters/ and functions.json written again in memory, byte for byte as committed'],
+  ['build', 'build-check.mjs', [], 'the build: dist/all.css, the six sheets cut from it, parts/, filters/ and functions.json written again in memory, byte for byte as committed'],
   ['gma-parts', 'gma-parts-check.mjs', [], '.gamut-minde-3d and .gamut-ciede2000-fit (0-frame 3D gamut mappers)'],
   ['solve-parts', 'solve-parts-check.mjs', [], '.gamut-extract-24, .gamut-apca-text, .gamut-wcag-cvd, .gamut-brand-repair, .gamut-theme-solve and .gamut-paint-unmix'],
   ['solve-projection', 'solve-projection-check.mjs', [], '.gamut-apca-text, .gamut-wcag-cvd, .gamut-brand-repair and .gamut-theme-solve on one element each, at load and after a change in place: APCA Lc, WCAG ratio and OkLab separation for the worst of four observers'],
@@ -84,15 +84,15 @@ const CHECKS = [
   ['constants', 'constants-check.mjs', [], 'the sheet\'s matrices: each row of three products a row of a published matrix (Color.js 0.7.1\'s conversions, OkLab, Jzazbz, ICtCp, Compositing 1) to its digits'],
   ['spaces-hostile', 'spaces-hostile-check.mjs', [], 'the spaces parts on hostile inputs: none hues, alpha 0, angle hues, none and percentages, negative HDR channels'],
   ['twin-calibration', 'twin-calibration-check.mjs', [], 'test/ref/engine-twin.mjs + twin-eval.mjs: 40 cross-space, transfer, color-mix, math and @property hop expressions calibrated against live Chrome, WebKit and Firefox'],
-  ['twin-shrink-node', '../src/twin-shrink.mjs', ['--self-test'], '3-engine twin guard, clamp, digit-precision shrinker and part fuzzer self-test (Node)'],
+  ['twin-shrink-node', 'twin-shrink.mjs', ['--self-test'], '3-engine twin guard, clamp, digit-precision shrinker and part fuzzer self-test (Node)'],
   ['tutorial', 'tutorial-check.mjs', [], 'TUTORIAL.md: every color and ratio it states, measured on its final page'],
   ['reftests', 'wpt-check.mjs', [], 'wpt/: every part as a WPT reftest'],
-  ['bundles', 'parts-check.mjs', ['bundles'], 'the six sheets cut from gamutant-all.css: each the whole\'s own text with its parts, no name two of them hold written two ways, and every single, pair, and full-set combination painting as the whole sheet does'],
+  ['bundles', 'parts-check.mjs', ['bundles'], 'the six sheets cut from dist/all.css: each the whole\'s own text with its parts, no name two of them hold written two ways, and every single, pair, and full-set combination painting as the whole sheet does'],
   ['parts', 'parts-check.mjs', [], 'dist/parts/: each part file the whole sheet\'s own text, and any order beside the others'],
 ];
 const PRESETS = {
-  '--node': ['build', 'plumb-gate', 'arithmetic', 'constants', 'docs', 'autodiff-node', 'egraph-node', 'twin-shrink-node', 'minimax-node', 'lut3d-tetra-node', 'spectral-up-node', 'zcam-hdr-node', 'expect', 'quotes'],
-  '--fast': ['build', 'plumb-gate', 'arithmetic', 'constants', 'docs', 'functions', 'syntax'],
+  '--node': ['build', 'constants', 'twin-shrink-node'],
+  '--fast': ['build', 'constants', 'functions', 'syntax'],
 };
 const rawArgs = process.argv.slice(2);
 const extraEnv = {};

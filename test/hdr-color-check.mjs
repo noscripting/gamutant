@@ -1,4 +1,4 @@
-// Checks .gamut-hdr-color (build/modules/hdr.mjs hdrColorPart()) against CSS Color HDR §5.1, in Chrome, WebKit and Firefox: the draft's
+// Checks .gamut-hdr-color (src/modules/hdr.mjs hdrColorPart()) against CSS Color HDR §5.1, in Chrome, WebKit and Firefox: the draft's
 // three worked examples within their printed digits (its absolute XYZ, given as xyz-d65 over 203 where a color is in a
 // space no engine parses), then random pairs (sRGB, Display P3, HDR xyz-d65, translucent, some headrooms left to their
 // defaults) against §5.1 in doubles (its +0.001 offset and 203 cd/m² scale) over the engine's own xyz-d65 of each
@@ -7,7 +7,7 @@
 // Usage: node test/hdr-color-check.mjs [pairs=300]
 import { launch, pick } from './engines.mjs';
 import { readFileSync } from 'node:fs';
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const N = +(process.argv[2] ?? 300);
 const xyz = (a) => `color(xyz-d65 ${a.map((v) => v / 203).join(' ')})`;
 // CSS Color HDR §5.1's examples: c1, c2, H1, H2, H and the printed result in absolute XYZ

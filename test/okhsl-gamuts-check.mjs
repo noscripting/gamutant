@@ -1,5 +1,5 @@
 // Checks .gamut-okhsl, .gamut-okhsv and .gamut-okhsl-from under --gamut-target: display-p3 and rec2020 (#8659's P3
-// constants and a Rec. 2020 set fitted here, build/okhsl-fit.mjs) against Ottosson's model run numerically for that gamut (test/ref/okhsl.mjs exact(): the cusp's maximum
+// constants and a Rec. 2020 set fitted here, src/okhsl-fit.mjs) against Ottosson's model run numerically for that gamut (test/ref/okhsl.mjs exact(): the cusp's maximum
 // saturation and the gamut's edge found by bisection), in Chrome, WebKit and Firefox, and their functions under the
 // same ancestor in Chrome: the hue circle at s 1, corners, random h s l / h s v, and colors of the gamut with their s,
 // l, both or neither replaced. Distances are in the target's 8-bit encoding (display-p3; rec2020 by BT.2020's curve,
@@ -15,7 +15,7 @@ import { pick, open, runEngines } from './engines.mjs';
 import { GAMUTS, exact, okhslToOklab, oklabToOkhsl, okhsvToOklab, setBranch, atCorner } from './ref/okhsl.mjs';
 import { gamut, prefixSheet, withFunctions } from './ref/classes.mjs';
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs;
-const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-spaces.css', import.meta.url), 'utf8'));
+const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/spaces.css', import.meta.url), 'utf8'));
 const base = process.env.BASE && prefixSheet(readFileSync(process.env.BASE, 'utf8'));
 const N = +(process.argv[2] ?? (process.env.QUICK ? 40 : 150));
 const ENC = { 'display-p3': 'p3', rec2020: '--rec2020-oetf', 'a98-rgb': 'a98rgb', srgb: 'srgb' }, LIN = { 'display-p3': 'p3-linear', rec2020: 'rec2020-linear', 'a98-rgb': 'a98rgb-linear' };

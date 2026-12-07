@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 const PARTS = [['screen-edge', '--gamut-rel: 0.8'], ['palette-step', '--gamut-tone: 60'], ['palette-step', '--gamut-tone: 85; --gamut-chroma-scale: 0.5'], ['okhsl-from', '--gamut-okhsl-s: 0.5'], ['okhsl-from', '--gamut-okhsl-l: 0.7']];
 const INPUTS = ['currentColor', 'oklch(from currentColor l calc(c * 0.8) h)', 'color-mix(in oklab, currentColor 60%, oklch(0.6 0.2 30))'];
 const COLORS = ['oklch(0.7 0.2 150)', '#3366cc', 'oklch(0.55 0.26 30)'], NEXT = ['oklch(0.62 0.18 300)', 'rgb(204 51 102)'];

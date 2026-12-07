@@ -10,7 +10,7 @@
 // --gamut-zcam-{j,c,h,q,m,s}, --gamut-cam16-{j,c,h,q,m,s}, --gamut-hdr-{x,y,z}
 // and --gamut-out (encoding and source alpha preserved). Supply
 // --gamut-zcam-{j,c,h}-in to synthesize another color.
-import { CAT02, D65, ILLUMINANT_A, M16, SURROUNDS, inv, mmul, mul } from '../vendor/v21-cam.mjs';
+import { CAT02, D65, ILLUMINANT_A, M16, SURROUNDS, inv, mmul, mul } from '../vendor/v19-cam.mjs';
 import { COLOR_MATRICES, JZAZBZ, ST2084_PQ } from './color-constants.mjs';
 
 const ROOT = '.gamut-zcam';

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
 import { makeCubeText, compileResidualLut, lutMarkup } from '../src/modules/lut.mjs';
-import { parseCube, evalCube } from './vendor/v01-icc.mjs';
+import { parseCube, evalCube } from '../src/vendor/v01-icc.mjs';
 
 const text = makeCubeText('cine', 65), cube = parseCube(text);
 const compiled = compileResidualLut({ cubeText: text });
@@ -14,7 +14,7 @@ assert.equal(compiled.knots, 274625);
 assert.ok(compiled.retained < compiled.knots / 4 && compiled.maxKnotError255 <= 0.5);
 const subjects = [{ label: 'compiler', css: compiled.css, faces: compiled.pages }];
 if (!process.argv.includes('--source')) {
-  subjects.push({ label: 'shipped', css: readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8'), faces: 0 });
+  subjects.push({ label: 'shipped', css: readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'), faces: 0 });
 }
 const samples = [[0, 0, 0], [1, 1, 1], [1, 0, 1], [0, 1, 1]];
 for (const k of [0.25, 0.5, 0.75]) {

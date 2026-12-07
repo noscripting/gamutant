@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import { pick, open } from './engines.mjs';
 import { prefixSheet } from './ref/classes.mjs';
 
-const css = readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+const css = readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 const base = process.env.BASE ? prefixSheet(readFileSync(process.env.BASE, 'utf8')) : null;
 const cjs = createRequire(import.meta.url)('colorjs.io'), Color = cjs.default ?? cjs;

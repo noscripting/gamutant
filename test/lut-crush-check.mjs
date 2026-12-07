@@ -1,4 +1,4 @@
-// The fontless LUT parts (build/modules/lut.mjs) against trilinear interpolation of the .cube text each one stands for:
+// The fontless LUT parts (src/modules/lut.mjs) against trilinear interpolation of the .cube text each one stands for:
 //   .gamut-lut-filmic, .gamut-lut-cine, .gamut-lut-kodak (17 knots an axis), .gamut-lut-cine-65 (65)
 // One element a LUT, its inputs changed in place: cube vertices, both sides of cell boundaries, inputs outside the
 // domain, random points, and the points where the output clamp bends a cell. No fonts, no animations.
@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart, lutMarkup, makeCubeText } from '../src/modules/lut.mjs';
-import { parseCube, evalCube } from './vendor/v01-icc.mjs';
+import { parseCube, evalCube } from '../src/vendor/v01-icc.mjs';
 
 const TOLERANCE = 0.05;   // /255
 const module = [lutFilmicPart(), lutCinePart(), lutKodakPart()];
@@ -22,7 +22,7 @@ const source = () => {
     /@property (--[\w-]+)\{[^}]*\}/g, (rule, name) => (seen.has(name) ? '' : (seen.add(name), rule)))}`;
 };
 const css = process.argv.includes('--source') ? source()
-  : readFileSync(process.env.SHEET ?? new URL('../dist/gamutant-all.css', import.meta.url), 'utf8');
+  : readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8');
 
 const LUTS = [
   { name: 'filmic', formula: 'filmic', size: 17 },
