@@ -2,6 +2,10 @@
 
 A CSS-only color library. Fit wide-gamut colors to the screen, pick readable text colors, mix pigments, and work in Okhsl, Okhsv, HCT, CMYK and HDR spaces. No JavaScript at runtime.
 
+## License
+
+MIT, see LICENSE. Math comes from Color.js by Lea Verou and Chris Lilley, Björn Ottosson’s Okhsl and gamut clipping code, spectral.js by Ronald van Wijnen, Google’s material-color-utilities and the CSS Color drafts’ sample code. The 1 nm spectral weights adapt CIE 1931 observer data under CC BY-SA 4.0 (see LICENSE-THIRD-PARTY).
+
 ## Installation
 
 ```sh
@@ -117,7 +121,3 @@ npm run build
 npm run browsers
 npm test
 ```
-
-## License
-
-MIT, see [LICENSE](LICENSE). Third-party math credits and notices are in [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).
