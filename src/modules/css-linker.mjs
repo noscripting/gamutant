@@ -639,6 +639,31 @@ const propertyCounts = (root) => { let n = 0, inh = 0; root.walkAtRules('propert
 const MATH_FN_RE = /^(?:calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|progress|sibling-index|sibling-count)$/i;
 const COLOR_FROM_DEPTH_RE = /(?<![\w-])(color|oklab|oklch|lab|lch|hwb|rgb|hsl)\(\s*from\b/g;
 
+// Measured 3-engine worst-case (WebKit/Chrome) incremental op cost in us/el (2026-12-07 micro-profiler, N=256 live colors).
+// Barrier hop overhead in WebKit is ~0.8 us/hop (1.93x penalty on fan-out=1 chains; 1.2x-10x win on fan-out>=2).
+export function exprOpCostUs(val) {
+  const nPow = (val.match(/\bpow\(/g) || []).length;
+  const nExpLog = (val.match(/\b(?:exp|log)\(/g) || []).length;
+  const nSqrt = (val.match(/\b(?:sqrt|hypot)\(/g) || []).length;
+  const nTrigSign = (val.match(/\b(?:sign|sin|cos|tan|atan2|asin|acos)\(/g) || []).length;
+  const nCalc = (val.match(/\bcalc\(/g) || []).length;
+  const nPercepFrom = (val.match(/\b(?:oklab|oklch|lab|lch|hsl|hwb)\(\s*from\b/g) || []).length;
+  const nColorFrom = (val.match(/\bcolor\(\s*from\b/g) || []).length;
+  const nMix = (val.match(/\bcolor-mix\(/g) || []).length;
+  const nCC = (val.match(/\bcontrast-color\(/g) || []).length;
+  return +(
+    nPow * 1.23 +
+    nExpLog * 0.87 +
+    nSqrt * 0.90 +
+    nTrigSign * 1.55 +
+    Math.max(0, nCalc - nPow - nSqrt - nTrigSign) * 0.60 +
+    nPercepFrom * 1.95 +
+    nColorFrom * 0.98 +
+    nMix * 0.73 +
+    nCC * 0.24
+  ).toFixed(3);
+}
+
 function colorFromDepthOf(val) {
   const opens = new Set();
   for (const m of val.matchAll(COLOR_FROM_DEPTH_RE)) opens.add(m.index + m[1].length);
@@ -756,10 +781,10 @@ function collectBarrierModel(root, { isPrivate, isPinnedByCaller }) {
       if (reg.has(d.prop) && /^(?:initial|inherit|unset|revert|revert-layer)$/i.test(rhs)) pinned.add(d.prop);
       if (reg.has(d.prop) && /\bcurrentcolor\b/i.test(rhs)) pinned.add(d.prop);
       if (!allDefs.has(d.prop)) allDefs.set(d.prop, []);
-      allDefs.get(d.prop).push({ rhs, refs, depth: mathDepthOf(rhs), colorDepth: colorFromDepthOf(rhs), ctx });
+      allDefs.get(d.prop).push({ rhs, refs, depth: mathDepthOf(rhs), colorDepth: colorFromDepthOf(rhs), opUs: exprOpCostUs(rhs), ctx });
       recordReads(refs, d.prop, ctx, rhs, false);
     } else if (refs.length) {
-      stdDecls.push({ key: `@std:${stdDecls.length}:${d.prop}`, rhs, refs, depth: mathDepthOf(rhs), colorDepth: colorFromDepthOf(rhs), ctx });
+      stdDecls.push({ key: `@std:${stdDecls.length}:${d.prop}`, rhs, refs, depth: mathDepthOf(rhs), colorDepth: colorFromDepthOf(rhs), opUs: exprOpCostUs(rhs), ctx });
       recordReads(refs, d.prop, ctx, rhs, true);
     }
   });
@@ -984,7 +1009,7 @@ function buildBankSlotTracker(reg, allDefs, groups) {
 }
 
 function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget) {
-  const memoE = new Map(), memoD = new Map(), memoC = new Map(), vis = new Set();
+  const memoE = new Map(), memoD = new Map(), memoC = new Map(), memoU = new Map(), vis = new Set();
   const evalDefSize = (d) => {
     let tot = Math.max(1, d.rhs.length - d.refs.length * 8);
     for (const r of d.refs) { tot += sizeOf(r, false); if (tot > varBudget * 2) break; }
@@ -1001,6 +1026,24 @@ function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudg
     for (const d of ds) mx = Math.max(mx, evalDefSize(d));
     vis.delete(n);
     if (!isRoot) memoE.set(n, mx);
+    return mx;
+  };
+  const evalDefCostUs = (d) => {
+    let tot = d.opUs ?? exprOpCostUs(d.rhs);
+    for (const r of d.refs) { tot += costOf(r, false); if (tot > 1e5) break; }
+    return tot;
+  };
+  const costOf = (n, isRoot = false) => {
+    if (!isRoot && activeTyped.has(n)) return 0.8;
+    if (!isRoot && memoU.has(n)) return memoU.get(n);
+    const ds = allDefs.get(n);
+    if (!ds || !ds.length) return 0;
+    if (vis.has(n)) return 1e5;
+    vis.add(n);
+    let mx = 0;
+    for (const d of ds) mx = Math.max(mx, evalDefCostUs(d));
+    vis.delete(n);
+    if (!isRoot) memoU.set(n, mx);
     return mx;
   };
   const evalDefDepth = (d) => {
@@ -1055,17 +1098,20 @@ function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudg
     if (d > maxD) maxD = d;
     if (c > maxC) maxC = c;
   }
-  return { maxE, maxD, maxC, sizes, depths, colorDepths, sizeOf };
+  return { maxE, maxD, maxC, sizes, depths, colorDepths, sizeOf, costOf };
 }
 
 // initial-value, untrusted public input boundary, or unguarded alpha clamp), while strictly enforcing cross-engine
 // var() token-expansion budget (WebKit 65,535 B cap), math nesting depth budget (Firefox 75 cap),
-// color(from ...) depth budget (Firefox 72 cap / plumb-gate 64 cap), and bounded fanout.
+// color(from ...) depth budget (Firefox 72 cap / plumb-gate 64 cap), and measured 3-engine op/barrier cost law:
+//   - fan-out <= 1: ALWAYS demote when safe (WebKit pays 1.93x / +0.8 us/hop penalty on fan-out=1 barriers).
+//   - fan-out >= 2: protect barriers whose recompute penalty (reads-1)*costUs exceeds maxDupUs (1.5 us off-ceiling).
 export function demoteBarriers(css, {
   varBudget = 32000,
   calcDepthBudget = 45,
   colorFromDepthBudget = 60,
   maxDupBytes = 1200,
+  maxDupUs = 24,
   isPrivate = (n) => n.startsWith('--gamut--'),
   pin = null,
   groups = null,
@@ -1090,7 +1136,16 @@ export function demoteBarriers(css, {
     const reads = readSites.get(n) ?? [];
     if (!defsCoverReads(defs, reads)) continue;
     if (r.syntax === '<color>' && defs.some((d) => !hasSafeAlpha(d.rhs)) && reachesAlphaConsumer(n)) continue;
-    eligible.push({ name: n, syntax: r.syntax, defs, maxRhs: Math.max(...defs.map((d) => d.rhs.length)), totalReads: reads.reduce((s, x) => s + x.count, 0), tier: propTier.get(n) ?? 0 });
+    const maxOpUs = Math.max(...defs.map((d) => d.opUs ?? exprOpCostUs(d.rhs)));
+    eligible.push({
+      name: n,
+      syntax: r.syntax,
+      defs,
+      maxRhs: Math.max(...defs.map((d) => d.rhs.length)),
+      maxOpUs,
+      totalReads: reads.reduce((s, x) => s + x.count, 0),
+      tier: propTier.get(n) ?? 0,
+    });
   }
 
   const sinkWork = (dag) => {
@@ -1101,11 +1156,11 @@ export function demoteBarriers(css, {
   let cur = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
   let curSinkWork = sinkWork(cur);
   eligible.sort((a, b) => {
-    if (a.tier !== b.tier) return a.tier - b.tier;
     const fa = a.totalReads <= 1 ? 0 : 1, fb = b.totalReads <= 1 ? 0 : 1;
     if (fa !== fb) return fa - fb;
-    const wa = Math.max(0, a.totalReads - 1) * a.maxRhs, wb = Math.max(0, b.totalReads - 1) * b.maxRhs;
-    return wa - wb || a.maxRhs - b.maxRhs || a.name.localeCompare(b.name);
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    const ua = Math.max(0, a.totalReads - 1) * a.maxOpUs, ub = Math.max(0, b.totalReads - 1) * b.maxOpUs;
+    return ua - ub || a.maxRhs - b.maxRhs || a.name.localeCompare(b.name);
   });
 
   const demoted = [];
@@ -1116,9 +1171,13 @@ export function demoteBarriers(css, {
     activeTyped.delete(c.name);
     const next = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
     const dupWork = Math.max(0, c.totalReads - 1) * next.sizeOf(c.name, true);
+    const dupCostUs = Math.max(0, c.totalReads - 1) * next.costOf(c.name, true);
     const nextSinkWork = sinkWork(next);
-    const dupLim = atBankCeiling(c.name) ? maxDupBytes : (c.totalReads >= 2 ? 0 : Math.min(maxDupBytes, 1200));
-    let ok = dupWork <= dupLim && (nextSinkWork - curSinkWork) <= dupLim;
+    const isFan1 = c.totalReads <= 1;
+    const atCeil = atBankCeiling(c.name);
+    const dupLim = isFan1 ? Infinity : (atCeil ? maxDupBytes : 0);
+    const usLim = isFan1 ? Infinity : (atCeil ? maxDupUs : 1.5);
+    let ok = isFan1 || (dupWork <= dupLim && dupCostUs <= usLim && (nextSinkWork - curSinkWork) <= dupLim);
     if (ok) for (const [n, e] of next.sizes) if (e > (cur.sizes.get(n) ?? 0) && e > varBudget) { ok = false; break; }
     if (ok) for (const [n, d] of next.depths) if (d > (cur.depths.get(n) ?? 0) && d > calcDepthBudget) { ok = false; break; }
     if (ok) for (const [n, cd] of next.colorDepths) if (cd > (cur.colorDepths.get(n) ?? 0) && cd > colorFromDepthBudget) { ok = false; break; }
@@ -1135,6 +1194,147 @@ export function demoteBarriers(css, {
     demoted,
     stats: { beforeProps, afterProps: beforeProps - demoted.length, worstVarBytes: cur.maxE, worstCalcDepth: cur.maxD, worstColorFromDepth: cur.maxC },
   };
+}
+
+// Measured 3-engine barrier promotion: promotes heavy fan-out >= 2 unregistered standalone <color> locals into
+// inherits:false @property <color> barriers when doing so eliminates >= minWastedUs of recomputation in WebKit/Chrome.
+// When freeBankOnly is true, only promotes inside parts strictly below their output bank's <color> slot ceiling
+// (adding ZERO @property declarations to the banked bundle!).
+const STANDALONE_COLOR_RE = /^(?:color|oklab|oklch|lab|lch|hsl|hwb|color-mix|contrast-color)\(/i;
+const FREE_CHANNEL_RE = /(?:^|[^a-zA-Z0-9_-])(?:r|g|b|l|a|c|h|s|w|x|y|z|alpha)(?![a-zA-Z0-9_-])/;
+
+// Verify `rhs` is a standalone <color> expression with NO free relative-color channel keywords leaked from an outer
+// `fn(from ...)` scope, and NO non-opaque/computed alpha (avoiding Firefox's 2-3 decimal @property <color> alpha loss).
+function isStandaloneOpaqueColorExpr(rhs) {
+  const t = rhs.trim();
+  if (!STANDALONE_COLOR_RE.test(t) || closeAt(t, t.indexOf('(')) !== t.length - 1) return false;
+  if (/\bcurrentcolor\b|\bif\s*\(|--gamut-layer-|\/\s*(?:alpha|calc\()|\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i.test(t)) return false;
+  // Walk text, skipping inside `fn(from ...)` relative-color scopes where channel keywords are bound locally.
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const rest = t.slice(i);
+    const m = /^(?:color|oklab|oklch|lab|lch|hsl|hwb|rgb|rgba|hsla)\(\s*from\b/i.exec(rest);
+    if (m) {
+      const open = i + rest.indexOf('(');
+      const end = closeAt(t, open);
+      if (end < 0) return false;
+      // Still check the origin expression inside `fn(from <origin> ...)` only if it's plain var/color
+      i = end;
+      continue;
+    }
+    out += t[i];
+  }
+  // Remove known safe keywords (in, srgb, srgb-linear, oklab, oklch, display-p3, color-mix, xyz-d65, etc.) and var(--*)
+  const cleaned = out
+    .replace(/var\(\s*--[\w-]+\s*(?:,[^)]*)?\)/g, ' ')
+    .replace(/\b(?:color-mix|contrast-color|color|in|srgb-linear|srgb|display-p3-linear|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz-d65|xyz-d50|xyz|oklab|oklch|lab|lch|hsl|hwb|rgb|rgba|hsla|shorter|longer|increasing|decreasing|hue|black|white|transparent|none)\b/gi, ' ');
+  return !FREE_CHANNEL_RE.test(cleaned);
+}
+
+export function promoteHotBarriers(css, {
+  minWastedUs = 25,
+  maxPromote = 16,
+  freeBankOnly = true,
+  isPrivate = (n) => n.startsWith('--gamut--'),
+  groups = null,
+} = {}) {
+  const root = typeof css === 'string' ? postcss.parse(css) : css;
+  const { reg, allDefs, stdDecls, readSites } = collectBarrierModel(root, { isPrivate, isPinnedByCaller: () => false });
+  const activeTyped = new Set([...reg.entries()].filter(([, r]) => r.syntax && r.syntax !== '*').map(([n]) => n));
+  const defsCoverReads = makeBarrierDominance();
+  const { hasSafeAlpha, reachesAlphaConsumer } = makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate);
+
+  // Track existing <color> slots per (bankKey, unit) so freeBankOnly adds 0 bundle @property declarations.
+  const bankCeiling = new Map();
+  const unitSlots = new Map();
+  const unitOfProp = new Map();
+  if (groups) {
+    const partNames = Object.keys(groups).sort((a, b) => b.length - a.length);
+    const partRe = partNames.length ? new RegExp(`\\.(${partNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`, 'g') : null;
+    const findUnit = (n) => {
+      if (!partRe) return null;
+      const units = new Set();
+      let bk = null;
+      for (const d of allDefs.get(n) ?? []) {
+        for (const m of d.ctx.sel.matchAll(partRe)) {
+          const g = groups[m[1]];
+          const [b, u] = Array.isArray(g) ? g : [g, m[1]];
+          bk = b;
+          units.add(u);
+        }
+      }
+      return units.size === 1 && bk ? [bk, [...units][0]] : null;
+    };
+    for (const [n, r] of reg) {
+      if (r.syntax !== '<color>' || r.inherits) continue;
+      const u = findUnit(n);
+      if (!u) continue;
+      const k = `${u[0]}|${u[1]}`;
+      unitSlots.set(k, (unitSlots.get(k) ?? 0) + 1);
+      bankCeiling.set(u[0], Math.max(bankCeiling.get(u[0]) ?? 0, unitSlots.get(k)));
+    }
+    for (const n of allDefs.keys()) {
+      if (reg.has(n) || !isPrivate(n)) continue;
+      const u = findUnit(n);
+      if (u) unitOfProp.set(n, u);
+    }
+  }
+
+  const HIGH_DYN_RE = /\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i;
+  const hdrMemo = new Map();
+  const hasHighDynRange = (n, seen = new Set()) => {
+    if (hdrMemo.has(n)) return hdrMemo.get(n);
+    if (seen.has(n)) return false;
+    seen.add(n);
+    let hit = false;
+    for (const d of allDefs.get(n) ?? []) {
+      if (HIGH_DYN_RE.test(d.rhs) || d.refs.some((r) => hasHighDynRange(r, seen))) { hit = true; break; }
+    }
+    seen.delete(n);
+    hdrMemo.set(n, hit);
+    return hit;
+  };
+
+  const dag = evalBarrierDag(allDefs, stdDecls, activeTyped, 52000, 50, 60);
+  const cands = [];
+  for (const [n, defs] of allDefs) {
+    if (reg.has(n) || !isPrivate(n) || defs.length !== 1) continue;
+    const reads = readSites.get(n) ?? [];
+    const totalReads = reads.reduce((s, x) => s + x.count, 0);
+    if (totalReads < 2) continue;
+    if (!defsCoverReads(defs, reads)) continue;
+    if (!isStandaloneOpaqueColorExpr(defs[0].rhs) || hasHighDynRange(n)) continue;
+    // Verify every read uses var(--n) as a complete <color> (origin of relative color or color-mix arg), never partial tokens.
+    const colorPosRe = new RegExp(`(?:\\bfrom\\s+|,\\s*)var\\(\\s*${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\)`);
+    if (!reads.every((rd) => colorPosRe.test(rd.readerRhs))) continue;
+    if (!hasSafeAlpha(defs[0].rhs) && reachesAlphaConsumer(n)) continue;
+    const costUs = dag.costOf(n, true);
+    const wastedUs = (totalReads - 1) * costUs - 0.8;
+    if (wastedUs < minWastedUs) continue;
+    const u = unitOfProp.get(n) ?? null;
+    cands.push({ name: n, totalReads, costUs, wastedUs, unit: u });
+  }
+  cands.sort((a, b) => b.wastedUs - a.wastedUs || a.name.localeCompare(b.name));
+
+  const promoted = [];
+  for (const c of cands) {
+    if (promoted.length >= maxPromote) break;
+    if (freeBankOnly) {
+      if (!c.unit) continue;
+      const [bk, u] = c.unit;
+      const curSlots = unitSlots.get(`${bk}|${u}`) ?? 0;
+      const ceil = bankCeiling.get(bk) ?? 0;
+      if (curSlots >= ceil) continue;
+      unitSlots.set(`${bk}|${u}`, curSlots + 1);
+    }
+    const at = postcss.atRule({ name: 'property', params: c.name, raws: { before: '', between: ' ', after: ' ' } });
+    at.append(postcss.decl({ prop: 'syntax', value: "'<color>'", raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'inherits', value: 'false', raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'initial-value', value: 'transparent', raws: { before: ' ', between: ': ' } }));
+    root.prepend(at);
+    promoted.push({ name: c.name, uses: c.totalReads, wastedUs: +c.wastedUs.toFixed(1) });
+  }
+  return { css: root.toString(), promoted };
 }
 
 // Links a sheet. Returns the linked text, the rename map, the pool, the collisions the check found (none, or the

@@ -5,6 +5,8 @@
 //   .relight-camera                       unadapted daylight-balanced camera view (no Bradford adaptation)
 // 0 @property, 0 fonts, 0 animations, 1 element, zero runtime external dependencies.
 
+import { noneHueGuardCss } from './common.mjs';
+
 export const RELIGHT_ILLUMINANTS = Object.freeze(['a', 'd50', 'd65', 'fl2', 'fl11', 'ledb1']);
 
 // Pre-integrated XYZ-D65 -> XYZ-D65 (eye, Bradford-adapted) and XYZ-D65 -> unadapted XYZ (camera) 3x3 matrices:
@@ -129,13 +131,13 @@ export function relightPart() {
     expr: matRows(RELIGHT_MATRICES[id][mode], dps[id]),
   }));
   const illDecl = (id) => [{ name: '--gamut--rl-m', expr: id === 'd65' ? 'x y z' : `var(--gamut--rl-${id})` }];
-  return compilePartClass({
+  return `${noneHueGuardCss('.relight', { prop: '--gamut--rl-in', prefix: '--gamut--rlq-' })}\n${compilePartClass({
     name: 'relight',
     steps: [
       ...matDecls('eye', EYE_DP),
       ...illDecl('a'),
     ],
-    outExpr: 'color(from var(--gamut-in, black) xyz var(--gamut--rl-m) / alpha)',
+    outExpr: 'color(from var(--gamut--rl-in) xyz var(--gamut--rl-m) / alpha)',
     // Emit @container blocks before .relight-* modifiers so single-class modifiers (.relight-d50, .relight-camera)
     // beat @container {.relight} by source order; .relight-camera swaps the 5 indirect illuminant matrix vars in place.
     blocks: [
@@ -146,7 +148,7 @@ export function relightPart() {
       { selector: '.relight-camera', decls: matDecls('camera', CAM_DP) },
       ...RELIGHT_ILLUMINANTS.map((id) => ({ selector: `.relight-${id}`, decls: illDecl(id) })),
     ],
-  });
+  })}`;
 }
 
 export function relightDirectFunction(pool) {

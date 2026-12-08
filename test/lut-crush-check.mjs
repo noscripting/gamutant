@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open, pick, runEngines } from './engines.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart, lutMarkup, makeCubeText } from '../src/modules/lut.mjs';
-import { parseCube, evalCube } from '../src/vendor/v01-icc.mjs';
+import { parseCube, evalCube } from '../src/vendor/v02-icc.mjs';
 
 const TOLERANCE = 0.05;   // /255
 const module = [lutFilmicPart(), lutCinePart(), lutKodakPart()];

@@ -85,3 +85,34 @@ export function pqEotfExact(N, pqScale = 1, { f32 = false } = {}) {
   const Y = peakNits * Math.pow(u, 1 / m1);
   return { P, u, Y };
 }
+
+// CIECAM16 / CIECAM02 surround factors, illuminant whites, cone matrices, and 3x3 algebra
+export const SURROUNDS = {
+  average: { F: 1, c: 0.69, Nc: 1 },
+  dim: { F: 0.9, c: 0.59, Nc: 0.9 },
+  dark: { F: 0.8, c: 0.525, Nc: 0.8 },
+};
+const fromXY = (x, y) => [x / y, 1, (1 - x - y) / y];
+export const D65 = fromXY(0.3127, 0.329);
+export const ILLUMINANT_A = fromXY(0.44758, 0.40745);
+export const M16 = [
+  [0.401288, 0.650173, -0.051461],
+  [-0.250268, 1.204414, 0.045854],
+  [-0.002079, 0.048952, 0.953127],
+];
+export const CAT02 = [
+  [0.7328, 0.4296, -0.1624],
+  [-0.7036, 1.6975, 0.0061],
+  [0.003, 0.0136, 0.9834],
+];
+export const mul = (M, v) => M.map((r) => r.reduce((s, m, i) => s + m * v[i], 0));
+export const mmul = (A, B) => A.map((r) => B[0].map((_, j) => r.reduce((s, a, k) => s + a * B[k][j], 0)));
+export const inv = (M) => {
+  const [[a, b, c], [d, e, f], [g, h, i]] = M;
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  return [
+    [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+    [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+    [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+  ];
+};

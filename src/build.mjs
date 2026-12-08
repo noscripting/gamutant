@@ -15,7 +15,11 @@ import { bt2390PqPart, hdrColorPart, hdrSpacesPart, rec2100Part } from './module
 import { hdrTonePart } from './modules/hdr-tone.mjs';
 import { zcamPart, cam16VcPart } from './modules/zcam.mjs';
 import { softProofPart, softProofAlarmPart, softProofEcgPart } from './modules/soft-proof.mjs';
-import { pipeV2Part, sameElementTargetFitPart } from './modules/stage-mux.mjs';
+import { pipeV2Part } from './modules/stage-mux.mjs';
+import { hwTargetFitPart, hwGamutCheckPart, hwChromaBoostPart } from './modules/hw-alu.mjs';
+import { designSystemPart } from './modules/design-system.mjs';
+import { paletteSolvePart } from './modules/palette-solve.mjs';
+import { spectral31Part, spectral31PresetsPart, spectralThinFilmPart, spectralFluorescePart } from './modules/spectral-31.mjs';
 import { minde } from './modules/mapping.mjs';
 import { colorInterpolatePart, layersPart, mixPart, paintPart, stopsPart } from './modules/mix.mjs';
 import { cmykPart, okhslFromPart, okhslPart, okhsvPart } from './modules/spaces.mjs';
@@ -29,7 +33,7 @@ import { minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
 import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
 import { pipePart } from './modules/pipe.mjs';
-import { demoteBarriers } from './modules/css-linker.mjs';
+import { demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
 import { compileFunctionsBundle } from './modules/fn-wiring.mjs';
 import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
@@ -44,15 +48,15 @@ const postcss = createRequire(import.meta.url)('postcss');
 // The function forms, in the sheet's order: registry.mjs's fn, one a part
 export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ cls: part, ...fn }));
 
-const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
+const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'check', 'system', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
 
-const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2']);
+const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt']);
 const PINNED_BARRIER_EXACT = new Set([
   '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
   '--gamut--mt-yt',
 ]);
 const PROP_OUT = "@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }";
-const DEFAULT_BARRIERS = { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000 };
+const DEFAULT_BARRIERS = { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000, maxDupUs: 250 };
 
 export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   const outputs = new Map();
@@ -102,7 +106,17 @@ const head = (name, what) => `/* ${name}: ${what}. */`;
 function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCtx = null } = {}) {
   const core = coreCtx ?? coreParts({ mapping, pool: evalPool() });
   if (name === 'core') {
-    return { entries: [['k', core.coreCss], pipePart(), pipeV2Part(), sameElementTargetFitPart()], afterBank: null };
+    return {
+      entries: [
+        ['k', core.coreCss],
+        pipePart(),
+        pipeV2Part(),
+        hwTargetFitPart({ cls: '.target-fit' }),
+        hwGamutCheckPart({ cls: '.check' }),
+        hwChromaBoostPart({ cls: '.chroma-boost' }),
+      ],
+      afterBank: null,
+    };
   }
   if (name === 'spaces') {
     return {
@@ -113,6 +127,10 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['cm', cmykPart()],
         ['ic', iccCmykPart()],
         adaptPart(),
+        ['kv', kelvinPart()],
+        lutFilmicPart(),
+        lutCinePart(),
+        lutKodakPart(),
         ['rc', rec2100Part({ sharedPq: true })],
         ['hs', hdrSpacesPart()],
         ['hc', hdrColorPart()],
@@ -127,13 +145,14 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'mix') {
     return {
       entries: [
-        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct and .cam16-fit'),
+        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct, .cam16-fit and .system'),
         ['mx', mixPart()],
         ['sc', colorInterpolatePart()],
         ['ly', layersPart()],
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
         ['uc', cam16FitPart()],
+        ['ds', designSystemPart()],
       ],
       afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
     };
@@ -145,6 +164,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         PROP_OUT,
         ['m3', minde3dPart()],
         ['c2', ciede2000FitPart()],
+        ['pu', paintUnmixPart()],
         ['de', deltaEPart()],
         extract24Part(),
         ['ex', extractPart()],
@@ -156,7 +176,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
     const apcaSolved = apcaSolveParts({ includeCvd: false });
     return {
       entries: [
-        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve and .cvd-sim'),
+        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim and .palette-solve'),
         PROP_OUT,
         ['rt', readableTextPart()],
         ['cc', contrastColor()],
@@ -165,6 +185,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['cs', contrastScorePart()],
         apcaSolved.sharedCss,
         ['sv', [apcaSolved.ap, apcaSolved.wc, apcaSolved.br, apcaSolved.th].join('\n')],
+        ['ps', paletteSolvePart()],
       ],
       afterBank: null,
     };
@@ -172,15 +193,11 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'spectral') {
     return {
       entries: [
-        head('spectral', '.paint-unmix, .spectral-mix, .relight, .kelvin, .lut-filmic, .lut-cine, .lut-kodak and .soft-proof'),
+        head('spectral', '.spectral-mix, .spectral-31, .relight and .soft-proof'),
         PROP_OUT,
-        ['pu', paintUnmixPart()],
         spectralMixPart(),
+        ['s3', [spectral31Part(), spectral31PresetsPart(), spectralThinFilmPart(), spectralFluorescePart()].join('\n')],
         relightPart(),
-        ['kv', kelvinPart()],
-        lutFilmicPart(),
-        lutCinePart(),
-        lutKodakPart(),
         ['sp', `${softProofPart({ includeProfiles: true, demote: false })}\n${softProofAlarmPart()}\n${softProofEcgPart()}`],
       ],
       afterBank: null,
@@ -217,7 +234,8 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
     if (barriers) {
       const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
       const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });
-      const partsAfter = dem.css.split(SEP);
+      const prom = promoteHotBarriers(dem.css, { minWastedUs: 25, maxPromote: 16, freeBankOnly: true, groups: OUT_GROUP });
+      const partsAfter = prom.css.split(SEP);
       if (partsAfter.length === flat.length) for (let i = 0; i < flat.length; i++) flat[i] = partsAfter[i];
     }
     const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag: BUNDLE_TAG[name], pin });
@@ -227,7 +245,13 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
   }
   if (afterBank) afterBank(flat, applyBank);
   const seenProp = new Set();
-  const dedupProps = (t) => t.replace(/^@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m0, n) => (seenProp.has(n) ? '' : (seenProp.add(n), m0)));
+  const seenMediaProp = new Set();
+  const dedupProps = (t) => t
+    .replace(/^@media\s*\([^)]*\)\s*\{\s*@property\s+(--[\w-]+)\s*\{[^}]*\}\s*\}\n?/gm, (m0) => {
+      const k = m0.replace(/\s+/g, ' ').trim();
+      return seenMediaProp.has(k) ? '' : (seenMediaProp.add(k), m0);
+    })
+    .replace(/^@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m0, n) => (seenProp.has(n) ? '' : (seenProp.add(n), m0)));
   return flat.map(dedupProps).join('\n');
 }
 

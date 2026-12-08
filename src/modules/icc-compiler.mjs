@@ -1,7 +1,7 @@
-// Build-time compilers for ICC v2/v4 color profiles and 3D `.cube` LUTs (pure Node ESM, zero runtime JS).
+// Build-time compilers for ICC v2/v4 color profiles and font-free 3D `.cube` LUTs (pure Node ESM, zero runtime JS).
 // - compileIccProfile(bytes, name, { intent = 1 })  matrix/TRC, v2 lut8/lut16 (A2B + B2A + gamt), v4 mAB/mBA
 // - proofIccProfile(bytes, name, tokens, { intent = 1 })  print-preview proof chain on :root tokens
-// - compileCubeLut(cubeText, { name = 'custom', mode = 'auto', ...opts })  tetrahedral (9..17^3) or sparse residual (65^3)
+// - compileCubeLut(cubeText, { name = 'custom', ...opts })  zero-font live tetrahedral 3D `.cube` LUT compiler
 // - evalCubeTetra(cube, rgb)  exact 4-corner Kasson/Sakamoto 6-simplex tetrahedral evaluation
 import {
   read as readIccProfile,
@@ -9,11 +9,22 @@ import {
   lutTag,
   parseCube,
   evalCube,
-} from '../vendor/v01-icc.mjs';
-import { keep } from '../vendor/v04-keep.mjs';
-import { compileLut3dTetra } from './lut3d-tetra.mjs';
-import { compileResidualLut } from './lut.mjs';
-import { compileCpCubeLut, compileTrilinearCubeLut } from './cp-cube-lut.mjs';
+} from '../vendor/v02-icc.mjs';
+import { compileLiveCubeLut } from './lut.mjs';
+
+const keep = (name, expr) => {
+  const p = `${name}-`;
+  return {
+    props: ['e', 'a', 'b', 'c'].map((k) => `@property ${p}${k} { syntax: '<number>'; inherits: false; initial-value: 0; }`),
+    decls: [
+      `${p}e: round(down, log(max(abs(${expr}), 1e-290), 2));`,
+      `${p}a: round(to-zero, ${expr} * pow(2, 17 - var(${p}e)));`,
+      `${p}b: round(to-zero, rem(${expr} * pow(2, 17 - var(${p}e)), 1) * 524288);`,
+      `${p}c: calc(rem(${expr} * pow(2, 36 - var(${p}e)), 1) * 524288);`,
+      `${name}: calc((var(${p}a) + var(${p}b) / 524288 + var(${p}c) / 274877906944) * pow(2, var(${p}e) - 17));`,
+    ],
+  };
+};
 
 const N = (x) => +x;
 
@@ -273,18 +284,12 @@ export function evalCubeTetra(cube, rgb) {
   );
 }
 
-// Unified `.cube` LUT compiler: dispatches to zero-font CP tensor (`cp`), single-active-bank exact trilinear (`trilinear`),
-// 4-corner tetrahedral (`tetra`, 9..17^3), or sparse residual (`residual`, 65^3).
-export function compileCubeLut(cubeText, { name = 'custom', mode = 'auto', ...opts } = {}) {
-  if (mode === 'cp') return compileCpCubeLut(cubeText, { name, ...opts });
-  if (mode === 'trilinear') return compileTrilinearCubeLut(cubeText, { name, ...opts });
-  if (mode === 'residual') return compileResidualLut({ cubeText, name, ...opts });
-  if (mode === 'tetra') return compileLut3dTetra(cubeText, { name, ...opts });
+// Zero-font 3D `.cube` LUT compiler: compiles any `.cube` table directly onto pure CSS relative-color tetrahedral math.
+export function compileCubeLut(cubeText, { name = 'custom', ...opts } = {}) {
   const m = /^\s*LUT_3D_SIZE\s+(\d+)/m.exec(cubeText);
   const size = m ? Number(m[1]) : 0;
-  if (size >= 9 && size <= 17) return compileLut3dTetra(cubeText, { name, ...opts });
-  if (size > 17) return compileResidualLut({ cubeText, name, ...opts });
-  throw new RangeError(`compileCubeLut: unsupported or missing LUT_3D_SIZE (${size})`);
+  if (size < 2) throw new RangeError(`compileCubeLut: unsupported or missing LUT_3D_SIZE (${size})`);
+  return compileLiveCubeLut(cubeText, { name, ...opts });
 }
 
-export { readIccProfile, iccTransform, lutTag, parseCube, evalCube, compileCpCubeLut, compileTrilinearCubeLut };
+export { readIccProfile, iccTransform, lutTag, parseCube, evalCube };

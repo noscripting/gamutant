@@ -1,6 +1,6 @@
 {
   "name": "gamutant.css",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Gamut mapping, contrast and color operations in one stylesheet, no script: each part follows a CSS draft, a CSSWG issue or a published color library.",
   "license": "MIT AND Apache-2.0 AND W3C-20150513 AND CC-BY-SA-4.0",
   "repository": {
@@ -43,9 +43,7 @@
     "./compiler/sheet": "./dist/compiler/sheet.mjs",
     "./compiler/icc": "./dist/compiler/icc.mjs",
     "./compiler/spectral": "./dist/compiler/spectral.mjs",
-    "./compiler/filters": "./dist/compiler/filters.mjs",
-    "./compiler/ir": "./dist/compiler/ir.mjs",
-    "./compiler/experimental": "./dist/compiler/experimental.mjs"
+    "./compiler/shaders": "./dist/compiler/shaders.mjs"
   },
   "files": [
     "gamutant.css",
@@ -55,7 +53,6 @@
     "dist/filters/*.svg",
     "dist/compiler/*.mjs",
     "README.md",
-    "TUTORIAL.md",
     "LICENSE",
     "LICENSE-THIRD-PARTY"
   ],

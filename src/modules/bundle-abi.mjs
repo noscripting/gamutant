@@ -238,6 +238,7 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
   const animNodes = [];
   const mainNodes = [];
   const slotLayers = new Map();
+  const mediaPropsByKey = new Map();
 
   for (const [key, { file }] of Object.entries(BUNDLES)) {
     const css = bundleSheets[file] ?? bundleSheets[key];
@@ -256,6 +257,11 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
           throw new Error(`ABI conflict on @property ${nm} in ${file}: ${text} !== ${prev.text}`);
         }
         if (!prev) propsByName.set(nm, { text, node: n.clone() });
+        return;
+      }
+      if (n.type === 'atrule' && n.name === 'media' && n.nodes?.length && n.nodes.every((c) => c.type === 'atrule' && c.name === 'property')) {
+        const text = n.toString();
+        if (!mediaPropsByKey.has(text)) mediaPropsByKey.set(text, n.clone());
         return;
       }
       if (n.type === 'atrule' && n.name === 'keyframes') {
@@ -291,6 +297,7 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
       return sa.slice(sa.indexOf('{')).localeCompare(sb.slice(sb.indexOf('{'))) || sa.localeCompare(sb);
     });
   for (const p of propList) { p.raws.before = '\n'; out.append(p); }
+  for (const mp of mediaPropsByKey.values()) { mp.raws.before = '\n'; out.append(mp); }
   const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
   for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
   for (const [ln, nodes] of slotLayers) {

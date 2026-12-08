@@ -48,6 +48,9 @@ const DISJOINT = {
   'color-equal': [['--gamut-equal-a: red; --gamut-equal-b: rgb(255 0 0)', '--gamut-equal-a: red; --gamut-equal-b: blue'], ['child:--gamut-equal']],
   pipe: [['--gamut-pipe-in: oklch(0.75 0.35 145)', '--gamut-pipe-in: color(display-p3 1 0.1 0.05)'], ['--gamut-pipe-out']],
   'pipe-v2': [['--gamut-pipe-in: oklch(0.75 0.35 145); --gamut-op-1: var(--gamut-op-fit-srgb); --gamut-op-2: var(--gamut-op-relight-a)', '--gamut-pipe-in: color(display-p3 1 0.1 0.05); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb)'], ['--gamut-pipe-out']],
+  check: [['--gamut-in: color(display-p3 1 0 0); --gamut-target: srgb', '--gamut-in: rgb(80 120 160); --gamut-target: srgb'], ['--gamut-in-gamut']],
+  system: [['--gamut-brand: #3b82f6', '--gamut-brand: #e11d48'], ['--gamut-sys-primary', '--gamut-sys-bg']],
+  'palette-solve': [['--gamut-bg: #ffffff; --gamut-c1: #3b82f6; --gamut-c2: #ef4444', '--gamut-bg: #0f172a; --gamut-c1: #22c55e; --gamut-c2: #f59e0b'], ['--gamut-out-1', '--gamut-out-2']],
 };
 // Remaining --gamut-out writers and --gamut-text writers tested across PRIMARY_CTX so 100% of pure-CSS parts are FL4-verified.
 const W_EXT = {
@@ -75,6 +78,8 @@ const W_EXT = {
   'cam16-vc': ['--gamut-in: #3b82f6; --gamut-to-surround: dim', '--gamut-in: #ef4444; --gamut-to-surround: dark'],
   'hct-vc': ['--gamut-hct-h: 25; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 240; --gamut-hct-c: 45; --gamut-hct-t: 75'],
   'soft-proof': ['--gamut-in: #ff2040; --gamut-gcr: 0.5', '--gamut-in: #00d0ff; --gamut-tac: 2.8'],
+  'chroma-boost': ['--gamut-in: oklch(0.6 0.14 145); --gamut-boost: 1.35', '--gamut-in: oklch(0.55 0.12 260); --gamut-boost: 1.5'],
+  'spectral-31': ['--gamut-in: #c86432', '--gamut-in: #3b82f6; --gamut-metamer-1: 0.2'],
 };
 const O_EXT = {
   'apca-text': [['--gamut-bg: #1e293b; --gamut-fg: #94a3b8; --gamut-lc: 75', '--gamut-bg: #f8fafc; --gamut-fg: #64748b; --gamut-lc: 60'], ['--gamut-text']],

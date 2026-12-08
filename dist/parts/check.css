@@ -1,0 +1,11 @@
+/*! gamutant.css 0.0.5, check.css: the check part alone
+   SPDX-License-Identifier: MIT */
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut-in-gamut{syntax:'<color>';inherits:true;initial-value:rgb(0 0 0)}
+@property --gamut--cb{syntax:'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';inherits:false;initial-value:srgb}
+@media (color-gamut:p3){
+@property --gamut--cb{syntax:'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';inherits:false;initial-value:display-p3}}
+@media (color-gamut:rec2020){
+@property --gamut--cb{syntax:'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';inherits:false;initial-value:rec2020}}
+@layer gamutant{
+.gamut-check{--gamut--cb:var(--gamut-target);--gamut-in-gamut:contrast-color(color-mix(in srgb-linear,color-mix(in srgb-linear,contrast-color(color-mix(in srgb-linear,color-mix(in srgb-linear,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) r r r/1) 10%,color(srgb-linear .201 .201 .201) 90%)) 50%,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) g g g/1) 10%,color(srgb-linear .201 .201 .201) 90%)) 50%) 66.67%,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) b b b/1) 10%,color(srgb-linear .201 .201 .201) 90%)) 33.33%)) 25%,black 75%) 50%,color(from contrast-color(color-mix(in srgb-linear,color-mix(in srgb-linear,color-mix(in srgb-linear,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) r r r/1) 10%,color(srgb-linear .085 .085 .085) 90%)) 50%,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) g g g/1) 10%,color(srgb-linear .085 .085 .085) 90%)) 50%) 66.67%,contrast-color(color-mix(in srgb-linear,color(from var(--gamut-in) var(--gamut--cb) b b b/1) 10%,color(srgb-linear .085 .085 .085) 90%)) 33.33%) 22%,black 78%)) srgb-linear 0 0 0/r) 50%))}}

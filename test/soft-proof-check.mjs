@@ -118,7 +118,7 @@ const numProps = allCoreProps.filter(([, , syn]) => syn !== '<color>');
 const ecgProps = [...ecgCss.matchAll(/@property\s+([^\s{]+)\s*\{[^}]*syntax:\s*['"]([^'"]+)['"]/g)];
 
 const staticBad = [];
-if (coreBr > 2500) staticBad.push(`core br11=${coreBr} B > 2500 B`);
+if (coreBr > 2900) staticBad.push(`core br11=${coreBr} B > 2900 B`);
 if (numProps.length > 0) staticBad.push(`non-<color> @property: ${numProps.map((m) => m[1]).join(', ')}`);
 if (/@font-face|@keyframes/i.test(coreCss + alarmCss + profilesCss + ecgCss)) staticBad.push('found @font-face or @keyframes');
 

@@ -16,7 +16,7 @@ Or link it from a CDN:
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.4/gamutant.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.5/gamutant.css">
 <div class="gamut-fit-screen" style="
   --gamut-in: oklch(0.8 0.2 55);
   width: 200px;
@@ -25,9 +25,9 @@ Or link it from a CDN:
 "></div>
 ```
 
-- `gamutant.css`: core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`, `.gamut-pipe-v2`, `.gamut-target-fit`).
+- `gamutant.css`: core (`.gamut-fit-screen`, `.gamut-screen-edge`, `.gamut-pipe`, `.gamut-pipe-v2`, `.gamut-target-fit`, `.gamut-check`, `.gamut-chroma-boost`).
 - `dist/spaces.css`, `dist/mix.css`, `dist/analysis.css`, `dist/contrast.css`, `dist/spectral.css`: split bundles.
-- `dist/all.css`: all 57 parts in one file.
+- `dist/all.css`: all 62 parts in one file.
 - `dist/fn.css`: opt-in CSS `@function` forms.
 - `dist/parts/`: individual part sheets (for example `dist/parts/fit-screen.css`).
 - `dist/filters/filters.css`, `dist/filters/shaders.css`: SVG and CSS image filters.
@@ -61,7 +61,7 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 
 - `.gamut-fit-screen`: maps `--gamut-in` into `--gamut-target` (`srgb`, `display-p3`, `rec2020`, `a98-rgb`, `prophoto-rgb`) using `--gamut-method` (`css`, `edge-seeker`, `ray-trace`, `adaptive`).
 - `.gamut-screen-edge`: max-chroma color at the same lightness and hue (scaled by `--gamut-rel`).
-- `.gamut-pipe`, `.gamut-pipe-v2`, `.gamut-target-fit`: 4-slot `@layer` pipeline, 64-combo runtime stage mux, and same-element `--gamut-target` dispatcher.
+- `.gamut-pipe`, `.gamut-pipe-v2`, `.gamut-target-fit`, `.gamut-check`, `.gamut-chroma-boost`: 4-slot `@layer` pipeline, 64-combo runtime stage mux, hardware-dispatched `--gamut-target`, zero-`calc()` gamut detector and 1-hop chroma booster.
 
 ### Color spaces (`dist/spaces.css`)
 
@@ -69,7 +69,8 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-device-cmyk`, `.gamut-icc-cmyk`: naive and FOGRA39 CMYK conversions.
 - `.gamut-rec2100-pq`, `.gamut-rec2100-hlg`, `.gamut-rec2100-linear`, `.gamut-jzazbz`, `.gamut-jzczhz`, `.gamut-ictcp`, `.gamut-hdr-color`, `.gamut-bt2390-pq`, `.gamut-hdr-tone`: HDR spaces and 3-channel live HDR tone mapping (`agx`, `bt2390`, `pbr-neutral`, `aces`, `ictcp`, `inv-pbr`).
 - `.gamut-zcam`, `.gamut-surround`, `.gamut-dark-adapt`, `.gamut-hk-match`, `.gamut-cam16-vc`, `.gamut-hct-vc`: zero-child ZCAM/CAM16 viewing-condition appearance, dark-mode surround compensation and Helmholtz-Kohlrausch brightness matching.
-- `.gamut-adapt`: Bradford chromatic adaptation between CIE illuminants.
+- `.gamut-adapt`, `.gamut-kelvin`: Bradford chromatic adaptation between CIE illuminants and Planckian blackbody colors.
+- `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`: 3D `.cube` film LUTs (live `--gamut-in` or RGB channels).
 - `.gamut-alpha`, `.gamut-color-equal`, `.gamut-light-dark`: relative alpha, color equality and used-value `light-dark()`.
 
 ### Mixing and palettes (`dist/mix.css`)
@@ -79,6 +80,7 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-color-layers`: composites up to six layers with Compositing 1 blend modes.
 - `.gamut-fit-gradient`: gamut-mapped gradient stops (optional `.gamut-gradient-ease`).
 - `.gamut-palette-step`, `.gamut-hct`: Material 3 tonal palettes and 5-gamut HCT colors.
+- `.gamut-system`, `.gamut-card`: single-root simultaneous design-system constraint solver (surfaces, brand, accents, semantic states and contrast-locked inks).
 - `.gamut-cam16-fit`: 5-gamut 3D CAM16-UCS gamut mapping.
 
 ### Contrast and accessibility (`dist/contrast.css`)
@@ -87,6 +89,7 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-contrast-color`: picks the best contrasting candidate from up to six colors.
 - `.gamut-contrast-score`: wide-gamut WCAG 2.2 (`--gamut-wcag`) and APCA (`--gamut-apca`) scores.
 - `.gamut-apca-text`, `.gamut-wcag-cvd`, `.gamut-brand-repair`, `.gamut-theme-solve`: wide-gamut APCA and CVD-safe contrast solvers.
+- `.gamut-palette-solve`, `.gamut-palette-lock`: simultaneous 4-observer (trichromat + protan/deutan/tritan) multi-color palette solver.
 - `.gamut-cvd-sim`: simulates protan, deutan and tritan color-vision deficiency.
 
 ### Analysis (`dist/analysis.css`)
@@ -95,18 +98,19 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-extract-24`: extracts 0 to 255 RGB integers (`--gamut-r`, `--gamut-g`, `--gamut-b`).
 - `.gamut-delta-e`: computes CIEDE2000, OkLab and CIE76 color difference.
 - `.gamut-minde-3d`, `.gamut-ciede2000-fit`: direct-`<color>` 5-gamut 3D OkLab and CIEDE2000 gamut mapping.
+- `.gamut-paint-unmix`: Kubelka-Munk 4-pigment closed-form inverse paint unmixer.
 
-### Spectral and LUTs (`dist/spectral.css`)
+### Spectral (`dist/spectral.css`)
 
-- `.gamut-spectral-mix`, `.gamut-paint-unmix`: spectral Kubelka-Munk pigment mixing and unmixing.
+- `.gamut-spectral-mix`: spectral Kubelka-Munk pigment mixing.
+- `.gamut-spectral-31`: 31-band visible-spectrum SIMD synthesis, metamerism, hyperbolic KM glazes, thin-film iridescence and fluorescence.
 - `.gamut-soft-proof`: inverse FOGRA39, Uncoated and Newsprint CMYK separation, press soft-proofing, OOG alarms and 5th-ink spot overprint.
-- `.gamut-relight`, `.gamut-kelvin`: spectral relighting under CIE illuminants and Planckian blackbody colors.
-- `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`: 3D `.cube` film LUTs (live `--gamut-in` or RGB channels).
+- `.gamut-relight`: spectral relighting under CIE illuminants.
 
 ### Filters (`dist/filters/`)
 
 - `dist/filters/filters.css` with SVG sprites ([dist/filters/photo.svg](dist/filters/photo.svg), [dist/filters/dither.svg](dist/filters/dither.svg), [dist/filters/grade-live.svg](dist/filters/grade-live.svg)): tone mapping, white balance, daltonization, dithering and live matrix grading.
-- `dist/filters/shaders.css`: 27 pure-CSS image shaders with no SVG, including linear-light 3×3 matrix, AgX, ACES filmic, zebra, ASC CDL, unsharp mask and wide-gamut soft-proofing.
+- `dist/filters/shaders.css`: pure-CSS image and live-backdrop shaders with no SVG, including adaptive glass, linear-light 3×3 matrix, AgX, ACES filmic, zebra, ASC CDL, unsharp mask and wide-gamut soft-proofing.
 
 ## Browsers
 
@@ -116,7 +120,7 @@ Classes run in Chrome 158, WebKit 26.4 and Firefox 161. CSS `@function` (`dist/f
 
 ## Build
 
-Optional build-time compilers live under `gamutant.css/compiler` (`syntax`, `sheet`, `icc`, `spectral`, `filters`, `ir`, `experimental`).
+Optional build-time compilers live under `gamutant.css/compiler` (`syntax`, `sheet`, `icc`, `spectral`, `shaders`).
 
 ```sh
 npm install

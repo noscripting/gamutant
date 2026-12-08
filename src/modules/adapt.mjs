@@ -6,6 +6,7 @@
 //   Inputs: --gamut-in (<color>, default black), --gamut-from, --gamut-to. Output: --gamut-out (xyz-d65).
 // 0 @property, 0 fonts, 0 animations, 1 element, zero external runtime dependencies.
 
+import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
 export const ADAPT_ILLUMINANTS = Object.freeze(['d65', 'd50', 'a', 'fl2', 'e', 'd75']);
@@ -55,18 +56,18 @@ const dotXyz = (row) => row.map((v, j) => {
 const lmsDecls = (prefix, id) => [0, 2].map((i) => ({ name: `--gamut--ad-${prefix}${i}`, expr: fmtW(WHITE_LMS[id][i]) }));
 // Exact Y = 1 white-point identity from Bradford inverse row 1: 0.432305*L + 0.518360*M + 0.049291*S = 1
 // -> M = 1.92916 - 0.83399*L - 0.09509*S, eliminating M across all 12 modifiers, 10 @container rules, and 2 fn if()s!
-const recM = (L, S) => `(1.92916 - .83399 * ${L} - .09509 * ${S})`;
+const recM = (L, S) => `(1.9292 - .83399 * ${L} - .09509 * ${S})`;
 
 export function adaptPart() {
   const s0 = 'var(--gamut--ad-s0)', s2 = 'var(--gamut--ad-s2)';
   const d0 = 'var(--gamut--ad-d0)', d2 = 'var(--gamut--ad-d2)';
   const gains = [`${d0} / ${s0}`, `${recM(d0, d2)} / ${recM(s0, s2)}`, `${d2} / ${s2}`];
   const scaled = BRADFORD_FWD.map((row, i) => `calc((${dotXyz(row)}) * ${gains[i]})`).join(' ');
-  const inner = `color(from var(--gamut-in, black) xyz-d65 ${scaled} / alpha)`;
+  const inner = `color(from var(--gamut--ad-in) xyz-d65 ${scaled} / alpha)`;
   const out = `color(from ${inner} xyz-d65 ${BRADFORD_INV.map((row) => `calc(${dotXyz(row)})`).join(' ')} / alpha)`;
   // Place @container queries before single-class modifiers so .adapt-from-<id> / .adapt-to-<id>
   // override ancestor style queries without repeating the .adapt compound selector 12 times.
-  return compileFamilyClass({
+  return `${noneHueGuardCss('.adapt', { prop: '--gamut--ad-in', prefix: '--gamut--adq-' })}\n${compileFamilyClass({
     rules: [{ selector: '.adapt', decls: [...lmsDecls('s', 'd65'), ...lmsDecls('d', 'd50'), { name: '--gamut-out', expr: out }] }],
     blocks: [
       ...ADAPT_ILLUMINANTS.flatMap((id) => [
@@ -78,7 +79,7 @@ export function adaptPart() {
         { selector: `.adapt-to-${id}`, decls: lmsDecls('d', id) },
       ]),
     ],
-  });
+  })}`;
 }
 
 export function adaptDirectFunction(pool) {

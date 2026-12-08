@@ -12,9 +12,8 @@
 //   .cam16-vc / --gamut-cam16-vc()     Viewing-condition-aware CIECAM16 forward + edit + transfer + inverse (+1 <color> reg)
 //   .hct-vc / --gamut-hct-vc()         Viewing-condition-aware Material HCT (H, C, T under live surround / La / white) (+3 <color> regs)
 
-import { CAT02, D65, ILLUMINANT_A, M16, SURROUNDS, inv, mmul, mul } from '../vendor/v19-cam.mjs';
-import { JZAZBZ, ST2084_PQ } from './color-constants.mjs';
-import { IF_SUPPORTS } from './common.mjs';
+import { CAT02, D65, ILLUMINANT_A, M16, SURROUNDS, inv, mmul, mul, JZAZBZ, ST2084_PQ } from './color-constants.mjs';
+import { IF_SUPPORTS, noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
 const DEG = Math.PI / 180;
@@ -477,7 +476,7 @@ function buildZcamInverseExpr(jchExpr, inAlphaExpr, { prefix = '--gamut--zc-', b
 export function zcamPart({ includeCat02 = false } = {}) {
   const P = '--gamut--zc-';
   const Z = (k) => `var(${P}${k})`;
-  const inExpr = 'var(--gamut-in, black)';
+  const inExpr = 'var(--gamut--zc-in)';
   const jchReg = `${P}jch`;
   const hkRefReg = '--gamut--hk-r';
 
@@ -491,7 +490,7 @@ export function zcamPart({ includeCat02 = false } = {}) {
   // Reference color -> forward ZCAM -> J_HK(ref) = J + k_HK * strength * f1(h) * C^0.587 stored in --gamut--hk-r (x).
   const hkStrength = 'var(--gamut-hk-strength, 1)';
   const hkBoost = (cCh, hCh) => `(${fmt(HK_ZCAM_K, 4)} * ${hkStrength} * ${hkFactorCss(hCh)} * max(0, sign(${cCh})) * exp(${fmt(HK_EXP, 4)} * log(max(1e-30, ${cCh}))))`;
-  const hkRefFwd = buildZcamForwardExpr('var(--gamut-hk-ref, var(--gamut-in, black))', { prefix: P });
+  const hkRefFwd = buildZcamForwardExpr('var(--gamut-hk-ref, var(--gamut--zc-in))', { prefix: P });
   const hkRefExpr = `color(from ${hkRefFwd} xyz-d65 calc(x + ${hkBoost('y', 'z')}) 0 0 / 1)`;
   const hkGathered = `color-mix(in xyz-d65, color(from var(${hkRefReg}) xyz-d65 x none none / none), color(from var(${jchReg}) xyz-d65 none calc(${cTarget}) calc(${hTarget}) / 1))`;
   const hkEditStage = `color(from ${hkGathered} xyz-d65 calc(max(0, var(--gamut-hk-j, x) - ${hkBoost('y', 'z')})) y z / 1)`;
@@ -571,7 +570,7 @@ export function zcamPart({ includeCat02 = false } = {}) {
     });
   }
 
-  return compileFamilyClass({
+  return `${noneHueGuardCss('.zcam, .surround, .dark-adapt, .hk-match', { prop: '--gamut--zc-in', prefix: '--gamut--zcq-' })}\n${compileFamilyClass({
     doc: `/* Direct-<color> ZCAM (Safdar et al. 2021) + Surround Transfer + Auto Dark-Mode + H-K Brightness Match.
    0 children, 0 @container bit queries, 0 <number> @property registers, 1–2 <color> registers. */`,
     registers: [
@@ -589,7 +588,7 @@ export function zcamPart({ includeCat02 = false } = {}) {
       },
     ],
     blocks,
-  });
+  })}`;
 }
 
 // ---- 2. Viewing-Condition-Aware CIECAM16 (.cam16-vc) & HCT (.hct-vc) ----
@@ -657,7 +656,7 @@ function buildCam16InverseExpr(jchExpr, slot = '2', { prefix = '--gamut--c16-' }
 export function cam16VcPart({ emitModifiers = true } = {}) {
   const P = '--gamut--c16-';
   const C = (k) => `var(${P}${k})`;
-  const inExpr = 'var(--gamut-in, black)';
+  const inExpr = 'var(--gamut--c16-in)';
   const jchReg = `${P}jch`;
 
   // Pack key viewing-condition constants into ONE <color> reg per slot so Aw / FL / cz expand cleanly < 6 KB!
@@ -705,7 +704,7 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
   const hctFinalXyz = buildCam16InverseExpr(hctJchFromQ(`${HP}s2`), '1', { prefix: P });
   const hctOut = `color(from ${hctFinalXyz} xyz-d65 calc(max(0, sign(${T})) * x) calc(max(0, sign(${T})) * y) calc(max(0, sign(${T})) * z) / 1)`;
 
-  return compileFamilyClass({
+  return `${noneHueGuardCss('.cam16-vc', { prop: '--gamut--c16-in', prefix: '--gamut--c16q-' })}\n${compileFamilyClass({
     doc: `/* Viewing-Condition-Aware CIECAM16 (.cam16-vc) & Material HCT (.hct-vc), sharing .zcam's viewing-condition block.
    0 children, 0 <number> @property registers, 1 <color> reg for .cam16-vc, 3 <color> regs for .hct-vc. */`,
     registers: [
@@ -752,7 +751,7 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
       },
     ],
     blocks: viewingConditionBlocks('.cam16-vc, .hct-vc', { emitModifiers }),
-  });
+  })}`;
 }
 
 // ---- 3. Direct @function Emitters (Chrome CSS Functions) ----

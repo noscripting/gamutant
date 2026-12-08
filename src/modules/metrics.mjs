@@ -7,7 +7,7 @@
 //   - on ::before (with WebKit 0-frame anchor resume) and child elements via @container style() across all 3 engines.
 import { NOT_IF_SUPPORTS, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP, evalApcaLc } from './common.mjs';
 import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
-import { dot3 } from './ir.mjs';
+import { dot3 } from './color-ir.mjs';
 import { compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));

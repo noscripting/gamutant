@@ -9,8 +9,9 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { filtersSvg, filtersCss } from './modules/companions.mjs';
+import { filtersSvg, filtersCss } from './modules/filters-svg.mjs';
 import { cssShadersCss } from './modules/css-shaders.mjs';
+import { livePixelShadersCss } from './modules/live-pixel-shaders.mjs';
 import { RUNTIME, trim } from './lib/css-trim.mjs';
 import { REGISTRY, BUNDLES, BUNDLE_OF, ALL } from './registry.mjs';
 
@@ -102,10 +103,10 @@ export async function bundles() {
 
 export function filtersKit() {
   const header = `/*! gamutant.css ${version}, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)\n   SPDX-License-Identifier: MIT\n   Include the matching SVG sprite (dist/filters/photo.svg, dist/filters/dither.svg, or dist/filters/grade-live.svg) in the document. */\n`;
-  const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG pure-CSS 2D GPU color shader kit (27 shaders, incl. live linear-light 3x3 matrix, AgX, ACES filmic, zebra, ASC CDL, unsharp mask, daltonization & wide-gamut soft-proof)\n   SPDX-License-Identifier: MIT\n   Set --gamut-img: url(...) on any element and add a .gamut-css-* class (0 SVG sprites, 0 animations). */\n`;
+  const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG pure-CSS 2D GPU color shader & live-backdrop perceptual engine (27 CSS shaders + adaptive glass, chromatic glass, and live <img>/<video> linear-light/AgX/filmic/zebra/softproof/OOG/IRE shaders)\n   SPDX-License-Identifier: MIT\n   0 SVG sprites, 0 canvas, 0 JS, 0 resting animations. */\n`;
   return {
     'filters.css': header + filtersCss({ group: 'all', layer: 'gamutant' }) + '\n',
-    'shaders.css': shadersHeader + cssShadersCss({ layer: 'gamutant' }) + '\n',
+    'shaders.css': shadersHeader + cssShadersCss({ layer: 'gamutant' }) + '\n' + livePixelShadersCss({ layer: 'gamutant' }) + '\n',
     'photo.svg': filtersSvg({ group: 'photo' }) + '\n',
     'dither.svg': filtersSvg({ group: 'dither' }) + '\n',
     'grade-live.svg': filtersSvg({ group: 'grade-live' }) + '\n',

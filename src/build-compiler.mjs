@@ -14,23 +14,11 @@ const syntaxEntry = existsSync(resolve(srcDir, 'scripts/syntax.mjs')) ? './scrip
 
 export const COMPILER_EXPORTS = {
   syntax: ['compileSyntax', 'SYNTAX_FUNCTIONS'],
-  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers'],
-  icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra', 'compileLinearLut', 'compileHermiteLut'],
-  spectral: ['compileSpectral', 'compileSpectral1nm', 'compileZcam', 'compileCvdPalette'],
-  filters: ['filtersSvg', 'filtersCss', 'cssShadersCss', 'cssMatrixMarkup', 'compileLiveGrade', 'compileAffineLive', 'compileRelightLive', 'compileOklab14', 'compilePoisson14', 'compileSpatialCnn', 'compileWhtDenoise', 'compilePixelFeedback', 'compileRetinexAwb', 'compileSpatialGma'],
-  ir: ['pipelineColor', 'compileColorMlp', 'compileListGradient', 'colorGraph', 'optimizeColorProgram', 'slpVectorize', 'fitMinimaxRational'],
+  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers'],
+  icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra'],
+  spectral: ['compileSpectral', 'compileSpectral1nm'],
+  shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'filtersSvg', 'filtersCss'],
 };
-
-export const EXPERIMENTAL_EXPORTS = [
-  'compileGpuLut2d', 'compileGpuLut3d', 'compileGpuLut16Trilinear', 'compileContinuousGamutGradient',
-  'compileIccFeImageLut', 'compileLuminanceMaskSvg', 'makeProceduralRampUri', 'compileBitplaneWalshCss',
-  'compileBlueNoiseFilterSvg', 'compileSrgbHintSurfaceCss', 'compileLiveSvgFloodBus',
-  'compileColorHardwareOps', 'compileOklabAddBus', 'compileLinearCuspLut', 'compileHwbSetSat',
-  'compilePolarRotate', 'compileShapeColorAdc', 'compilePremulQuotient', 'compileApcaSemigroupSimd',
-  'compileZeroFrameAdcColorLoop', 'compileLiveColorSpline', 'compileWidthKanBus', 'compileBarycentricColorMix',
-  'compileComplexFieldAlu', 'compileSoftmaxAttention', 'compileSignedMarginKan', 'compileBicubicColorSurface',
-  'compileComplexLinearAlu', 'compileClosedFormGma', 'compileShadowVectorAlu',
-];
 
 const ENTRIES = {
   syntax: [
@@ -38,40 +26,19 @@ const ENTRIES = {
   ].join('\n'),
   sheet: [
     `export { compileSheet, trimSheet } from './modules/sheet-compiler.mjs';`,
-    `export { linkSheet, demoteBarriers } from './modules/css-linker.mjs';`,
+    `export { linkSheet, demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';`,
   ].join('\n'),
   icc: [
     `export { compileIccProfile, proofIccProfile, compileCubeLut, parseCube, evalCubeTetra } from './modules/icc-compiler.mjs';`,
     `export { compileLiveCubeLut } from './modules/lut.mjs';`,
-    `export { compileLinearLut } from './modules/linear-lut.mjs';`,
-    `export { compileHermiteLut } from './modules/hermite-lut.mjs';`,
   ].join('\n'),
   spectral: [
     `export { compileSpectral, compileSpectral1nm } from './modules/spectral.mjs';`,
-    `export { zcamV4Part as compileZcam } from './modules/zcam-v4.mjs';`,
-    `export { compileCvdPalette } from './modules/cvd-palette.mjs';`,
   ].join('\n'),
-  filters: [
-    `export { filtersSvg, filtersCss } from './modules/filters-kit.mjs';`,
+  shaders: [
     `export { cssShadersCss, cssMatrixMarkup } from './modules/css-shaders.mjs';`,
-    `export { compileLiveGrade, compileAffineLive, compileRelightLive } from './modules/live-grade-gpu.mjs';`,
-    `export { compileOklab14 } from './modules/oklab-gpu.mjs';`,
-    `export { compilePoisson14, compileSpatialCnn, compileWhtDenoise } from './modules/spatial-gpu.mjs';`,
-    `export { compilePixelFeedback } from './modules/pixel-feedback.mjs';`,
-    `export { compileRetinexAwb } from './modules/retinex-awb.mjs';`,
-    `export { compileSpatialGma } from './modules/spatial-gma.mjs';`,
-  ].join('\n'),
-  ir: [
-    `export { pipelineColor } from './modules/ir.mjs';`,
-    `export { compileColorMlp } from './modules/css-mlp.mjs';`,
-    `export { compileListGradient } from './modules/list-gradient.mjs';`,
-    `export { colorGraph } from './modules/autodiff-color.mjs';`,
-    `export { optimizeColorProgram } from './modules/egraph-opt.mjs';`,
-    `export { slpVectorize } from './modules/slp-vectorize.mjs';`,
-    `export { fitMinimaxRational } from './modules/minimax-rational.mjs';`,
-  ].join('\n'),
-  experimental: [
-    `export { ${EXPERIMENTAL_EXPORTS.join(', ')} } from './modules/gpu-lut.mjs';`,
+    `export { livePixelShadersCss, adaptiveGlassMarkup, chromaticGlassMarkup, liveLinearMatrixMarkup, liveAgxMarkup, liveFilmicMarkup, liveZebraMarkup, liveSoftproofMarkup, liveOogMarkup, liveIreMarkup, liveSplitMarkup } from './modules/live-pixel-shaders.mjs';`,
+    `export { filtersSvg, filtersCss } from './modules/filters-kit.mjs';`,
   ].join('\n'),
 };
 

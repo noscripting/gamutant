@@ -1124,7 +1124,7 @@ export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } 
   const hoistedDefs = [];
   root.walkAtRules((at) => {
     if ((at.name !== 'property' && at.name !== 'keyframes') || at.parent === root) return;
-    if (at.parent?.type === 'atrule' && at.parent.name === 'function') return;
+    if (at.parent?.type === 'atrule' && (at.parent.name === 'function' || (at.name === 'property' && at.parent.name === 'media'))) return;
     at.remove();
     hoistedDefs.push(at);
   });
@@ -1165,6 +1165,7 @@ export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } 
       return;
     }
     if (n.type === 'atrule' && ['layer', 'property', 'keyframes', 'function', 'charset', 'import', 'namespace'].includes(n.name)) return;
+    if (n.type === 'atrule' && n.name === 'media' && n.nodes?.length && n.nodes.every((c) => c.type === 'atrule' && c.name === 'property')) return;
     toMove.push(n);
   });
   for (const n of toMove) {
@@ -1204,4 +1205,106 @@ export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } 
     rule.nodes = nextNodes;
   });
   return root.toString().replace(/\n\s*\n/g, '\n').trim();
+}
+
+const PROP_DESC_ORDER = new Map([['syntax', 0], ['inherits', 1], ['initial-value', 2]]);
+
+function canonicalizePropertyRule(at) {
+  if (!at.nodes?.length) return '';
+  const decls = at.nodes.filter((n) => n.type === 'decl');
+  const others = at.nodes.filter((n) => n.type !== 'decl');
+  for (const d of decls) {
+    if (d.prop.toLowerCase() === 'syntax') {
+      const m = d.value.trim().match(/^"([^"']*)"$/);
+      if (m) d.value = `'${m[1]}'`;
+    }
+  }
+  decls.sort((a, b) => {
+    const oa = PROP_DESC_ORDER.get(a.prop.toLowerCase()) ?? 99;
+    const ob = PROP_DESC_ORDER.get(b.prop.toLowerCase()) ?? 99;
+    return oa - ob || a.prop.localeCompare(b.prop);
+  });
+  at.removeAll();
+  for (const d of decls) at.append(d);
+  for (const o of others) at.append(o);
+  return decls.map((d) => `${d.prop.toLowerCase()}:${d.value}`).join(';');
+}
+
+function keyframeStructuralTemplate(at) {
+  return at.nodes
+    .map((n) => n.toString())
+    .join('')
+    .replace(/--[a-zA-Z0-9_-]+/g, '--_')
+    .replace(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi, '#');
+}
+
+export function canonicalizeAtRules(root, { sortProperties = true, sortKeyframes = true, groupFontFaces = false } = {}) {
+  if (!root.nodes?.length) return { root, propertiesSorted: 0, keyframesSorted: 0, duplicatePropertiesPreserved: 0, duplicateKeyframesPreserved: 0 };
+  const isHeaderPrelude = (n) => {
+    if (n.type !== 'atrule') return false;
+    const an = n.name.toLowerCase();
+    return an === 'charset' || an === 'import' || an === 'namespace' || (an === 'layer' && (!n.nodes || n.nodes.length === 0));
+  };
+  let propertiesSorted = 0, duplicatePropertiesPreserved = 0, keyframesSorted = 0, duplicateKeyframesPreserved = 0;
+  const propNodes = [];
+  if (sortProperties) {
+    const propCounts = new Map();
+    for (const n of root.nodes) if (n.type === 'atrule' && n.name.toLowerCase() === 'property') {
+      const pn = n.params.trim();
+      propCounts.set(pn, (propCounts.get(pn) ?? 0) + 1);
+    }
+    const uniqueProps = [], dupProps = [];
+    for (const n of [...root.nodes]) if (n.type === 'atrule' && n.name.toLowerCase() === 'property') {
+      const pn = n.params.trim(), sig = canonicalizePropertyRule(n);
+      n.remove();
+      if (propCounts.get(pn) > 1) dupProps.push(n);
+      else uniqueProps.push({ node: n, sig, name: pn });
+    }
+    if (uniqueProps.length > 0 || dupProps.length > 0) {
+      const sigFreq = new Map();
+      for (const u of uniqueProps) sigFreq.set(u.sig, (sigFreq.get(u.sig) ?? 0) + 1);
+      uniqueProps.sort((a, b) => (sigFreq.get(b.sig) - sigFreq.get(a.sig)) || (a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const u of uniqueProps) propNodes.push(u.node);
+      for (const d of dupProps) propNodes.push(d);
+      propertiesSorted = uniqueProps.length;
+      duplicatePropertiesPreserved = dupProps.length;
+    }
+  }
+  const kfNodes = [];
+  if (sortKeyframes) {
+    const kfCounts = new Map();
+    for (const n of root.nodes) if (n.type === 'atrule' && /^(-webkit-)?keyframes$/i.test(n.name)) {
+      const kn = `${n.name.toLowerCase()}:${n.params.trim()}`;
+      kfCounts.set(kn, (kfCounts.get(kn) ?? 0) + 1);
+    }
+    const uniqueKfs = [], dupKfs = [];
+    for (const n of [...root.nodes]) if (n.type === 'atrule' && /^(-webkit-)?keyframes$/i.test(n.name)) {
+      const kn = `${n.name.toLowerCase()}:${n.params.trim()}`;
+      n.remove();
+      if (kfCounts.get(kn) > 1) dupKfs.push(n);
+      else uniqueKfs.push({ node: n, tpl: keyframeStructuralTemplate(n), name: kn });
+    }
+    if (uniqueKfs.length > 0 || dupKfs.length > 0) {
+      const tplFreq = new Map();
+      for (const u of uniqueKfs) tplFreq.set(u.tpl, (tplFreq.get(u.tpl) ?? 0) + 1);
+      uniqueKfs.sort((a, b) => (tplFreq.get(b.tpl) - tplFreq.get(a.tpl)) || (a.tpl < b.tpl ? -1 : a.tpl > b.tpl ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const u of uniqueKfs) kfNodes.push(u.node);
+      for (const d of dupKfs) kfNodes.push(d);
+      keyframesSorted = uniqueKfs.length;
+      duplicateKeyframesPreserved = dupKfs.length;
+    }
+  }
+  const ffNodes = [];
+  if (groupFontFaces) {
+    for (const n of [...root.nodes]) if (n.type === 'atrule' && n.name.toLowerCase() === 'font-face') { n.remove(); ffNodes.push(n); }
+  }
+  let anchor = null;
+  for (const n of root.nodes) { if (isHeaderPrelude(n)) anchor = n; else break; }
+  const toInsert = [...propNodes, ...kfNodes];
+  if (toInsert.length) {
+    if (anchor) for (let i = toInsert.length - 1; i >= 0; i--) anchor.after(toInsert[i]);
+    else for (let i = toInsert.length - 1; i >= 0; i--) root.prepend(toInsert[i]);
+  }
+  for (const ff of ffNodes) root.append(ff);
+  return { root, propertiesSorted, keyframesSorted, duplicatePropertiesPreserved, duplicateKeyframesPreserved };
 }

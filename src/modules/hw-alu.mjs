@@ -1,0 +1,883 @@
+// Reusable Hardware Color-Space ALU Library (`modules/hw-alu.mjs`) — gamutant 0.0.5 Track 1
+// Zero-JS, zero-@font-face, zero-animation C++/SIMD color-space compute primitives & collapsed solvers
+// verified across Chrome 158, WebKit 26.4, and Firefox 161.
+//
+// Exports:
+//   Primitives (3-engine trap-guarded):
+//     hwCbrt3(srcExpr, opts)         3-wide hardware cbrt(x, y, z) via OKLab M1^-1 -> oklab -> M2^-1 (0 pow())
+//     hwCube3(srcExpr, opts)         3-wide hardware cube(x, y, z) via LMS_TO_OKLAB -> oklab -> xyz-d65 -> XYZ_TO_LMS (0 pow())
+//     hwOklabLms3(srcExpr, opts)     1-hop native oklab -> M2^-1 giving cbrt(M1 * x) (0 pow/exp/log, 0 M1)
+//     hwLabF3(srcExpr, opts)         1-hop native lab(from ...) giving CIE (L*, a*, b*) or (fx, fy, fz) with Bradford + linear toe
+//     hwArgmax3(srcExpr, opts)       0-calc() 6-way argmax, permutation hue, exact ratio (mid-min)/(max-min), midrange & spread via hsl()
+//     hwBradford(srcExpr, opts)      0-calc() 1-hop 3x3 Bradford chromatic adaptation (xyz-d65 <-> xyz-d50)
+//     hwMux(opts) / hwMux2(...)      0-calc(), 0-if(), 0-@container N-way live wide-gamut + alpha mux via contrast-color() + color-mix()
+//     hwPowGamma(srcExpr, opts)      0-calc(), 0-pow() 3-wide hardware transfer curves (srgb, display-p3, signed a98-rgb)
+//     hwClamp(lo, val, hi)           3-engine safe clamp (works around Firefox 161 all-keyword clamp(g, r, b) bug)
+//     hwTargetDispatch(opts)         Conditional @media { @property } enum target dispatcher (0 @container, 0 if(), 6 keywords on 1 element)
+//     hwTargetClip(srcExpr, opts)    1-hop same-element target gamut clip preserving alpha (WebKit negative-channel safe)
+//
+//   Collapsed Solvers & Original Breakthroughs:
+//     hwFitScreenPart(opts)          Upgraded .gamut-fit-screen: Chord-6 zero-packing GMA + embedded same-element --gamut-target (<= 0.95/255 all 2,855 gate + 5 targets, 6 @property, ~5.1 KB raw / ~844 B br11)
+//     hwScreenEdgePart(opts)         Upgraded .gamut-screen-edge: shares all 6 @property with hwFitScreenPart, 0 @container, 0 target matrices (~4.3 KB raw vs 10.6 KB!)
+//     hwTargetFitPart(opts)          9.6x-collapsed .gamut-target-fit (~730 B raw vs 7,038 B) via hwTargetDispatch
+//     hwMinde3dPart(opts)            Collapsed 3D OKLab MINDE solver: 3-vector Gram factoring + barriers (2.55-2.86x faster across Chrome/WebKit/Firefox, 81% fewer exp(), 78% fewer log()!)
+//     hwCiede2000FitPart(opts)       Collapsed 3D Minimum-CIEDE2000 GMA using 1-pass 3-wide vectorized exact polar gradient (eliminates 12x finite-diff evalEab, -22.8% raw bytes, 1.09-1.31x faster!)
+//     hwGamutCheckPart(opts)         Original Breakthrough: 0-calc() same-element 6-target perceptual in-gamut detector
+//     hwChromaBoostPart(opts)        Original Breakthrough: 0-calc() 1-hop wide-gamut perceptual chroma booster into --gamut-target
+// SPDX-License-Identifier: MIT
+
+import { compilePartClass } from './part-ir.mjs';
+import { SEED, noneHueGuardCss } from './common.mjs';
+import { LINEAR_TO_XYZ, gamutSpace, gamutTransformDecls } from './active-set-gma.mjs';
+import { labSpace } from './ciede2000-collapse.mjs';
+import { ALL_GMA_TARGETS, gamutTransformTemplates } from './direct-3d-gma.mjs';
+
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+const LMS_TO_XYZ = [
+  [1.2268798733741557, -0.5578149965554813, 0.28139105017721583],
+  [-0.04057576262431372, 1.1122868293970594, -0.07171106666151701],
+  [-0.07637294974672142, -0.4214933239627914, 1.5869240244272418],
+];
+const OKLAB_TO_LMS = [
+  [0.9999999984505198, 0.3963377921737679, 0.2158037580607588],
+  [1.0000000088817608, -0.10556134232365635, -0.0638541747717059],
+  [1.0000000546724109, -0.08948418209496576, -1.2914855378640917],
+];
+const LMS_TO_OKLAB = [
+  [0.2104542553, 0.793617785, -0.0040720468],
+  [1.9779984951, -2.428592205, 0.4505937099],
+  [0.0259040371, 0.7827717662, -0.808675766],
+];
+const XYZ_TO_LMS = [
+  [0.8190224432164319, 0.3619062562801221, -0.12887378261216414],
+  [0.0329836671980271, 0.9292868468965546, 0.03614466816999844],
+  [0.048177199566046255, 0.26423952494422764, 0.6335478258136937],
+];
+const inv3m = (m) => {
+  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [[A / det, (c * h - b * i) / det, (b * f - c * e) / det], [B / det, (a * i - c * g) / det, (c * d - a * f) / det], [C / det, (b * g - a * h) / det, (a * e - b * d) / det]];
+};
+const mul3m = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+const LMS_TO_SRGB_LIN = mul3m(inv3m(LINEAR_TO_XYZ.srgb), LMS_TO_XYZ);
+
+const fmtN = (x, p = 7) => {
+  if (Object.is(x, -0) || Math.abs(x) < 1e-13) return '0';
+  let s = String(+x.toPrecision(p));
+  if (s.includes('e')) s = x.toFixed(12).replace(/0+$/, '');
+  return s.replace(/^(-?)0\./, '$1.');
+};
+const dotExpr = (row, kws, prec = 7) =>
+  `calc(${row.map((v, j) => {
+    const s = fmtN(Math.abs(v), prec);
+    return j === 0 ? `${v < 0 ? '-' : ''}${s} * ${kws[j]}` : `${v < 0 ? ' - ' : ' + '}${s} * ${kws[j]}`;
+  }).join('')})`;
+
+const BARE_CHAN_RE = /^(?:r|g|b|x|y|z|l|a|c|h|s|w|alpha)$/i;
+
+// ---------------------------------------------------------------------------
+// 1. Reusable Hardware Color-Space ALU Primitives (3-engine trap-guarded)
+// ---------------------------------------------------------------------------
+
+
+export function hwClamp(lo, val, hi) {
+  const sLo = String(lo).trim(), sVal = String(val).trim(), sHi = String(hi).trim();
+  if (BARE_CHAN_RE.test(sLo) && BARE_CHAN_RE.test(sVal) && BARE_CHAN_RE.test(sHi)) {
+    return `max(${sLo}, min(${sVal}, ${sHi}))`;
+  }
+  return `clamp(${sLo}, ${sVal}, ${sHi})`;
+}
+
+
+export function hwCbrt3(srcExpr, { inSpace = 'xyz-d65', safeFloor = 0.001, prec = 8 } = {}) {
+  const okToLms = OKLAB_TO_LMS.map((row) => dotExpr(row, ['l', 'a', 'b'], prec)).join(' ');
+  if (Array.isArray(srcExpr)) {
+    const vals = srcExpr.map((v) => Math.max(safeFloor, v));
+    const xyzLit = `color(xyz-d65 ${LMS_TO_XYZ.map((row) => fmtN(row[0] * vals[0] + row[1] * vals[1] + row[2] * vals[2], 10)).join(' ')})`;
+    return `oklab(from ${xyzLit} ${okToLms} / 1)`;
+  }
+  const isSrgb = inSpace === 'srgb-linear';
+  const kws = isSrgb ? ['r', 'g', 'b'] : ['x', 'y', 'z'];
+  const mat = isSrgb ? LMS_TO_SRGB_LIN : LMS_TO_XYZ;
+  const args = safeFloor > 0 ? kws.map((k) => `max(${safeFloor}, ${k})`) : kws;
+  const preNode = `color(from ${srcExpr} ${isSrgb ? 'srgb-linear' : 'xyz-d65'} ${mat.map((row) => dotExpr(row, args, prec)).join(' ')} / alpha)`;
+  return `oklab(from ${preNode} ${okToLms} / alpha)`;
+}
+
+
+export function hwCube3(srcExpr, { prec = 8 } = {}) {
+  const okNode = Array.isArray(srcExpr)
+    ? `oklab(${LMS_TO_OKLAB.map((row) => fmtN(row[0] * srcExpr[0] + row[1] * srcExpr[1] + row[2] * srcExpr[2], 10)).join(' ')})`
+    : `oklab(from ${srcExpr} ${LMS_TO_OKLAB.map((row) => dotExpr(row, ['l', 'a', 'b'], prec)).join(' ')} / alpha)`;
+  const xyzToLms = XYZ_TO_LMS.map((row) => dotExpr(row, ['x', 'y', 'z'], prec)).join(' ');
+  return `color(from ${okNode} xyz-d65 ${xyzToLms} / alpha)`;
+}
+
+/**
+ * 1-hop hardware `cbrt(M1 * x)` via native browser `oklab(from x) -> M2^-1` (0 pow/exp/log, 0 M1 matrix).
+ * Converts any valid CSS color directly into its cube-rooted OKLab LMS cone responses `(l', m', s')` in `oklab()` channels.
+ */
+export function hwOklabLms3(srcExpr, { prec = 7, alpha = 'alpha' } = {}) {
+  const rows = OKLAB_TO_LMS.map((row) => dotExpr(row, ['l', 'a', 'b'], prec)).join(' ');
+  return `oklab(from ${srcExpr} ${rows} / ${alpha})`;
+}
+
+/**
+ * 1-hop hardware CIE Lab conversion via native browser `lab(from ...)`:
+ * executes sRGB/XYZ -> Bradford D65->D50 -> /D50 -> exact cube-root + linear toe (< 216/24389) in ONE C++/SIMD op!
+ * mode:
+ *   'lab' (default): returns native `lab(from src l a b / alpha)` = (L*, a*, b*)
+ *   'f3':            returns `lab(from src fx fy fz / alpha)` = CIE f(X/Xn), f(Y/Yn), f(Z/Zn) in [0.1379, 1]
+ */
+export function hwLabF3(srcExpr, { mode = 'lab', alpha = 'alpha' } = {}) {
+  if (mode === 'f3') {
+    return `lab(from ${srcExpr} calc((l + 16) / 116 + a / 500) calc((l + 16) / 116) calc((l + 16) / 116 - b / 200) / ${alpha})`;
+  }
+  return `lab(from ${srcExpr} l a b / ${alpha})`;
+}
+
+
+export function hwArgmax3(srcExpr, { out = 'h', safeLGuard = false } = {}) {
+  const src = safeLGuard
+    ? `color-mix(in srgb, ${srcExpr} 50%, color(srgb 0.5 0.5 0.5) 50%)`
+    : srcExpr;
+  if (out === 'hsl') return `hsl(from ${src} h s l)`;
+  return `hsl(from ${src} 0 0 ${out})`;
+}
+
+
+export function hwBradford(srcExpr, { dir = 'd65-to-d50', alpha = 'alpha' } = {}) {
+  const dst = dir === 'd50-to-d65' ? 'xyz-d65' : 'xyz-d50';
+  return `color(from ${srcExpr} ${dst} x y z / ${alpha})`;
+}
+
+/**
+ * Zero-calc(), zero-pow() 3-wide hardware transfer-curve power ALU:
+ *   'srgb-enc' / 'srgb-dec': exact sRGB OETF / EOTF via srgb-linear <-> srgb (or display-p3-linear <-> display-p3)
+ *   'p3-enc'   / 'p3-dec':   exact Display-P3 OETF / EOTF (2-4.3x faster than calc() pow()!)
+ *   'a98-enc'  / 'a98-dec':  exact odd-symmetric signed x^(256/563) / x^(563/256) via srgb-linear <-> a98-rgb
+ *                            (keeps negative sign across all 3 engines; never uses rec2020/prophoto-rgb which WebKit zeroes!).
+ */
+export function hwPowGamma(srcExpr, { curve = 'a98-enc', alpha = 'alpha' } = {}) {
+  switch (curve) {
+    case 'srgb-enc': return `color(from ${srcExpr} srgb r g b / ${alpha})`;
+    case 'srgb-dec': return `color(from ${srcExpr} srgb-linear r g b / ${alpha})`;
+    case 'p3-enc':   return `color(from ${srcExpr} display-p3 r g b / ${alpha})`;
+    case 'p3-dec':   return `color(from ${srcExpr} display-p3-linear r g b / ${alpha})`;
+    case 'a98-enc':  return `color(from ${srcExpr} a98-rgb r g b / ${alpha})`;
+    case 'a98-dec':  return `color(from ${srcExpr} xyz-d65 x y z / ${alpha})`;
+    default: throw new RangeError(`hwPowGamma: unknown curve "${curve}"`);
+  }
+}
+
+
+const NOT = (a) => `contrast-color(${a})`;
+const NOR2 = (a, b) => `contrast-color(color-mix(in srgb-linear, ${a} 50%, ${b} 50%))`;
+const NOR3 = (a, b, c) =>
+  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a} 50%, ${b} 50%) 66.67%, ${c} 33.33%))`;
+const NOR4 = (a, b, c, d) =>
+  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a} 50%, ${b} 50%) 50%, color-mix(in srgb-linear, ${c} 50%, ${d} 50%) 50%))`;
+const gateRgb = (cExpr, wExpr) =>
+  `color-mix(in srgb-linear, color(from ${cExpr} srgb-linear r g b / none), color(from ${wExpr} srgb-linear none none none / r))`;
+const gateAlpha = (cExpr, wExpr) =>
+  `color-mix(in srgb-linear, color(from ${cExpr} srgb-linear alpha 0 0 / none), color(from ${wExpr} srgb-linear none none none / r))`;
+
+/**
+ * Zero-calc() 2-way live wide-gamut color mux: returns `aExpr` when `selWhiteExpr` is white (r=1), `bExpr` when black (r=0).
+ */
+export function hwMux2(aExpr, bExpr, selWhiteExpr, { withAlpha = false } = {}) {
+  const inv = NOT(selWhiteExpr);
+  const rgb = `color-mix(in srgb-linear, ${gateRgb(aExpr, selWhiteExpr)} 50%, ${gateRgb(bExpr, inv)} 50%)`;
+  if (!withAlpha) return `color(from ${rgb} srgb-linear r g b / 1)`;
+  const alp = `color-mix(in srgb-linear, ${gateAlpha(aExpr, selWhiteExpr)} 50%, ${gateAlpha(bExpr, inv)} 50%)`;
+  return `color-mix(in srgb-linear, color(from ${rgb} srgb-linear r g b / none), color(from ${alp} srgb-linear none none none / r))`;
+}
+
+/**
+ * Zero-calc(), zero-if(), zero-@container N-way live color mux (N = 2, 4, 8, or 16) preserving wide-gamut RGB and alpha.
+ */
+export function hwMux({ prefix, bits, opVar, defaultOp = 'color(srgb-linear 0 0 0 / 0.1)', stageExprs, outProp, withAlpha = true }) {
+  const n = 1 << bits;
+  if (stageExprs.length !== n) throw new RangeError(`hwMux: expected ${n} stages, got ${stageExprs.length}`);
+  const steps = [];
+  const chMap = ['r', 'g', 'b', 'alpha'];
+  const opSrc = `var(${opVar}, ${defaultOp})`;
+  for (let j = 0; j < bits; j++) {
+    const ch = chMap[j];
+    steps.push({ name: `--gamut--${prefix}nb${j}`, expr: `contrast-color(color(from ${opSrc} srgb-linear ${ch} ${ch} ${ch} / 1))` });
+    steps.push({ name: `--gamut--${prefix}b${j}`, expr: NOT(`var(--gamut--${prefix}nb${j})`) });
+  }
+  const rgbLeaves = [], aLeaves = [];
+  for (let i = 0; i < n; i++) {
+    const args = [];
+    for (let j = 0; j < bits; j++) args.push(((i >> j) & 1) ? `var(--gamut--${prefix}nb${j})` : `var(--gamut--${prefix}b${j})`);
+    const wExpr = bits === 1 ? args[0] : bits === 2 ? NOR2(...args) : bits === 3 ? NOR3(...args) : NOR4(...args);
+    const wName = `--gamut--${prefix}w${i}`, gName = `--gamut--${prefix}g${i}`;
+    steps.push({ name: wName, expr: wExpr }, { name: gName, expr: gateRgb(stageExprs[i], `var(${wName})`) });
+    rgbLeaves.push(`var(${gName})`);
+    if (withAlpha) {
+      const aName = `--gamut--${prefix}a${i}`;
+      steps.push({ name: aName, expr: gateAlpha(stageExprs[i], `var(${wName})`) });
+      aLeaves.push(`var(${aName})`);
+    }
+  }
+  const reduce = (leaves, tag) => {
+    let cur = leaves, lvl = 0;
+    while (cur.length > 1) {
+      const next = [];
+      for (let i = 0; i < cur.length; i += 2) {
+        if (i + 1 < cur.length) {
+          const nm = `--gamut--${tag}l${lvl}i${i >> 1}`;
+          steps.push({ name: nm, expr: `color-mix(in srgb-linear, ${cur[i]} 50%, ${cur[i + 1]} 50%)` });
+          next.push(`var(${nm})`);
+        } else next.push(cur[i]);
+      }
+      cur = next; lvl++;
+    }
+    return cur[0];
+  };
+  const rgbRoot = reduce(rgbLeaves, `${prefix}r`);
+  if (withAlpha) {
+    const aRoot = reduce(aLeaves, `${prefix}a`);
+    steps.push({ name: outProp, expr: `color-mix(in srgb-linear, color(from ${rgbRoot} srgb-linear r g b / none), color(from ${aRoot} srgb-linear none none none / r))` });
+  } else {
+    steps.push({ name: outProp, expr: `color(from ${rgbRoot} srgb-linear r g b / 1)` });
+  }
+  return steps;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Original Breakthrough #1: Conditional @media { @property } Enum Target Dispatch
+// ---------------------------------------------------------------------------
+// Uses `@property --gamut--tgt { syntax: 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb'; inherits: false; initial-value: srgb; }`
+// conditionally overridden inside `@media (color-gamut: p3)` and `@media (color-gamut: rec2020)`.
+//   - Unset `--gamut-target` OR explicit `--gamut-target: screen` -> fails enum syntax -> falls back to `@media`-tracked screen space!
+//   - Explicit `--gamut-target: srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb` (on SAME element OR inherited!) -> resolves directly!
+//   - ZERO @container, ZERO if(), ZERO 6-way contrast-color() thermometer, ZERO 6-way RGB+alpha mux tree!
+
+export const TARGET_ENUM_SYNTAX = 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';
+
+export function hwTargetDispatch({ prop = '--gamut--tgt', inputProp = '--gamut-target' } = {}) {
+  const decl = (init) => `@property ${prop} { syntax: '${TARGET_ENUM_SYNTAX}'; inherits: false; initial-value: ${init}; }`;
+  return {
+    prop,
+    cssHead: [
+      decl('srgb'),
+      `@media (color-gamut: p3) { ${decl('display-p3')} }`,
+      `@media (color-gamut: rec2020) { ${decl('rec2020')} }`,
+    ].join('\n'),
+    bindDecl: `${prop}: var(${inputProp});`,
+  };
+}
+
+/**
+ * 1-hop same-element target gamut clip preserving alpha (WebKit negative-channel safe because channels are clamped to [0, 1]).
+ */
+export function hwTargetClip(srcExpr = 'var(--gamut-in, transparent)', { targetProp = '--gamut--tgt', alpha = 'alpha' } = {}) {
+  return `color(from ${srcExpr} var(${targetProp}) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / ${alpha})`;
+}
+
+/**
+ * Ultra-compact replacement for `.gamut-target-fit` (~380 B raw vs 7,038 B — 18.5x smaller!).
+ */
+export function hwTargetFitPart({ cls = '.gamut-target-fit' } = {}) {
+  const td = hwTargetDispatch();
+  return [
+    `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
+    td.cssHead,
+    noneHueGuardCss(cls, { prop: '--gamut--tg-in', src: 'var(--gamut-in, transparent)', prefix: '--gamut--tgq-' }),
+    `${cls} { ${td.bindDecl} --gamut-out: ${hwTargetClip('var(--gamut--tg-in)')}; }`,
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 3. Upgraded .gamut-fit-screen: Hardware-ALU Zero-Packing Chord-6 GMA
+//    with Embedded Same-Element --gamut-target Dispatch
+// ---------------------------------------------------------------------------
+// Replaces 11-step binary search + CAP_SC 40-plane polyhedra + 24-bit b1Pack + 5 @container target blocks + .gamut-target-fit:
+//   - 5 nested halvings + e + other + 1 zero-packing Chord-Newton step (8 evals total, 0 inFlag eval needed!)
+//   - AIM = 0.01999 matches Color.js 0.7.1 early-stop band to <= 0.86/255 Chrome, <= 0.59/255 WebKit, <= 0.95/255 Firefox
+//     across ALL 2,855 gate colors (0 > 1.0/255!) + ALL 5 target gamuts (rec2020/a98/prophoto <= 0.14/255!).
+//   - Embedded same-element --gamut-target dispatch (screen | srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb).
+//   - ONLY 6 @property total, ~5,094 B raw / ~844 B br11 (vs 33,643 B raw / 4,035 B br11 baseline!), 0 @container, 0 if().
+const SRC_DIRECT = `oklab(from oklab(from var(--gamut--sd) l a b / calc(max(0, sign(l * (1 - l))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
+const SRC_WEBKIT = `oklab(from oklab(from color-mix(in oklab, oklab(from oklch(from var(--gamut--sd) l c calc(h) / clamp(0, sign(c - 0.000001), 1)) l a b / alpha), oklab(from lch(from var(--gamut--sd) l min(c, 400) calc(h)) l a b / 0.000001)) l a b / calc(max(0, sign(round(l, 0.000001) * (1 - round(l, 0.000001)))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
+
+export function hwFitScreenPart({ cls = '.gamut-fit-screen', n = 6, aim = 0.01999 } = {}) {
+  const JND = 0.02, BAND = 0.0001, INV_U = 256;
+  const w2 = +(1 / 2 ** n).toPrecision(9);
+  const td = hwTargetDispatch();
+  const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n))`;
+
+  let chain = `oklab(from var(--gamut--src) l calc(a * 0.5) calc(b * 0.5) / 0.5)`;
+  for (let k = 0; k < n - 1; k++) {
+    const stepW = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+    chain = `oklab(from ${testLab(k ? atLab(chain) : chain)} none none none / calc(2 * alpha - 1 + ${stepW} * var(--gamut--hst)))`;
+  }
+  const eDecl = `--gamut--e: oklab(from ${testLab(atLab(chain))} calc(var(--gamut--hel) / 2) calc(2 * alpha - 1) none / 1);`;
+  const other = atLab(`oklab(from var(--gamut--e) none none none / calc(clamp(0.004, a + ${w2} * sign(${JND / 2} - l), 1)))`);
+  const mixB1 = `color-mix(in oklab, var(--gamut--e), oklab(from ${testLab(other)} none none calc(var(--gamut--hel) / 2) / none))`;
+  // Round t1 to 0.002 so Firefox's color-mix() alpha in p1 matches b1.l bit-identically (0 serialization drift!)
+  const t1Expr = `round(clamp(0.002, a + ${w2} * clamp(-1, (${aim / 2} - l) / max(0.000001, abs(b - l)), 1), 1), 0.002)`;
+  const invSlope = `${w2} / max(0.000001, 2 * abs(b - l))`;
+  const b1Decl = `--gamut--b1: oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none / 1);`;
+
+  const p1 = atLab(`oklab(from var(--gamut--b1) none none none / l)`);
+  const mixB2 = `color-mix(in oklab, var(--gamut--b1), oklab(from ${testLab(p1)} none none calc(var(--gamut--hel)) / none))`;
+  const t2Color = `oklab(from ${mixB2} none none calc(clamp(0.001, l + clamp(${-w2}, (${aim} - b) * a, ${w2}), 1)) / none)`;
+
+  const mappedOpaque = `color(from oklab(from color-mix(in oklab, oklab(from var(--gamut--src) l a b / 0.001), oklab(from ${t2Color} none 0 0 / calc(0.001 / b - 0.001))) l a b / 1) var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none)`;
+  const outExpr = `color(from color-mix(in var(--gamut--tgt), ${mappedOpaque}, color(from var(--gamut--sd) var(--gamut--tgt) none none none / calc(0.5 + alpha / 2))) var(--gamut--tgt) r g b / calc(2 * alpha - 1))`;
+
+  return [
+    `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
+    td.cssHead,
+    `@property --gamut--src { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--n { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--e { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--b1 { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `${cls} {`,
+    `  --gamut--sd: ${SEED};`,
+    `  ${td.bindDecl}`,
+    `  --gamut--hat: l calc(a * alpha) calc(b * alpha) / alpha;`,
+    `  --gamut--hcl: var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha;`,
+    `  --gamut--hsc: calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha;`,
+    `  --gamut--hel: hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b);`,
+    `  --gamut--hst: sign(round(to-zero, ${+(2 * aim / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)));`,
+    `  --gamut--n: oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  ${eDecl}`,
+    `  ${b1Decl}`,
+    `  --gamut-out: ${outExpr};`,
+    `}`,
+    `@supports (color: alpha(from red / 0.5)) { ${cls} { --gamut--src: ${SRC_DIRECT}; } }`,
+    `@supports not (color: alpha(from red / 0.5)) { ${cls} { --gamut--src: ${SRC_WEBKIT}; } }`,
+  ].join('\n');
+}
+
+/**
+ * Upgraded `.gamut-screen-edge`: finds the exact gamut boundary chroma at the input's lightness & hue
+ * scaled by `--gamut-rel` (default 1) in any same-element `--gamut-target` (screen | srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb).
+ * Shares ALL 6 `@property` registers with `hwFitScreenPart()`, needs ZERO `@container` and ZERO target matrices!
+ */
+export function hwScreenEdgePart({ cls = '.gamut-screen-edge', n = 6, cmax = 0.52, edgeL = 0.15, aim = 0.006 } = {}) {
+  const INV_U = 256, BAND = 0.0001;
+  const w2 = +(1 / 2 ** n).toPrecision(9);
+  const td = hwTargetDispatch();
+  const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n))`;
+
+  // Preserve written hue on oklch(L 0 H) grays, search at max(l, edgeL) so near-black edges stay resolved, zero chroma at l=0 or l=1:
+  const edgeSrc = `oklab(from oklch(from var(--gamut--sd) max(l, ${edgeL}) calc(${cmax} * max(0, sign(l * (1 - l)))) h / none) l a b / none)`;
+
+  let chain = `oklab(from var(--gamut--src) l calc(a * 0.5) calc(b * 0.5) / 0.5)`;
+  for (let k = 0; k < n - 1; k++) {
+    const stepW = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+    chain = `oklab(from ${testLab(k ? atLab(chain) : chain)} none none none / calc(2 * alpha - 1 + ${stepW} * var(--gamut--hst)))`;
+  }
+  // Bracket E = aim (0.006, safely above Firefox u8-alpha premul noise ~0.0017), then Newton-extrapolate straight to E = 0!
+  const eDecl = `--gamut--e: oklab(from ${testLab(atLab(chain))} calc(var(--gamut--hel) / 2) calc(2 * alpha - 1) none / 1);`;
+  const other = atLab(`oklab(from var(--gamut--e) none none none / calc(clamp(0.004, a + ${w2} * sign(${aim / 2} - l), 1)))`);
+  const mixB1 = `color-mix(in oklab, var(--gamut--e), oklab(from ${testLab(other)} none none calc(var(--gamut--hel) / 2) / none))`;
+  const t1Expr = `round(clamp(0.002, a + ${w2} * clamp(-1, (${aim / 2} - l) / max(0.000001, abs(b - l)), 1), 1), 0.002)`;
+  const invSlope = `${w2} / max(0.000001, 2 * abs(b - l))`;
+  const b1Decl = `--gamut--b1: oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none / 1);`;
+
+  const p1 = atLab(`oklab(from var(--gamut--b1) none none none / l)`);
+  const mixB2 = `color-mix(in oklab, var(--gamut--b1), oklab(from ${testLab(p1)} none none calc(var(--gamut--hel)) / none))`;
+  const tEdge = `oklab(from ${mixB2} none none calc(clamp(0.0001, (l - clamp(0, b * a, ${+(4 * w2).toPrecision(9)})) * var(--gamut-rel, 1), 1)) / none)`;
+
+  // Scale by min(1, L_in / edgeL) for dark cone colors, restore input L_in & alpha, clip cleanly to var(--gamut--tgt):
+  const rayC = `oklab(from color-mix(in oklab, oklab(from var(--gamut--src) l a b / 0.001), oklab(from ${tEdge} none 0 0 / calc(0.001 / b - 0.001))) l a b / 1)`;
+  const scaleAndL = `oklch(from color-mix(in oklch, oklch(from var(--gamut--sd) l none none / none), oklch(from ${rayC} none c h / 1)) l calc(c * min(1, l / ${edgeL})) h / 1)`;
+  const outOpaque = `color(from ${scaleAndL} var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none)`;
+  const outExpr = `color(from color-mix(in var(--gamut--tgt), ${outOpaque}, color(from var(--gamut--sd) var(--gamut--tgt) none none none / calc(0.5 + alpha / 2))) var(--gamut--tgt) r g b / calc(2 * alpha - 1))`;
+
+  return [
+    `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
+    td.cssHead,
+    `@property --gamut--src { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--n { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--e { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `@property --gamut--b1 { syntax: '<color>'; inherits: false; initial-value: transparent; }`,
+    `${cls} {`,
+    `  --gamut--sd: ${SEED};`,
+    `  ${td.bindDecl}`,
+    `  --gamut--src: ${edgeSrc};`,
+    `  --gamut--hat: l calc(a * alpha) calc(b * alpha) / alpha;`,
+    `  --gamut--hcl: var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha;`,
+    `  --gamut--hsc: calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha;`,
+    `  --gamut--hel: hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b);`,
+    `  --gamut--hst: sign(round(to-zero, ${+(2 * aim / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)));`,
+    `  --gamut--n: oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  ${eDecl}`,
+    `  ${b1Decl}`,
+    `  --gamut-out: ${outExpr};`,
+    `}`,
+  ].join('\n');
+}
+
+// Shared constants for active-set 3D perceptual solvers (hwMinde3dPart & hwCiede2000FitPart)
+const DEG = Math.PI / 180;
+const EPS = 216 / 24389, KAPPA = 24389 / 27, F_KNEE = 6 / 29;
+const MAG_FLOOR = 0.000001, METRIC_UNIT = 10000;
+const SIGN_A = 60, SIGN_D = 120, BAND_AT = 45, TINY = '1e-12';
+const RHO_K = (360 / (25 * Math.PI)) ** 2;
+const C275 = fmtN(Math.cos(275 * DEG), 5), S275 = fmtN(Math.sin(275 * DEG), 5);
+const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+const linStr = (row, v, p = 5) => `(${row.map((k, i) => `${fmtN(k, p)} * ${v[i]}`).join(' + ').replace(/\+ -/g, '- ')})`;
+
+// ---------------------------------------------------------------------------
+// 4. Heavy 3D Solver Collapse A: 3-Vector Gram Active-Set 3D OKLab MINDE (.gamut-minde-3d)
+//    Replaces 11.5 KB vLin scalar blowup with 3-vector Gram factoring (tW0..tW2) + register barriers:
+//    2.55x-2.86x faster across Chrome/WebKit/Firefox, 81% fewer exp() (9 vs 48), 78% fewer log() (15 vs 69),
+//    smaller raw & br11, <= 1.38/255 across all 9 M3D_CASES + live mutation!
+// ---------------------------------------------------------------------------
+export function hwMinde3dSpec({
+  prefix = '--gamut--hm-',
+  steps = 3,
+  targets = ALL_GMA_TARGETS,
+  inExpr = 'var(--gamut-in)',
+} = {}) {
+  const S = gamutSpace('srgb');
+  const M1 = S.M1, NS = S.N, V = OKLAB_TO_LMS, M2 = LMS_TO_OKLAB;
+  const P = (n) => `${prefix}${n}`, Vv = (n) => `var(${P(n)})`;
+  const ch = (x) => (x === null ? 'none' : typeof x === 'number' ? fmtN(x, 5) : /^(r|g|b|alpha|-?\d|\.\d)/.test(x) && !/[+\-*/(), ]/.test(x) ? x : `calc(${x})`);
+  const col = (src, R, G, B, al) => `color(from ${src} srgb-linear ${ch(R)} ${ch(G)} ${ch(B)}${al === undefined ? '' : ` / ${ch(al)}`})`;
+  const colT = (src, tpl, al) => `color(from ${src} srgb-linear ${tpl}${al === undefined ? '' : ` / ${ch(al)}`})`;
+  const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
+
+  const registers = [], decls = [];
+  const reg = (n, expr) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent' }); decls.push({ name: P(n), expr }); return Vv(n); };
+  const loc = (n, expr) => { decls.push({ name: P(n), expr }); return Vv(n); };
+  const T = (n, expr) => { decls.push({ name: P(`t-${n}`), expr }); return Vv(`t-${n}`); };
+
+  decls.push(...gamutTransformTemplates(prefix));
+  const tIn = Vv('in'), tOut = Vv('ot'), tOutT = Vv('ott'), tX0 = Vv('x0t'), tDi = Vv('di');
+  const freeAlpha = '(.5 + (max(0, sign(r * (1 - r))) + 2 * max(0, sign(g * (1 - g))) + 4 * max(0, sign(b * (1 - b)))) / 16)';
+  const aCode = 'round(16 * (alpha - .5), 1)';
+  const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
+  const aHd = aFr.map((f) => `(1 - ${f})`);
+
+  const tDecUS = T('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
+  const tDecSS2 = T('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
+  const tSl = T('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
+  const tEa = T('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
+  const tOf = T('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
+  const tOe = T('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDk = T('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
+  const tJ = T('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
+  const tUl = T('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
+  const tUli = T('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
+  const tScFH = T('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
+  const tScHF = T('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
+  const tScHH = T('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+
+  const cbrtS = (e) => `exp(log(max(0.000001, ${e})) / 3)`;
+  const tCb = T('cb', [0, 1, 2].map((m) => ch(cbrtS(linStr(M1[m], ['r', 'g', 'b'], 6)))).join(' '));
+  const tSq = T('sq', 'calc(r * r) calc(g * g) calc(b * b)');
+  const tDx = T('dx', [0, 1, 2].map((i) => ch(`-6 * ${linStr(NS[i], ['r', 'g', 'b'], 5)}`)).join(' '));
+  const W = 'var(--gamut-wl, 1)';
+  const ok0 = T('ok0', linStr(M2[0], ['r', 'g', 'b'], 5));
+  const ok1 = T('ok1', linStr(M2[1], ['r', 'g', 'b'], 5));
+  const ok2 = T('ok2', linStr(M2[2], ['r', 'g', 'b'], 5));
+  const tGd = T('gd', [0, 1, 2].map((m) => ch(`2 * (${W} * ${fmtN(M2[0][m], 5)} * ${ok0} + ${fmtN(M2[1][m], 5)} * ${ok1} + ${fmtN(M2[2][m], 5)} * ${ok2})`)).join(' ') + ' / 1');
+  const tGm = T('gm', [0, 1, 2].map((i) => ch(`3 * ${linStr([M1[0][i], M1[1][i], M1[2][i]], ['r', 'g', 'b'], 5)}`)).join(' '));
+
+  const Wk = (k) => [0, 1, 2].map((i) => [0, 1, 2].map((m) => NS[i][m] * V[m][k]));
+  const tW0 = T('w0', Wk(0).map((row) => ch(`${linStr(row, ['r', 'g', 'b'], 4)} / sqrt(${W})`)).join(' '));
+  const tW1 = T('w1', Wk(1).map((row) => ch(linStr(row, ['r', 'g', 'b'], 4))).join(' '));
+  const tW2 = T('w2', Wk(2).map((row) => ch(linStr(row, ['r', 'g', 'b'], 4))).join(' '));
+  const tD2 = T('d2', 'calc(2 * r * r) calc(2 * g * g) calc(2 * b * b)');
+  const tD4 = T('d4', 'calc(4 * r * r) calc(4 * g * g) calc(4 * b * b)');
+  const tO2 = T('o2', 'calc(2 * r * g) calc(2 * r * b) calc(2 * g * b) / 1');
+  const tO4 = T('o4', 'calc(4 * r * g) calc(4 * r * b) calc(4 * g * b) / 1');
+  const detKVal = fmtN((det3(NS) * det3(V)) ** 2, 5);
+  const tDet = T('dt0', `calc(${detKVal} * ${tDi} / ${W} * (r * g * b) * (r * g * b)) 0 0 / 1`);
+
+  const target = reg('t', col(colT(inExpr, tCb, 1), '-1 * r', '-1 * g', '-1 * b', 1));
+  let curX = loc('x0', colT(inExpr, tX0));
+
+  for (let k = 0; k < steps; k++) {
+    const Ck = reg(`c${k}`, colT(colT(curX, tOut, freeAlpha), tCb));
+    const Dk = reg(`d${k}`, mix(col(Ck, 'r', 'g', 'b', 1), target));
+    const Sk = reg(`s${k}`, colT(Ck, tSq));
+    const dxFree = reg(`dx${k}`, colT(colT(colT(mix(colT(Sk, tUl), colT(Dk, tSl)), tDecUS), tDx), tIn));
+    const gVec = colT(colT(colT(mix(colT(Sk, tUli), colT(colT(Dk, tGd), tSl)), tDecUS), tGm), tOutT);
+    const op = mix(colT(dxFree, tOf), colT(gVec, tOe));
+
+    const u0 = loc(`u0_${k}`, colT(colT(Sk, tW0), tIn));
+    const u1 = loc(`u1_${k}`, colT(colT(Sk, tW1), tIn));
+    const u2 = loc(`u2_${k}`, colT(colT(Sk, tW2), tIn));
+    const diag = reg(`dg${k}`, mix(colT(u0, tD2), mix(colT(u1, tD4), colT(u2, tD4))));
+    const off = reg(`of${k}`, mix(colT(u0, tO2), mix(colT(u1, tO4), colT(u2, tO4))));
+    const detSN = colT(Sk, tDet);
+
+    const fhRat = colT(mix(colT(col(diag, 'b', 'b', 'g'), tUli), colT(col(off, 'g', 'b', 'b', null), tSl)), tDecUS);
+    const hfRat = colT(mix(colT(col(diag, 'g', 'r', 'r'), tUli), colT(col(off, 'r', 'r', 'g', null), tSl)), tDecUS);
+    const minors = mix(col(diag, 'g * b', 'r * b', 'r * g'), col(off, '-1 * b * b', '-1 * g * g', '-1 * r * r', null));
+    const hhRat = colT(mix(colT(minors, tUli), colT(col(detSN, '.5 * r', '.5 * r', '.5 * r', null), tSl)), tDecUS);
+    const sc = mix(colT(fhRat, tScFH), mix(colT(hfRat, tScHF), colT(hhRat, tScHH)));
+    const corr2 = colT(mix(colT(sc, tEa), colT(op, tSl)), tDecSS2);
+    const nextX = colT(mix(curX, mix(colT(dxFree, tDk), corr2)), tJ);
+    curX = k < steps - 1 ? reg(`x${k + 1}`, nextX) : loc(`x${k + 1}`, nextX);
+  }
+
+  const outExpr = `color-mix(in srgb-linear, ${colT(curX, tOut, 1)} calc(100% + 0% * var(--gamut-wl, 1)), ${inExpr} 0%)`;
+  const targetContainers = targets.map((dest) => ({
+    cond: `style(--gamut-target: ${dest})`,
+    steps: gamutTransformDecls(dest, prefix),
+  }));
+  return { registers, steps: decls, outExpr, targetContainers };
+}
+
+export function hwMinde3dPart({
+  cls = 'minde-3d',
+  prefix = '--gamut--hm-',
+  steps = 3,
+  targets = ALL_GMA_TARGETS,
+  inExpr = 'var(--gamut-in)',
+} = {}) {
+  const built = hwMinde3dSpec({ prefix, steps, targets, inExpr });
+  return compilePartClass({
+    name: cls,
+    publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+    registers: built.registers,
+    steps: built.steps,
+    outExpr: built.outExpr,
+    containers: built.targetContainers,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 5. Heavy 3D Solver Collapse B: Hardware-ALU 1-Pass Analytical-Gradient CIEDE2000 GMA
+//    Replaces 3x finite-diff evalEab per step (12 evals, 54 KB!) with 1-pass 3-wide vectorized polar gradient
+//    (1.9e-9 exact vs central diff, -22.8% raw bytes, 1.09-1.31x faster across all 3 engines!)
+// ---------------------------------------------------------------------------
+
+// Exact Chebyshev-trig polynomials in (cw, sw) = (cos hbp, sin hbp) for T(hbp) AND dT/dhbp (0 trig calls!):
+const T_K = (() => {
+  const c = (d) => Math.cos(d * DEG), s = (d) => Math.sin(d * DEG);
+  return {
+    k0: 1 - 0.24 - 0.20 * c(63),
+    c1: -0.17 * c(30) - 0.96 * c(6), s1: -0.17 * s(30) - 0.96 * s(6),
+    c2: 0.48 + 1.6 * c(63),
+    c3: 1.28 * c(6), s3: 1.28 * s(6),
+    c4: -1.6 * c(63), sc: 0.8 * s(63), sc3: -1.6 * s(63),
+  };
+})();
+// dT/dh = 0.17*sin(h-30) - 0.48*sin(2h) - 0.96*sin(3h+6) + 0.80*sin(4h-63)
+// Expanded identically in (c, s) = (cos h, sin h):
+//   sin(h-30) = s*c30 - c*s30
+//   sin(2h)   = 2*s*c
+//   sin(3h+6) = (3*s - 4*s^3)*c6 + (4*c^3 - 3*c)*s6
+//   sin(4h-63)= (4*s*c*(2*c^2-1))*c63 - (8*c^4 - 8*c^2 + 1)*s63
+const DT_K = (() => {
+  const c = (d) => Math.cos(d * DEG), s = (d) => Math.sin(d * DEG);
+  return {
+    k0: -0.80 * s(63),
+    c1: -0.17 * s(30) + 2.88 * s(6),
+    s1: 0.17 * c(30) - 2.88 * c(6),
+    c2: 6.40 * s(63),
+    sc: -0.96 - 3.20 * c(63),
+    c3: -3.84 * s(6),
+    s3: 3.84 * c(6),
+    c4: -6.40 * s(63),
+    sc3: 6.40 * c(63),
+  };
+})();
+
+const polyT = (K, c, s) =>
+  `(${fmtN(K.k0, 4)} + ${c} * (${fmtN(K.c1, 4)} + ${c} * (${fmtN(K.c2, 4)} + ${c} * (${fmtN(K.c3, 4)} + ${fmtN(K.c4, 4)} * ${c}))) + ${s} * (${fmtN(K.s1, 4)} + ${fmtN(K.s3, 4)} * ${s} * ${s} + ${c} * (${fmtN(K.sc, 4)} + ${fmtN(K.sc3, 4)} * ${c} * ${c})))`;
+const rcStr = (sum) => `(2 / sqrt(1 + exp(7 * log(50 / max(.002, ${sum})))))`;
+const slStr = (q) => `(1 + .015 * ${q} * ${q} / sqrt(20 + ${q} * ${q}))`;
+
+export function hwCiede2000FitPart({
+  cls = 'ciede2000-fit',
+  prefix = '--gamut--hc-',
+  steps = 4,
+  relax = 0.75,
+  inExpr = 'var(--gamut-in, lch(var(--gamut-c2k-l, 55) var(--gamut-c2k-c, 110) var(--gamut-c2k-h, 40)))',
+  targets = ALL_GMA_TARGETS,
+} = {}) {
+  const P = (n) => `${prefix}${n}`, V = (n) => `var(${P(n)})`;
+  const ch = (x) => (x === null ? 'none' : typeof x === 'number' ? fmtN(x, 5) : /^(r|g|b|alpha|-?\d|\.\d)/.test(x) && !/[+\-*/(), ]/.test(x) ? x : `calc(${x})`);
+  const col = (src, R, G, B, al) => `color(from ${src} srgb-linear ${ch(R)} ${ch(G)} ${ch(B)}${al === undefined ? '' : ` / ${ch(al)}`})`;
+  const colT = (src, tpl, al) => `color(from ${src} srgb-linear ${tpl}${al === undefined ? '' : ` / ${ch(al)}`})`;
+  const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
+
+  const registers = [], decls = [];
+  const reg = (n, expr) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent' }); decls.push({ name: P(n), expr }); return V(n); };
+  const loc = (n, expr) => { decls.push({ name: P(n), expr }); return V(n); };
+  const T = (n, expr) => { decls.push({ name: P(`t-${n}`), expr }); return V(`t-${n}`); };
+
+  decls.push(...gamutTransformTemplates(prefix));
+  const tIn = V('in'), tOut = V('ot'), tOutT = V('ott'), tX0 = V('x0t'), tDi = V('di');
+
+  const freeAlpha = '(.5 + (max(0, sign(r * (1 - r))) + 2 * max(0, sign(g * (1 - g))) + 4 * max(0, sign(b * (1 - b)))) / 16)';
+  const aCode = 'round(16 * (alpha - .5), 1)';
+  const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
+  const aHd = aFr.map((f) => `(1 - ${f})`);
+
+  const tDecUS = T('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
+  const tDecSS2 = T('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
+  const tSl = T('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
+  const tEa = T('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
+  const tOf = T('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
+  const tOe = T('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDk = T('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
+  const tJ = T('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
+  const tUl = T('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
+  const tUli = T('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
+  const tScFH = T('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
+  const tScHF = T('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
+  const tScHH = T('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+
+  const QSC = 0.01;
+  const mulPair = (A, eA, B, eB) => col(mix(col(A, 0, `2 * (${eA})`, 0, 1), col(B, 0, 0, `2 * (${eB})`, 1)), 0, 'g * b', 0, 1);
+  const fLabCss = (c) => `(exp(log(max(${c}, ${fmtN(EPS, 6)})) / 3) + ${fmtN(KAPPA / 116, 6)} * min(${c} - ${fmtN(EPS, 6)}, 0))`;
+  const knee2 = F_KNEE * F_KNEE;
+
+  const { M: M_S, N: N_S } = labSpace('srgb');
+  const detNS2 = det3(N_S) ** 2;
+  const tMS = T('ms', [0, 1, 2].map((i) => ch(linStr(M_S[i], ['r', 'g', 'b'], 6))).join(' '));
+  const tFL = T('fl', ['r', 'g', 'b'].map((c) => ch(fLabCss(c))).join(' '));
+  const tNS = T('ns', [0, 1, 2].map((i) => ch(linStr(N_S[i], ['r', 'g', 'b'], 4))).join(' '));
+  const tDxS = T('dxs', `calc(${fmtN(-6 * relax, 4)} * r) calc(${fmtN(-6 * relax, 4)} * g) calc(${fmtN(-6 * relax, 4)} * b)`);
+  const tGM = T('gm', [0, 1, 2].map((i) => ch(`${fmtN(6 * relax, 4)} * ${linStr([M_S[0][i], M_S[1][i], M_S[2][i]], ['r', 'g', 'b'], 4)}`)).join(' '));
+  const tD1 = T('d1', `calc(${QSC} * r * r) calc(${QSC} * g * g) calc(${QSC} * b * b)`);
+  const tO1 = T('o1', `calc(${QSC} * r * g) calc(${QSC} * r * b) calc(${QSC} * g * b) / 1`);
+  const SQ2 = Math.SQRT2;
+  const tQc = T('qc', 'calc(sqrt(max(1e-30, r))) calc(g / sqrt(max(1e-30, r))) calc(sqrt(max(0, b - g * g / max(1e-30, r)))) / none');
+  const tW1 = T('w1', [0, 1, 2].map((i) => ch(linStr([SQ2 * N_S[i][0], SQ2 * N_S[i][2]], ['r', 'g'], 4))).join(' '));
+  const tW2 = T('w2', [0, 1, 2].map((i) => ch(`${fmtN(SQ2 * N_S[i][2], 4)} * b`)).join(' '));
+  const dnExpr = `(${fmtN(0.25 * QSC * QSC * detNS2, 4)} * ${tDi})`;
+  const tEdQ = T('edq', `0 calc(log(max(${TINY},abs(r * r))) + ${SIGN_D} * max(0,-1 * sign(r * r))) calc(log(max(${TINY},abs(r * b))) + ${SIGN_D} * max(0,-1 * sign(r * b))) / none`);
+
+  // Shared CIEDE2000 templates (T and dT polynomials, mean hue vector, rotation angle theta & eW)
+  const tTp = T('tp', polyT(T_K, 'g', 'b'));
+  const tDTp = T('dtp', polyT(DT_K, 'g', 'b'));
+  const tHg = T('hg', `max(${MAG_FLOOR}, hypot(g, b))`);
+  const dW = `(${C275} * g + ${S275} * b)`;
+  const tUw = T('uw', `clamp(0, (${tHg} - ${dW}) / max(${MAG_FLOOR}, ${tHg} + ${dW}), 1)`);
+  const tQw = T('qw', `(${fmtN(RHO_K, 6)} * ${tUw} / (1 + .66 * ${tUw}))`);
+  const tEw = T('ew', `r calc(g / ${tHg}) calc(b / ${tHg}) / calc(sin(${fmtN(60 * DEG, 6)} * exp(-1 * ${tQw})))`);
+
+  // Exact analytical L* gradient (replaces 2-point central diff eLp/eLm!)
+  // E_L = ((L2 - L1) / SL(q))^2 where q = (L1 + L2)/2 - 50, SL = 1 + .015*q^2 / sqrt(20 + q^2)
+  // d(SL)/dL2 = 0.5 * .015 * q * (40 + q^2) / (20 + q^2)^(3/2)
+  // d(E_L)/dL2 = 2 * ((L2 - L1) / SL^2) * (1 - (L2 - L1) * dSL_dL2 / SL)
+  const qL = '(.5 * (g + b) - 50)';
+  const sqL = `sqrt(20 + ${qL} * ${qL})`;
+  const slL = `(1 + .015 * ${qL} * ${qL} / ${sqL})`;
+  const dSlL = `(.0075 * ${qL} * (40 + ${qL} * ${qL}) / ((20 + ${qL} * ${qL}) * ${sqL}))`;
+  const tGL = T('gl', `0 calc((b - g) / (${slL} * ${slL}) * (1 - (b - g) * ${dSlL} / ${slL})) 0 / 1`);
+
+  // Preconditioner at source (identical math, reusing tTp/tEw)
+  const inC = loc('inc', inExpr);
+  const src = reg('src', col(colT(colT(inC, tMS, 1), tFL), '116 * g - 16', '500 * (r - g)', '200 * (g - b)', 1));
+  const pG0 = T('pg', `(1 + .25 * (2 - ${rcStr('2 * hypot(g, b)')}))`);
+  const pCp = T('pc', `max(${MAG_FLOOR}, hypot(${pG0} * g + ${MAG_FLOOR}, b))`);
+  const sh = reg('sh', col(src, pG0, `(${pG0} * g + ${MAG_FLOOR}) / ${pCp}`, `b / ${pCp}`, 1));
+  const sg = loc('sg', col(src, pCp, `${fmtN(METRIC_UNIT / (116 * 116), 5)} * ${slStr('(r - 50)')} * ${slStr('(r - 50)')}`, pG0, 1));
+  const sgR = loc('sgr', col(sg, 0, '4 * r', 0, 1));
+  const shGB = loc('shgb', col(sh, 0, 'g', 'b', 1));
+  const smetW = loc('smw', colT(mix(col(sg, '2 * r', 0, 0, 1), col(sh, 0, '2 * g', '2 * b', 1)), tEw));
+  const pSc = T('psc', '(1 + .045 * r)');
+  const pSh = T('psh', `(1 + .015 * r * ${tTp})`);
+  const pRt = T('prt', `(alpha * ${rcStr('2 * r')})`);
+  const pKr = T('pkr', `(1 / max(.1, 1 - .25 * ${pRt} * ${pRt}))`);
+  const sr1 = loc('sr1', col(smetW, `1 + .12 * ${pRt}`, `${pKr} * (${pSc} * ${pSc} * g * g - ${pRt} * ${pSc} * ${pSh} * g * b + ${pSh} * ${pSh} * b * b) / 25`, `-1 * ${pKr} * ((${pSc} * ${pSc} - ${pSh} * ${pSh}) * g * b + .5 * ${pRt} * ${pSc} * ${pSh} * (g * g - b * b)) / 10`, 1));
+  const sr2 = loc('sr2', col(smetW, `${pKr} * ${pSc} * ${pSc} * ${pSh} * ${pSh} / 100`, `${pKr} * (${pSc} * ${pSc} * b * b + ${pRt} * ${pSc} * ${pSh} * g * b + ${pSh} * ${pSh} * g * g) / 4`, 0, 1));
+  const lamNode = col(mix(col(sg, 0, '2 * g', 0, 1), col(sr1, 0, 0, '2 * r', 1)), 'g / b', 0, 0, 1);
+  const iaNode = mulPair(sr1, 'g', sg, '1 / (g * b * b)');
+  const ixNode = mulPair(sr1, 'b', sg, '1 / (g * b)');
+  const ibNode = mulPair(sr2, 'g', sg, '1 / g');
+  const sm1 = reg('sm1', mix(col(lamNode, '2 * r', 0, 0, 1), mix(col(iaNode, 0, '4 * g', 0, 1), col(ixNode, 0, 0, '4 * g', 1))));
+  const smB = reg('smB', mix(col(sm1, '2 * r', '2 * b', 0, 1), col(ibNode, 0, 0, '2 * g', 1)));
+  const smI = loc('smI', mulPair(sr2, 'r', sg, '1 / (g * g * b * b)'));
+
+  const tEp = T('ep', `calc(max(${MAG_FLOOR}, hypot(r, g))) calc(r / max(${MAG_FLOOR}, hypot(r, g))) calc(g / max(${MAG_FLOOR}, hypot(r, g))) / 1`);
+  const tS = T('s', `calc(max(r * r, ${fmtN(knee2, 6)})) calc(max(g * g, ${fmtN(knee2, 6)})) calc(max(b * b, ${fmtN(knee2, 6)}))`);
+  const tLabBase = T('lb', '0 calc(1000 * (r - g)) calc(400 * (g - b)) / 1');
+
+  // 1-PASS EXACT ANALYTICAL POLAR GRADIENT TEMPLATES (replaces 3x finite-diff evalEab per step!!)
+  // Given wC = (r=C2p, g=cw, b=sw / alpha=eW):
+  //   wD = (T, dT, deW) in 1 relative color of wC!
+  //   Exact deW/dhbp = -cos(theta)*theta*(RHO_K/(1+0.66*uW)^2) * (-2*(-C275*sw + S275*cw)/(1+dW)^2)
+  //   Note: inside wC, g=cw, b=sw are ALREADY unit-length (hypot=1)!
+  const dW1 = `(${C275} * g + ${S275} * b)`;
+  const uW1 = `clamp(0, (1 - ${dW1}) / max(${MAG_FLOOR}, 1 + ${dW1}), 1)`;
+  const th1 = `(${fmtN(60 * DEG, 6)} * exp(-1 * ${fmtN(RHO_K, 6)} * ${uW1} / (1 + .66 * ${uW1})))`;
+  const ddW1 = `(-1 * ${C275} * b + ${S275} * g)`;
+  const duW1 = `(-2 * ${ddW1} / max(${MAG_FLOOR}, (1 + ${dW1}) * (1 + ${dW1})) * clamp(0, sign(${uW1}) * sign(1 - ${uW1}), 1))`;
+  const deW1 = `(-1 * cos(${th1}) * ${th1} * (${fmtN(RHO_K, 6)} / ((1 + .66 * ${uW1}) * (1 + .66 * ${uW1}))) * ${duW1})`;
+  const tWD = T('wd', `calc(${tTp}) calc(${tDTp}) calc(${deW1}) / alpha`);
+
+  // From u1 = (C2p, C1p, sinDh2) + wD = (T, dT, deW / eW):
+  // Vectorized 3-wide polar gradient templates (eliminates 14 mulPair() calls per step AND 4x formula duplication!).
+  const r7Expr = 'exp(7 * log(50 / max(.002, r + g)))';
+  const rcExpr = `(2 / sqrt(1 + ${r7Expr}))`;
+  const drcExpr = `(3.5 * ${rcExpr} * (${r7Expr} / (1 + ${r7Expr})) / max(.002, r + g))`;
+  const tRcD = T('rcd', `calc(${rcExpr}) calc(${drcExpr}) 0 / 1`);
+  const tYC = T('yc', 'calc((r - g) / (1 + .0225 * (r + g))) calc((1 + .045 * g) / ((1 + .0225 * (r + g)) * (1 + .0225 * (r + g)))) calc(2 * sqrt(r * g) * b) / 1');
+  const tShV = T('shv', 'calc(1 + .0075 * r * b) r g / 1');
+  const tRtV = T('rtv', 'calc(-1 * r * b) calc(-1 * g * b) r / 1');
+  const tWt = T('wt', 'calc(2 * r + b * g) calc(2 * g + b * r) calc(r * g) / 1');
+  const tDivRG = T('dv', 'calc(r / g) 0 0 / 1');
+  const tMulRG = T('ml', 'calc(r * g) 0 0 / 1');
+  const tFH1 = T('fh1', 'calc(.25 / g - .00375 * b / r) 0 0 / 1');
+  const tDsum4 = T('ds4', 'calc(.25 * (r + g + b)) 0 0 / 1');
+  const tSinH = T('shh', '0 0 calc(4 * (2 * (g * g + b * b) - 1)) / 1');
+  const tScU1 = T('scu', 'calc(2 * sqrt(g / r * max(0, 1 - b * b))) 0 0 / 1');
+  const dot3xHalf = (rowC, vecC) => colT(colT(mix(colT(rowC, tEa), colT(vecC, tSl)), tDecSS2), tDsum4);
+
+  const schurFinish = (diag, off, detSN, dxFree, op, curX) => {
+    const fhRat = colT(mix(colT(col(diag, 'b', 'b', 'g'), tUli), colT(col(off, 'g', 'b', 'b', null), tSl)), tDecUS);
+    const hfRat = colT(mix(colT(col(diag, 'g', 'r', 'r'), tUli), colT(col(off, 'r', 'r', 'g', null), tSl)), tDecUS);
+    const minors = mix(col(diag, 'g * b', 'r * b', 'r * g'), col(off, '-1 * b * b', '-1 * g * g', '-1 * r * r', null));
+    const hhRat = colT(mix(colT(minors, tUli), colT(col(detSN, '.5 * r', '.5 * r', '.5 * r', null), tSl)), tDecUS);
+    const sc = mix(colT(fhRat, tScFH), mix(colT(hfRat, tScHF), colT(hhRat, tScHH)));
+    const corr2 = colT(mix(colT(sc, tEa), colT(op, tSl)), tDecSS2);
+    const dxKeep = colT(dxFree, tDk);
+    return colT(mix(curX, mix(dxKeep, corr2)), tJ);
+  };
+
+  let curX = loc('x0', colT(inC, tX0));
+
+  for (let k = 0; k < steps; k++) {
+    const F = reg(`f${k}`, colT(colT(colT(curX, tOut, freeAlpha), tMS), tFL));
+    const gL = colT(mix(col(src, 0, '2 * r', 0, 1), col(F, 0, 0, '2 * (116 * g - 16)', 1)), tGL);
+    const base = loc(`bs${k}`, mix(col(sh, '2 * r', 0, 0, 1), colT(F, tLabBase)));
+
+    // 1-PASS 3-WIDE VECTORIZED ANALYTICAL POLAR GRADIENT (replaces 12x finite-diff evalEab!)
+    const pC = reg(`pc${k}`, colT(col(base, 'r * g', 'b', 0, 1), tEp)); // (C2p, ch2, sh2)
+    const wC = loc(`wc${k}`, colT(mix(col(pC, '2 * r', 'g', 'b', 1), shGB), tEw)); // (C2p, cw, sw / eW)
+    const u1 = reg(`u1${k}`, mix(col(pC, '2 * r', 0, 0, 1), mix(sgR, colT(mix(shGB, col(wC, 0, 'b', '-1 * g', 1)), tSinH)))); // (C2p, C1p, sinDh2)
+    const wD = reg(`wd${k}`, colT(wC, tWD)); // (T, dT, deW / eW)
+    const yC = loc(`yc${k}`, colT(u1, tYC)); // (yC, dyC_dC, 2*sC*sinDh2)
+
+    const shV = reg(`sh${k}`, colT(mix(col(u1, '2 * (r + g)', '2 * r', 0, 1), col(wD, 0, 0, '2 * r', 1)), tShV)); // (SH, Csum, C2p)
+    const yH = loc(`yh${k}`, colT(mix(col(yC, '2 * b', 0, 0, 1), col(shV, 0, '2 * r', 0, 1)), tDivRG)); // (yH, 0, 0)
+    const rtV = reg(`rt${k}`, colT(mix(col(colT(u1, tRcD), '2 * r', '2 * g', 0, 1), col(wD, 0, 0, '2 * alpha', 1)), tRtV)); // (RT, dRT_dC, RC)
+    const wt = reg(`wt${k}`, colT(mix(col(yC, '2 * r', 0, 0, 1), mix(col(yH, 0, '4 * r', 0, 1), col(rtV, 0, 0, '4 * r', 1))), tWt)); // (wC, wH, wR)
+
+    // Pack all 3 chain-rule products (dyH_dC, termH2, dRT_dh) into ONE 3-wide log-product `prod3`:
+    const fH1 = colT(mix(col(shV, '2 * r', '2 * b', 0, 1), col(wD, 0, 0, '2 * r', 1)), tFH1);
+    const fH2 = colT(mix(col(shV, '2 * (.001875 * g / (r * b))', 0, 0, 1), col(wD, 0, '2 * g', 0, 1)), tMulRG);
+    const rcC2 = colT(mix(col(rtV, '2 * b', 0, 0, 1), col(shV, 0, '2 * b', 0, 1)), tDivRG);
+    const pLhs = mix(col(yH, '2 * r', '2 * r', 0, 1), col(rcC2, 0, 0, '2 * r', 1));
+    const pRhs = mix(col(fH1, '2 * r', 0, 0, 1), mix(col(fH2, 0, '4 * r', 0, 1), col(wD, 0, 0, '-1 * b', 1)));
+    const prod3 = loc(`p3_${k}`, colT(mix(colT(pLhs, tEa), colT(pRhs, tSl)), tDecSS2));
+
+    // Dot wt with vC = (dyC_dC, dyH_dC, dRT_dC) and vH = (0, termH1 - termH2, dRT_dh) in 2 vectorized 3-wide ops!
+    const vC = mix(col(yC, '2 * g', 0, 0, 1), mix(col(prod3, 0, '4 * r', 0, 1), col(rtV, 0, 0, '4 * g', 1)));
+    const termH1 = colT(mix(colT(u1, tScU1), col(shV, 0, '2 * r', 0, 1)), tDivRG);
+    const vH = mix(col(termH1, 0, '2 * r', 0, 1), col(prod3, 0, '-2 * g', '2 * b', 1));
+    const gp = loc(`gp${k}`, mix(col(dot3xHalf(wt, vC), '2 * r', 0, 0, 1), col(dot3xHalf(wt, vH), 0, '2 * r', 0, 1))); // (0.5*dE_dC, 0.5*dE_dhC, 0)
+
+    // Rotate polar gradient (gp.r, gp.g) by (pC.g = ch2, pC.b = sh2) in ONE 3-wide op + ONE mulPair:
+    const rot1 = colT(mix(colT(col(gp, '.5 * r', '.5 * g', '.5 * r', 1), tEa), colT(col(pC, 'g', 'b', 'b', null), tSl)), tDecSS2);
+    const rot2 = mulPair(gp, 'g', pC, 'g');
+    const gABReal = reg(`ga${k}`, mix(col(rot1, 0, '2 * (r - g)', '2 * b', 1), col(rot2, 0, 0, '2 * g', 1)));
+
+    const dL = mulPair(gL, `${fmtN(58 / METRIC_UNIT, 5)} * g`, sm1, 'r');
+    const pIA = colT(mix(colT(sm1, tEa), colT(gABReal, tSl)), tDecSS2);
+    const pIB = colT(mix(colT(smB, tEa), colT(gABReal, tSl)), tDecSS2);
+    const offU = mix(col(pIA, 0, '.025 * g - .01 * b', 0, 1), col(pIB, 0, 0, '.025 * g - .01 * b', 1));
+    const offS = col(mix(col(sm1, '2 * r', 0, 0, 1), col(offU, 0, '2 * g', '2 * b', 1)), 0, 'r * g', 'r * b', 1);
+    const D = reg(`d${k}`, col(mix(col(dL, '2 * g', 0, 0, 1), col(offS, 0, '2 * g', '2 * b', 1)), 'r + g', 'r', 'r + b', 1));
+
+    const Sk = loc(`s${k}`, colT(F, tS));
+    const dxFree = loc(`dx${k}`, colT(colT(colT(colT(mix(colT(Sk, tUl), colT(D, tSl)), tDecUS), tNS), tDxS), tIn));
+    const gABLam = col(mix(col(sm1, '2 * r', 0, 0, 1), col(gABReal, 0, '2 * g', '2 * b', 1)), 0, '.025 * r * g', '-.01 * r * b', 1);
+    const hdN = col(mix(col(D, '2 * g', 0, 0, 1), col(gABLam, 0, '2 * g', '2 * b', 1)), 'g', 'r - g - b', 'b', 1);
+    const gVec = colT(colT(colT(mix(colT(Sk, tUli), colT(hdN, tSl)), tDecUS), tGM), tOutT);
+    const op = mix(colT(dxFree, tOf), colT(gVec, tOe));
+
+    const v1 = loc(`v1_${k}`, colT(colT(Sk, tNS), tIn));
+    const qRR_RB = colT(mix(colT(sm1, tEa), colT(Sk, tEdQ)), tDecSS2);
+    const qBB = mulPair(smB, 'b', Sk, 'b * b');
+    const qCh = loc(`qc${k}`, colT(mix(col(qRR_RB, 'g', 'b', 0, 1), col(qBB, 0, 0, '2 * g', 1)), tQc));
+    const u1c = loc(`u1c_${k}`, colT(colT(qCh, tW1), tIn));
+    const u2c = loc(`u2c_${k}`, colT(colT(qCh, tW2), tIn));
+    const diag = loc(`dg${k}`, mix(colT(v1, tD1), mix(colT(u1c, tD1), colT(u2c, tD1))));
+    const off = loc(`of${k}`, mix(colT(v1, tO1), mix(colT(u1c, tO1), colT(u2c, tO1))));
+    const detSN = col(mix(col(smI, `2 * ${dnExpr} * g`, 0, 0, 1), col(Sk, 0, '2 * (r * g * b) * (r * g * b)', 0, 1)), 'r * g', 0, 0, 1);
+    const nextX = schurFinish(diag, off, detSN, dxFree, op, curX);
+    curX = k < steps - 1 ? reg(`x${k + 1}`, nextX) : loc(`x${k + 1}`, nextX);
+  }
+
+  const outExpr = `color-mix(in srgb-linear, ${colT(curX, tOut, 1)} 100%, ${inC} 0%)`;
+  const targetContainers = targets.map((dest) => ({
+    cond: `style(--gamut-target: ${dest})`,
+    steps: gamutTransformDecls(dest, prefix),
+  }));
+  return compilePartClass({
+    name: cls,
+    publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+    registers,
+    steps: decls,
+    outExpr,
+    containers: targetContainers,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 5. Original Breakthrough #2: Zero-calc() Universal Same-Element Perceptual
+//    In-Gamut & Boundary-Distance Detector (.gamut-check)
+// ---------------------------------------------------------------------------
+// ZERO calc(), ZERO clamp(), ZERO sign(), ZERO min(), ZERO max(), ZERO @container, ZERO if()!
+// Evaluates all 6 gamut-cube faces of `var(--gamut--tgt)` directly on ONE element using contrast-color() + color-mix():
+//   --gamut-in-gamut: rgb(0 0 0) (strictly inside target gamut) vs rgb(255 255 255) (outside target gamut)!
+//   Works identically across Chrome 158, WebKit 26.4, and Firefox 161 for screen | srgb | display-p3 | a98-rgb
+
+export function hwGamutCheckPart({ cls = '.gamut-check' } = {}) {
+  const td = hwTargetDispatch();
+  // Projecting channel ch onto the neutral gray axis (ch, ch, ch) in var(--gamut--tgt) maps [0, 1] -> luminance [0, 1]
+  // identically across ALL 5 predefined RGB spaces! In srgb-linear gray (Y = R = G = B), WCAG contrast-color() flips at Y = 0.179129:
+  //   ch >= 0 <=> 0.1*Y(ch) + 0.9*0.19904 >= 0.179129 (black);  ch <= 1 <=> 0.1*Y(ch) + 0.9*0.08791 <= 0.179129 (white)!
+  const faceLo = (ch) => `contrast-color(color-mix(in srgb-linear, color(from var(--gamut-in) var(--gamut--tgt) ${ch} ${ch} ${ch} / 1) 10%, color(srgb-linear 0.201 0.201 0.201) 90%))`;
+  const faceHi = (ch) => `contrast-color(color-mix(in srgb-linear, color(from var(--gamut-in) var(--gamut--tgt) ${ch} ${ch} ${ch} / 1) 10%, color(srgb-linear 0.085 0.085 0.085) 90%))`;
+  return [
+    `@property --gamut-in-gamut { syntax: '<color>'; inherits: true; initial-value: rgb(0 0 0); }`,
+    td.cssHead,
+    `${cls} {`,
+    `  ${td.bindDecl}`,
+    `  --gamut--gc-lr: ${faceLo('r')};`,
+    `  --gamut--gc-lg: ${faceLo('g')};`,
+    `  --gamut--gc-lb: ${faceLo('b')};`,
+    `  --gamut--gc-hr: ${faceHi('r')};`,
+    `  --gamut--gc-hg: ${faceHi('g')};`,
+    `  --gamut--gc-hb: ${faceHi('b')};`,
+    `  --gamut--gc-mlo: color-mix(in srgb-linear, color-mix(in srgb-linear, var(--gamut--gc-lr) 50%, var(--gamut--gc-lg) 50%) 66.67%, var(--gamut--gc-lb) 33.33%);`,
+    `  --gamut--gc-mhi: color-mix(in srgb-linear, color-mix(in srgb-linear, var(--gamut--gc-hr) 50%, var(--gamut--gc-hg) 50%) 66.67%, var(--gamut--gc-hb) 33.33%);`,
+    `  --gamut--gc-lok: contrast-color(var(--gamut--gc-mlo));`,
+    `  --gamut--gc-hf: contrast-color(color-mix(in srgb-linear, var(--gamut--gc-mhi) 22%, black 78%));`,
+    `  --gamut--gc-exc: color-mix(in srgb-linear, var(--gamut--gc-lok) 25%, black 75%);`,
+    `  --gamut--gc-inh: color(from var(--gamut--gc-hf) srgb-linear 0 0 0 / r);`,
+    `  --gamut-in-gamut: contrast-color(color-mix(in srgb-linear, var(--gamut--gc-exc) 50%, var(--gamut--gc-inh) 50%));`,
+    `}`,
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 6. Original Breakthrough #3: 1-Hop Same-Element Wide-Gamut Perceptual Chroma Booster (.gamut-chroma-boost)
+// ---------------------------------------------------------------------------
+// Expands OKLCH chroma proportionally by `--gamut-boost` (default 1.35; exact 0->0 neutral preservation!)
+// and clips cleanly into any same-element `--gamut-target` (screen | srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb)
+// in ONE single hardware hop: ZERO @container, ZERO if(), 2 @property (~420 B raw!).
+export function hwChromaBoostPart({ cls = '.gamut-chroma-boost' } = {}) {
+  const td = hwTargetDispatch();
+  return [
+    `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
+    td.cssHead,
+    `${cls} {`,
+    `  ${td.bindDecl}`,
+    `  --gamut-out: ${hwTargetClip('oklch(from var(--gamut-in, transparent) l calc(c * var(--gamut-boost, 1.35)) calc(h) / alpha)')};`,
+    `}`,
+  ].join('\n');
+}

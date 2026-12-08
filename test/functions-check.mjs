@@ -99,6 +99,7 @@ export const CASES = {
   },
   'paint-unmix': () => ({ args: trim([opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque()], 1) }),
   'spectral-mix': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.4 ? 'none' : n(0.1, 4, 2), rnd() < 0.4 ? 'none' : n(0.1, 4, 2)], 1) }),
+  'spectral-31': () => ({ args: trim([opaque(), pickOne(['d65', 'a', 'd50', 'fl2', 'fl11', 'led-b1', 'sodium-hps']), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2)], 1) }),
 };
 
 // the class's inputs for the same arguments, on the element or on the list around its steps: each argument sets the

@@ -4,7 +4,7 @@
 //   Inputs: --gamut-in (<color>, default black), --gamut-severity (0..1, default 1). Output: --gamut-out.
 // 0 @property, 0 fonts, 0 animations, 1 element, zero external runtime dependencies.
 
-import { MACHADO_MATRICES } from './common.mjs';
+import { MACHADO_MATRICES, noneHueGuardCss } from './common.mjs';
 import { cvdExpr, cvdRows } from './rcs-macros.mjs';
 import { compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
@@ -29,7 +29,7 @@ const matFor = (type, shared = false) => (shared
 export function cvdSimPart({ shared = false } = {}) {
   const sev = 'clamp(0, var(--gamut-severity, 1), 1)';
   const mDecl = (t) => [{ name: '--gamut--cvd-m', expr: matFor(t, shared) }];
-  return compilePartClass({
+  return `${noneHueGuardCss('.cvd-sim', { prop: '--gamut--cvd-in', prefix: '--gamut--cvq-' })}\n${compilePartClass({
     name: 'cvd-sim',
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
     steps: [
@@ -40,8 +40,8 @@ export function cvdSimPart({ shared = false } = {}) {
       ...mDecl('deutan'),
     ],
     outExpr: shared
-      ? 'color(from var(--gamut-in, black) srgb-linear var(--gamut--cvd-m))'
-      : 'color(from var(--gamut-in, black) srgb-linear var(--gamut--cvd-m) / alpha)',
+      ? 'color(from var(--gamut--cvd-in) srgb-linear var(--gamut--cvd-m))'
+      : 'color(from var(--gamut--cvd-in) srgb-linear var(--gamut--cvd-m) / alpha)',
     blocks: [
       ...CVD_TYPES.map((t) => ({
         at: `@container style(--gamut-cvd: ${t})`,
@@ -53,7 +53,7 @@ export function cvdSimPart({ shared = false } = {}) {
       })),
       { selector: '.cvd-sim-deutan', decls: mDecl('deutan') },
     ],
-  });
+  })}`;
 }
 
 export function cvdSimDirectFunction(pool) {

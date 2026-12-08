@@ -20,6 +20,7 @@ import { readbackFunctions, metricsDirectFunctions } from './metrics.mjs';
 import { solveDirectFunctions } from './solve.mjs';
 import { gmaDirectFunctions } from './gma.mjs';
 import { spectralMixDirectFunctions } from './spectral-mix.mjs';
+import { spectral31DirectFunctions } from './spectral-31.mjs';
 
 export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTIONS }) {
   const readableTextDirect = readableTextDirectFunctions(pool);
@@ -30,6 +31,7 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
   const gmaDirect = gmaDirectFunctions(pool);
   const solveDirect = solveDirectFunctions(pool);
   const spectralDirect = spectralMixDirectFunctions(pool);
+  const spectral31Direct = spectral31DirectFunctions(pool);
   const zcamDirect = zcamDirectFunctions(pool);
   const softProofDirect = softProofDirectFunctions(pool);
 
@@ -55,6 +57,7 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...gmaDirect.byPart,
     ...solveDirect.byPart,
     ...spectralDirect.byPart,
+    ['spectral-31', spectral31Direct.spectral31Fn],
     ['soft-proof', softProofDirect.softProofFn],
   ]);
 

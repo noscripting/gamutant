@@ -2,7 +2,7 @@
 // Canonical PartIR definitions emit BOTH pure-CSS class rules (0 @function, Blink MPC safe) and direct Chrome @function
 // definitions (0 PostCSS asFunction() scraping, 0 applyBank() coupling) from one single source of truth.
 import { ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS, hueRegs } from './common.mjs';
-import { mat3Color, pipelineColor, stageColor } from './ir.mjs';
+import { mat3Color, pipelineColor, stageColor } from './color-ir.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr } from './part-ir.mjs';
 
 const colorReg = (name) => ({ name, syntax: '<color>', initial: 'transparent' });

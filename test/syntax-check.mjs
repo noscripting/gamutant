@@ -511,7 +511,7 @@ if (iccOk && existsSync(sysCmyk)) {
 }
 say(
   tetraEval.length === 3 && tetraEval.every(Number.isFinite)
-  && compiledCube.css.includes('.gamut-tetra-check-cine')
+  && compiledCube.css.includes('.gamut-lut-check-cine')
   && compiledSpec1nm.includes('.gamut-spectral-1nm')
   && sheetRes.syntax.calls === 2 && sheetRes.trimmed && sheetRes.css.length < univAllCss.length / 4
   && iccOk,

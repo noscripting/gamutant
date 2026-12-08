@@ -74,6 +74,8 @@ const CASES = [
   ['hk-match', '--gamut-in: foo', P],
   ['cam16-vc', '--gamut-in: foo', P],
   ['soft-proof', '--gamut-in: foo', '--gamut-in: black'],
+  ['chroma-boost', '--gamut-in: foo', P],
+  ['spectral-31', '--gamut-in: foo', '--gamut-in: black'],
 ];
 // Extra CSS-wide-keyword-only parts (disjoint / child-readback / asymptotic-0 outputs) so 100% of REGISTRY is covered for FL5 keywords.
 const KW_EXTRA = [
@@ -88,6 +90,9 @@ const KW_EXTRA = [
   ['pipe', '--gamut-pipe-in: foo', '--gamut-pipe-out'],
   ['pipe-v2', '--gamut-pipe-in: foo', '--gamut-pipe-out'],
   ['hct-vc', '--gamut-hct-h: foo; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-out'],
+  ['check', '--gamut-in: foo', '--gamut-in-gamut'],
+  ['system', '--gamut-brand: foo', '--gamut-sys-primary'],
+  ['palette-solve', '--gamut-c1: foo; --gamut-bg: #ffffff', '--gamut-out-1'],
 ];
 const covered = new Set([...CASES.map(([p]) => p), ...KW_EXTRA.map(([p]) => p)]);
 const missingReg = REGISTRY.map((r) => r.part).filter((p) => !covered.has(p));

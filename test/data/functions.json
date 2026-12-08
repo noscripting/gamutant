@@ -472,5 +472,15 @@
   "container": {
    "--gamut-press": "--gamut-press"
   }
+ },
+ {
+  "cls": "spectral-31",
+  "args": [
+   "--gamut-in",
+   "--gamut-illuminant: d65",
+   "--gamut-metamer-1 none",
+   "--gamut-metamer-2 none",
+   "--gamut-metamer-3 none"
+  ]
  }
 ]

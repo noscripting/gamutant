@@ -6,14 +6,48 @@
 // Accepts either a live CSS `<color>` via `--gamut-in` (0-frame relative-color tetrahedral evaluation, 0 extra @property)
 // or numeric `--gamut-lut-r/g/b` (0..1, also writing `--gamut-lut-out-r/g/b`), with zero fonts, zero animations, and 1 element.
 // test/lut-crush-check.mjs holds every 3D cube to exact tetrahedral interpolation of its .cube text.
-// Also re-exports `compileTensorLut`, `compileResidualLut`, `compileLiveCubeLut`, `makeCubeText`, and `LUT_FORMULAS`.
-import {
-  compileTensorLut,
-  makeCubeText,
-  LUT_FORMULAS,
-} from '../vendor/v06-tensor-lut.mjs';
-import { compileResidualLut, residualLutMarkup } from '../vendor/v07-residual.mjs';
+// Also exports `compileLiveCubeLut`, `makeCubeText`, and `LUT_FORMULAS` (zero font dependencies).
+import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, schedulePartIr } from './part-ir.mjs';
+
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const oetfJs = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.max(0, v) ** (1 / 2.4) - 0.055);
+const acesNarkowicz = (x) => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+
+export const LUT_FORMULAS = {
+  filmic: ([r, g, b]) => [r, g, b].map((x) => oetfJs(clamp01(acesNarkowicz(x)))),
+  cine: ([r, g, b]) => {
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const sh = (1 - l) * (1 - l);
+    const hi = l * l;
+    return [
+      clamp01(r * (1.08 + 0.14 * hi - 0.16 * sh) + 0.05 * hi),
+      clamp01(g * (1.02 + 0.04 * sh) + 0.03 * sh),
+      clamp01(b * (0.94 + 0.22 * sh - 0.12 * hi) + 0.08 * sh),
+    ];
+  },
+  kodak: ([r, g, b]) => {
+    const s = (x) => 0.15 * x + 0.85 * x * x * (3 - 2 * x);
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    const lr = s(r), lg = s(g), lb = s(b);
+    return [
+      clamp01(0.94 * lr + 0.08 * lg - 0.02 * lb + 0.04 * l * (1 - l)),
+      clamp01(0.03 * lr + 0.96 * lg + 0.01 * lb),
+      clamp01(-0.04 * lr + 0.08 * lg + 0.92 * lb + 0.05 * (1 - l) * (1 - l)),
+    ];
+  },
+};
+
+export function makeCubeText(kind, size = 17) {
+  const fn = typeof kind === 'function' ? kind : LUT_FORMULAS[kind];
+  if (!fn) throw new Error(`lut: unknown LUT kind "${kind}"`);
+  const title = typeof kind === 'string' ? `lut ${kind}` : 'lut custom';
+  const lines = [`TITLE "${title}"`, `LUT_3D_SIZE ${size}`, 'DOMAIN_MIN 0.0 0.0 0.0', 'DOMAIN_MAX 1.0 1.0 1.0'];
+  for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+    lines.push(fn([r / (size - 1), g / (size - 1), b / (size - 1)]).map((x) => x.toFixed(6)).join(' '));
+  }
+  return `${lines.join('\n')}\n`;
+}
 
 const channels = ['r', 'g', 'b'];
 const v = (name, pre = '--gamut--lt-') => `var(${pre}${name})`;
@@ -185,14 +219,14 @@ export function lutFilmicPart() {
     const x0 = `var(--gamut--lt-c${c}0)`, x1 = `(${x0} + .0625)`, f = `((${c} - ${x0}) * 16)`;
     return `calc(.871 + .04287 * ${c} + (1 - ${f}) * ${pole(x0)} + ${f} * ${pole(x1)})`;
   };
-  return compileFamilyClass({
+  return `${noneHueGuardCss('.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak', { prop: '--gamut--lt-in', src: 'var(--gamut-in, color(srgb var(--gamut--lt-ir) var(--gamut--lt-ig) var(--gamut--lt-ib)))', prefix: '--gamut--ltq-' })}\n${compileFamilyClass({
     registers: [...cellRegDefs, ...outputs.map((name) => numReg(name, true))],
     rules: [
       {
         selector: '.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak',
         decls: [
           ...cellRegs.map(([name, value]) => ({ name: `--gamut--lt-${name}`, expr: name === 's' ? value : `calc(${value})` })),
-          { name: '--gamut--lt-c0', expr: 'color(from var(--gamut-in, color(srgb var(--gamut--lt-ir) var(--gamut--lt-ig) var(--gamut--lt-ib))) srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)' },
+          { name: '--gamut--lt-c0', expr: 'color(from var(--gamut--lt-in) srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)' },
           { name: '--gamut--lt-cm', expr: 'calc(1 - var(--gamut--lt-s))' },
           { name: '--gamut--lt-ci', expr: 'calc(1 / var(--gamut--lt-s))' },
           { name: '--gamut--lt-cr0', expr: 'min(var(--gamut--lt-cm), round(down, r, var(--gamut--lt-s)))' },
@@ -208,7 +242,7 @@ export function lutFilmicPart() {
         ],
       },
     ],
-  });
+  })}`;
 }
 
 export function lutCinePart() {
@@ -282,9 +316,8 @@ export function lutKodakPart() {
   });
 }
 
-// Single-element markup for any built-in fontless LUT (set residual:true for compileResidualLut's font-page markup).
-export function lutMarkup(name, { id = '', r = 0.5, g = 0.5, b = 0.5, inner = '', residual = false } = {}) {
-  if (residual) return residualLutMarkup(name, { id, r, g, b, inner });
+// Single-element markup for any built-in fontless LUT.
+export function lutMarkup(name, { id = '', r = 0.5, g = 0.5, b = 0.5, inner = '' } = {}) {
   const idAttr = id ? ` id="${id}"` : '';
   return `<div${idAttr} class="gamut-lut-${name}" style="--gamut-lut-r:${r};--gamut-lut-g:${g};--gamut-lut-b:${b}">${inner}</div>`;
 }
@@ -358,7 +391,7 @@ export function lutDirectFunctions(pool) {
 
 // General 0-@property arbitrary .cube live-<color> compiler (1D 2-pole rational shaper + censored-LS L^4 3D basis
 // evaluated at the 4 Kasson/Sakamoto tetrahedral vertices). Accepts a parsed cube object ({ size, grid }) or .cube text.
-export function compileLiveCubeLut(cubeOrText, { cls = '.gamut-lut-custom', input = '--gamut-in', output = '--gamut-out', prefix = '--gamut--lc-' } = {}) {
+export function compileLiveCubeLut(cubeOrText, { name, cls = name ? `.gamut-lut-${name}` : '.gamut-lut-custom', input = '--gamut-in', output = '--gamut-out', prefix = '--gamut--lc-' } = {}) {
   const cube = typeof cubeOrText === 'string' ? parseCubeInline(cubeOrText) : cubeOrText;
   const N = cube.size, N1 = N - 1, step = 1 / N1;
   const fmt = (x, p = 4) => String(+x.toPrecision(p)).replace(/^(-?)0\./, '$1.');
@@ -497,5 +530,3 @@ function parseCubeInline(text) {
   }
   return { size, grid };
 }
-
-export { compileTensorLut, compileResidualLut, makeCubeText, LUT_FORMULAS };

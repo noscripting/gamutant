@@ -8,17 +8,17 @@
 // every place it is written moved colors by 2e-3, inside the color checks' 1/255 and 2/255).
 // Usage: node test/constants-check.mjs   (SHEET= another sheet)
 import { readFileSync } from 'node:fs';
-import { spectralBands, spectralLights, NEURAL_BANDS, NEURAL_LIGHTS } from '../src/modules/spectral-upsample.mjs';
+import { NEURAL_BANDS, NEURAL_LIGHTS } from '../src/modules/spectral-mix.mjs';
 import { RELIGHT_MATRICES } from '../src/modules/relight.mjs';
 import { bradfordMatrix } from '../src/modules/rcs-macros.mjs';
-import { inv } from '../src/vendor/v19-cam.mjs';
-import { polynomial } from './vendor/v01-train-color-mlp.mjs';
+import { M16 as CAM_M16, inv, mmul as camMmul } from '../src/modules/color-constants.mjs';
 import { spaces } from './ref/methods.mjs';
 import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
 import { LINEAR_TO_XYZ } from '../src/modules/active-set-gma.mjs';
 import { AGX_IN, AGX_OUT, ACES_IN, ACES_OUT } from '../src/modules/hdr-tone.mjs';
 import { PRESS_PROFILES } from '../src/modules/soft-proof.mjs';
-import { M16 as CAM_M16, mmul as camMmul } from '../src/vendor/v19-cam.mjs';
+import { SPECTRAL_31_CMF, SPECTRAL_31_BASIS } from '../src/modules/spectral-31.mjs';
+const polynomial = inv([610, 550, 452].map((nm) => { const t = (nm - 550) / 150; return [t * t, t, 1]; }));
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -94,6 +94,8 @@ REF.push(['CIELAB M2^T A0 M2 hyy weights (25, -20, 4)', [25, -20, 4]]);
 for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) REF.push([`OKLab Jacobian d(ok${i})/d(rgb${j})`, [LMS_TO_OK[i][0] * SRGB_TO_LMS[0][j], LMS_TO_OK[i][1] * SRGB_TO_LMS[1][j], LMS_TO_OK[i][2] * SRGB_TO_LMS[2][j]]]);
 LMS_TO_OK.forEach((r,i)=>REF.push(['Ottosson LMS->OkLab, row '+i,r]));
 inv(SRGB_TO_LMS).forEach((r, i) => REF.push([`Ottosson LMS->sRGB, row ${i + 1}`, r]));
+const NS_OK = inv(SRGB_TO_LMS), V_OK = inv(LMS_TO_OK);
+for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) REF.push([`OkLab 3-vector Gram W${k} row ${i + 1}`, [0, 1, 2].map((m) => NS_OK[i][m] * V_OK[m][k])]);
 const opponent = [[0,1,0],[3.524,-4.066708,0.542708],[0.199076,1.096799,-1.295875]];
 inv(opponent).forEach((r,i)=>REF.push(['Safdar et al. inverse opponent matrix, row '+i,r]));
 // Blender 4.0 AgX & Stephen Hill ACES RRT+ODT tone-mapping matrices (.gamut-hdr-tone)
@@ -113,18 +115,11 @@ for (const [name, m] of [
 // Multi-substrate FOGRA39 / Uncoated / Newsprint Yule-Nielsen Neugebauer Jacobian warm-start inverses (.gamut-soft-proof)
 for (const [id, prof] of Object.entries(PRESS_PROFILES))
   prof.Minv.forEach((r, i) => REF.push([`Press ${id} YN Minv, row ${i + 1}`, r]));
-// The spectral integrator groups three successive wavelengths per color, then
-// halves the terms in a balanced mix tree. Recover its rows from CIE weights.
-const groupCount=Math.ceil(spectralBands.length/3), leaves=2**Math.ceil(Math.log2(groupCount));
-const cieRows=Object.entries(spectralLights).flatMap(([light,weights])=>
-  Array.from({length:groupCount},(_,i)=>[0,1,2].map(ch=>[
-    'CIE '+light+', band '+spectralBands[3*i]+', channel '+ch,
-    [0,1,2].map(j=>leaves*(weights[3*i+j]?.[ch]??0))
-  ])).flat());
-// Fitted 9-band Kubelka-Munk quadrature weights (3 groups, exact 3-way mix average -> scaled by 3).
+// Fitted 6-band Kubelka-Munk quadrature weights (2 groups, exact 3-way mix average -> scaled by 3).
+const cieRows = [];
 for (const [light, rows] of Object.entries(NEURAL_LIGHTS)) {
   for (let k = 0; k < rows.length; k += 3) for (const c of [0, 1, 2])
-    cieRows.push(['CIE ' + light + ' 9-band quadrature at ' + NEURAL_BANDS[k], [0, 1, 2].map(j => 3 * (rows[k + j]?.[c] ?? 0))]);
+    cieRows.push(['CIE ' + light + ' 6-band quadrature at ' + NEURAL_BANDS[k], [0, 1, 2].map(j => 3 * (rows[k + j]?.[c] ?? 0))]);
 }
 const networkRows = [];
 const weightsFor = name => JSON.parse(readFileSync(new URL('../src/'+name+'-mlp.json',import.meta.url)));
@@ -185,6 +180,19 @@ for (const [ill, modes] of Object.entries(RELIGHT_MATRICES))
       REF.push([`Relight ${ill} ${mode}, row ${i + 1}`, r]);
       REF.push([`Relight ${ill} ${mode} (5-sig), row ${i + 1}`, r.map((x) => +x.toPrecision(5))]);
     });
+// CIE 1931 2-deg 31-band Bradford-fused observer banks, D65 sRGB reflectance basis, and Bradford LMS->sRGB (.gamut-spectral-31)
+const BRAD31 = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
+const CMF31_B = SPECTRAL_31_CMF.map((c) => BRAD31.map((r) => (r[0] * c[0] + r[1] * c[1] + r[2] * c[2]) / 10.68));
+const BANK31_MULT = [16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 4];
+for (let k = 0; k < 10; k++) {
+  for (let c = 0; c < 3; c++) {
+    cieRows.push([`CIE 1931 31-band Bradford bank ${k} ch ${c}`, [0, 1, 2].map((j) => CMF31_B[3 * k + j][c] * BANK31_MULT[k])]);
+  }
+}
+for (let i = 0; i < 31; i++) {
+  cieRows.push([`CIE 31-band D65 sRGB basis at ${400 + 10 * i} nm`, [SPECTRAL_31_BASIS[0][i], SPECTRAL_31_BASIS[1][i], SPECTRAL_31_BASIS[2][i]]]);
+}
+for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) REF.push([`Bradford LMS->sRGB-linear, row ${i + 1}`, r]);
 // the rows: three products, each a number times a variable (a channel name or a var()), not a call
 const N = String.raw`(-?\d*\.?\d+(?:e-?\d+)?)`, V = String.raw`([a-z]\w*(?![\w(])|var\(--[\w-]+\))`;
 const ROW = new RegExp(`${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V}`, 'g');

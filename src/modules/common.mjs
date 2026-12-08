@@ -2,6 +2,7 @@
 // guards, a `none` hue made explicit, and a part's steps as registered numbers (registered()).
 import { steps as stepGraph, REGISTERED } from '../lib/steps.mjs';
 import { okLit } from './oklab.mjs';
+import { NOT_ALPHA_SUPPORTS } from './capabilities.mjs';
 export {
   GUARD, IF_SUPPORTS, NOT_IF_SUPPORTS, ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS,
   FIREFOX_SUPPORTS, NOT_FIREFOX_SUPPORTS, ALPHA_NOT_FIREFOX_SUPPORTS,
@@ -72,6 +73,15 @@ export const noneHue = (src, prefix) => {
     pick: (space, kw) => `color-mix(in ${space}, ${w(space, kw, src, r('x'))}, ${w(space, kw, r('h'), r('o'))})`,
   };
 };
+
+// WebKit Q3 none-hue input guard gated by NOT_ALPHA_SUPPORTS (0 us overhead in Chrome/Firefox;
+// preserves HDR > 1, negative linear channels, alpha, and oklch/lch `none` hue in WebKit 26.4).
+export function noneHueGuardCss(selectors, { prop = '--gamut--in', src = 'var(--gamut-in, black)', prefix = '--gamut--q3-' } = {}) {
+  const nh = noneHue(src, prefix);
+  const sel = Array.isArray(selectors) ? selectors.join(', ') : selectors;
+  const pickLin = `color(from color-mix(in srgb-linear, color(from ${nh.pick('srgb-linear', 'r g b')} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(0.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
+  return `${nh.props}\n${sel} { ${prop}: ${src}; }\n${NOT_ALPHA_SUPPORTS} {\n  ${sel} { ${nh.decls.join(' ')} ${prop}: ${pickLin}; }\n}`;
+}
 // A hue input as oklch()'s: a number of degrees or an angle (deg, rad, grad, turn); none, or anything else, 0. Two
 // registers, a number and an angle, each its type's initial where the input is the other.
 export const hueRegs = (prefix, input) => ({

@@ -3,7 +3,7 @@
 // cusp registers) and .okhsl shares getCs + chroma interpolation + output with .okhsl-from.
 import { CURRENT, NOT_FIREFOX_SUPPORTS, hueRegs, numRegs } from './common.mjs';
 import { NH1_REG } from './hdr.mjs';
-import { dot3, pipelineColor, stageColor } from './ir.mjs';
+import { dot3, pipelineColor, stageColor } from './color-ir.mjs';
 import { OKC, OK_AB, TOE, okGamutsBlocks, okGamutsIr } from './oklab.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, splitDecls } from './part-ir.mjs';
 

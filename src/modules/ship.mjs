@@ -2,15 +2,14 @@
 // prefixing, same-element dominance leak resets, @layer animation shielding, AST optimization,
 // register linking, Huffman-locality private-name compaction, and @layer gamutant wrapping.
 import { createRequire } from 'node:module';
-import { optimizeAstAndHops } from '../vendor/v02-ast-hop-opt.mjs';
-import { superoptimizeColors } from '../vendor/v14-twin-superopt.mjs';
-import { canonicalizeAtRules } from '../vendor/v15-brotli-opt.mjs';
+import { optimizeAstAndHops } from '../vendor/v01-ast-hop-opt.mjs';
+import { superoptimizeColors } from '../vendor/v03-twin-superopt.mjs';
 import { layerImportantAnim } from '../lib/layer-anim.mjs';
 import { linkSheet } from './css-linker.mjs';
 import {
   colocateFitGradient, inlineSingleUse, inlineSingleUseFn, colocateShared,
   mergeReadbackContainers, coalesceSupports, mergeSameSelectorRules, pruneDeadPrivates, pruneDeadFunctions,
-  hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, wrapInLayer,
+  hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, wrapInLayer, canonicalizeAtRules,
 } from './build-passes.mjs';
 
 const req = createRequire(import.meta.url);

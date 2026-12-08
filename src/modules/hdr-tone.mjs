@@ -13,7 +13,8 @@
 //   Output: --gamut-out (unbounded color(srgb-linear r g b / alpha)).
 // 3 <color> registers (banked into shared --gamut--v* ABI pool), 0 <number> registers, 0 fonts, 0 animations.
 
-import { mat3Color, pipelineColor, stageColor } from './ir.mjs';
+import { mat3Color, pipelineColor, stageColor } from './color-ir.mjs';
+import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
 export const HDR_TONE_METHODS = Object.freeze(['agx', 'bt2390', 'pbr-neutral', 'aces', 'ictcp', 'inv-pbr']);
@@ -478,10 +479,12 @@ const targetDecls = (id) => [
 
 const HT_IN_DECL = { name: '--gamut--ht-a', expr: 'color(from var(--gamut-in, black) srgb-linear var(--gamut--ht-mi) / 1)' };
 const HT_OUT_EXPR = `color(from color-mix(in srgb-linear, color(from ${HT_C} srgb-linear var(--gamut--ht-mo) / none), color(from var(--gamut-in, black) srgb-linear none none none / calc(0.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
+const HT_IN_DECL_CLS = { name: '--gamut--ht-a', expr: 'color(from var(--gamut--ht-in) srgb-linear var(--gamut--ht-mi) / 1)' };
+const HT_OUT_EXPR_CLS = `color(from color-mix(in srgb-linear, color(from ${HT_C} srgb-linear var(--gamut--ht-mo) / none), color(from var(--gamut--ht-in) srgb-linear none none none / calc(0.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
 
 export function hdrTonePart() {
   const targetCls = { srgb: '.hdr-target-srgb', 'display-p3': '.hdr-target-p3', rec2020: '.hdr-target-rec2020' };
-  return compileFamilyClass({
+  return `${noneHueGuardCss('.hdr-tone', { prop: '--gamut--ht-in', prefix: '--gamut--htq-' })}\n${compileFamilyClass({
     doc: `/* Live 3-channel HDR <color> tone mapper (AgX, BT.2390-11, Khronos PBR Neutral, ACES Filmic, Dolby ICtCp constant-hue, and closed-form Inverse PBR Neutral).
    .hdr-tone: In: --gamut-in (any unbounded CSS color, media white 1 = 203 cd/m²), --gamut-headroom (linear peak multiplier, default 1 SDR or auto 4 on (dynamic-range: high)),
    --gamut-pq-master (mastering peak cd/m² for bt2390/ictcp, default 10000), --gamut-method (agx|bt2390|pbr-neutral|aces|ictcp|inv-pbr or .gamut-hdr-<m>),
@@ -498,9 +501,9 @@ export function hdrTonePart() {
           { name: '--gamut--ht-dr', expr: '1' },
           { name: '--gamut--ht-h', expr: H_EXPR },
           ...targetDecls('srgb'),
-          HT_IN_DECL,
+          HT_IN_DECL_CLS,
           ...METHOD_DECLS.agx,
-          { name: '--gamut-out', expr: HT_OUT_EXPR },
+          { name: '--gamut-out', expr: HT_OUT_EXPR_CLS },
         ],
       },
     ],
@@ -529,7 +532,7 @@ export function hdrTonePart() {
         decls: METHOD_DECLS[m],
       })),
     ],
-  });
+  })}`;
 }
 
 // Direct @function --gamut-hdr-tone(--gamut-in, --gamut-method, --gamut-headroom, --gamut-target)

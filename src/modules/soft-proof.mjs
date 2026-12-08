@@ -15,6 +15,7 @@
 //       2. Multi-substrate press profiles (--gamut-press: fogra39 | uncoated | newsprint via @container style() &
 //          .press-* modifier classes) + paper-white simulation (--gamut-paper-sim) & black-point compensation (--gamut-bpc)
 //       3. 5th-ink Extended Color Gamut (ECG) spot overprint & automatic 5th-ink separation (CMYK + Orange/Green/Violet)
+import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 import { demoteBarriers } from './css-linker.mjs';
 
@@ -521,8 +522,8 @@ export function buildSoftProofSpec({
 }
 
 export function softProofPart({ sweeps = 2, includeProfiles = false, demote = true } = {}) {
-  const spec = buildSoftProofSpec({ sweeps, profiles: includeProfiles ? ['uncoated', 'newsprint'] : [] });
-  const raw = compilePartClass({
+  const spec = buildSoftProofSpec({ sweeps, input: '--gamut--sp-in', profiles: includeProfiles ? ['uncoated', 'newsprint'] : [] });
+  const raw = `${noneHueGuardCss('.soft-proof,.cmyk-from', { prop: '--gamut--sp-in', src: 'var(--gamut-in, #808080)', prefix: '--gamut--spq-' })}\n${compilePartClass({
     name: 'soft-proof',
     selector: '.soft-proof,.cmyk-from',
     publicRegisters: spec.publicRegisters,
@@ -534,7 +535,7 @@ export function softProofPart({ sweeps = 2, includeProfiles = false, demote = tr
     outExpr: spec.outExpr,
     modifiers: includeProfiles ? spec.profileModifierRules : [],
     containers: includeProfiles ? spec.targetContainers : [],
-  });
+  })}`;
   return demote ? demoteBarriers(raw, { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000 }).css : raw;
 }
 

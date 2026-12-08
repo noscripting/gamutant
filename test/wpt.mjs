@@ -21,7 +21,7 @@ import { serialize } from './vendor/css-color/read.mjs';
 import { equivalent } from './ref/equal.mjs';
 import { spectral } from './vendor/spectral.mjs';
 import { edgeSeeker } from './vendor/edge-seeker.mjs';
-import { decode } from '../src/modules/cvd-palette.mjs';
+const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
 import { evalRelightJs } from '../src/modules/relight.mjs';
 import { evalKelvinJs } from '../src/modules/kelvin.mjs';

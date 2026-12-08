@@ -123,6 +123,11 @@ const CASES = {
   'cam16-vc': '--gamut-in: #3b82f6; --gamut-to-surround: dim; background: var(--gamut-out)',
   'hct-vc': '--gamut-hct-h: 260; --gamut-hct-c: 55; --gamut-hct-t: 45; background: var(--gamut-out)',
   'soft-proof': '--gamut-in: #ff2040; --gamut-gcr: 0.5; --gamut-tac: 3; background: var(--gamut-out)',
+  check: '--gamut-in: color(display-p3 1 0 0); --gamut-target: srgb; background: var(--gamut-in-gamut)',
+  'chroma-boost': '--gamut-in: oklch(0.6 0.14 145); --gamut-boost: 1.35; background: var(--gamut-out)',
+  system: '--gamut-brand: #3b82f6; background: var(--gamut-sys-primary); color: var(--gamut-sys-on-primary)',
+  'palette-solve': '--gamut-bg: #ffffff; --gamut-c1: #3b82f6; --gamut-c2: #ef4444; background: var(--gamut-out-1)',
+  'spectral-31': '--gamut-in: #c86432; background: var(--gamut-out)',
 };
 const missingCase = Object.keys(PARTS).filter((p) => !CASES[p]);
 if (missingCase.length) say(false, `order: no case for ${missingCase.join(', ')}`);

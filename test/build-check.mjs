@@ -75,7 +75,7 @@ for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
   let topAnim = 0, nestedBad = 0, emptyAt = 0;
   parsed.walkAtRules((a) => {
     if (a.parent === parsed && a.name === 'layer' && a.params.trim() === 'gamutant-anim' && a.nodes?.length) topAnim++;
-    else if (a.parent !== parsed && ['layer', 'property', 'keyframes'].includes(a.name)) nestedBad++;
+    else if (a.parent !== parsed && ['layer', 'property', 'keyframes'].includes(a.name) && !(a.name === 'property' && a.parent?.type === 'atrule' && a.parent.name === 'media')) nestedBad++;
     if (['layer', 'media', 'supports', 'container'].includes(a.name) && a.nodes && a.nodes.length === 0) emptyAt++;
   });
   if (nestedBad) bad.push(`${file}: ${nestedBad} nested @layer/@property/@keyframes block(s) inside conditional or layer wrappers`);

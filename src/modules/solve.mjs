@@ -5,8 +5,8 @@
 //   .brand-repair  1-element 2D (L, H) APCA + mutual CVD peer-separation brand repair (lab/solve)
 //   .theme-solve   0-frame coupled foreground and background APCA repair
 //   .paint-unmix   1-element 24-bit 3D 4-pigment physical Kubelka-Munk inverse paint unmixer (lab/solve)
-import { stageColor, dot3, mix4Channel } from './ir.mjs';
-import { IF_SUPPORTS, MACHADO_MATRICES as MACHADO, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP } from './common.mjs';
+import { stageColor, dot3, mix4Channel } from './color-ir.mjs';
+import { IF_SUPPORTS, MACHADO_MATRICES as MACHADO, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP, noneHueGuardCss } from './common.mjs';
 import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
 import { emitBitReadback } from './metrics.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
@@ -685,7 +685,7 @@ export function paintUnmixPart({ returnRule = false } = {}) {
   const k2 = rule.unreg('k2', toKS('var(--gamut-p2, #f5dc20)', 'none'));
   const k3 = rule.unreg('k3', toKS('var(--gamut-p3, #d62d84)', 'none'));
   const k4 = rule.unreg('k4', toKS('var(--gamut-p4, #f9f9f7)', 'none'));
-  const kt = rule.unreg('k0', toKS('var(--gamut-in, #7e3e80)', '1'));
+  const kt = rule.unreg('k0', toKS(returnRule ? 'var(--gamut-in, #7e3e80)' : 'var(--gamut--pu-in)', '1'));
   const nk4 = rule.unreg('nk4', neg(k4));
 
   const d1 = rule.unreg('d1', mix(k1, nk4, space));
@@ -776,10 +776,10 @@ export function paintUnmixPart({ returnRule = false } = {}) {
       { outProp: '--gamut-w3', bits: 4, min: 0, max: 100, chExpr: 'b', rawInt: true },
     ],
   });
-  return rule.css([
+  return `${noneHueGuardCss('.paint-unmix', { prop: '--gamut--pu-in', src: 'var(--gamut-in, #7e3e80)', prefix: '--gamut--puq-' })}\n${rule.css([
     ...rb.fallbackBlocks,
     { at: IF_SUPPORTS, rules: [{ selector: '.paint-unmix', decls: [...rb.ifDecls, ...pubW] }] },
-  ]);
+  ])}`;
 }
 
 export function apcaSolveParts({ includeCvd = false } = {}) {
