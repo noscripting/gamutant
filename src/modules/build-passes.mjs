@@ -599,6 +599,76 @@ function unwrapNestedCalc(s) {
   }
   return out;
 }
+function splitTopMul(inner) {
+  let s = inner.trim(), neg = false;
+  while (s.startsWith('(') && closing(s, 1) === s.length) s = s.slice(1, -1).trim();
+  if (s.startsWith('-')) { neg = true; s = s.slice(1).trim(); }
+  else if (s.startsWith('+')) { s = s.slice(1).trim(); }
+  const factors = [];
+  let depth = 0, start = 0, op = '*';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0) {
+      if ((c === '+' || c === '-') && !(i > 0 && /[eE]/.test(s[i - 1]) && /[\d.]/.test(s[i - 2] ?? ''))) {
+        return null; // top-level additive term: exp(a + b*log(x)) != pow(x, b)
+      }
+      if (c === '*' || c === '/') {
+        const tok = s.slice(start, i).trim();
+        if (!tok) return null;
+        factors.push({ op, text: tok });
+        op = c;
+        start = i + 1;
+      }
+    }
+  }
+  const last = s.slice(start).trim();
+  if (!last) return null;
+  factors.push({ op, text: last });
+  return { neg, factors };
+}
+function foldExpLog(s) {
+  let out = '', i = 0;
+  while (i < s.length) {
+    const j = s.indexOf('exp(', i);
+    if (j < 0) { out += s.slice(i); break; }
+    if (j > 0 && /[\w-]/.test(s[j - 1])) { out += s.slice(i, j + 4); i = j + 4; continue; }
+    const e = closing(s, j + 4);
+    if (e < 0) { out += s.slice(i); break; }
+    const inner = foldExpLog(s.slice(j + 4, e - 1));
+    let rep = null;
+    const parsed = inner.includes('log(') ? splitTopMul(inner) : null;
+    if (parsed) {
+      const idx = parsed.factors.findIndex((f) => {
+        if (f.op !== '*' || !f.text.startsWith('log(') || closing(f.text, 4) !== f.text.length) return false;
+        return splitTopCommas(f.text.slice(4, -1)).length === 1;
+      });
+      if (idx >= 0) {
+        const base = parsed.factors[idx].text.slice(4, -1).trim();
+        const rem = parsed.factors.filter((_, k) => k !== idx);
+        let expStr;
+        if (!rem.length) {
+          expStr = parsed.neg ? '-1' : '1';
+        } else if (rem[0].op === '/') {
+          expStr = (parsed.neg ? '-1' : '1') + rem.map((f) => `${f.op}${f.text}`).join('');
+        } else {
+          let first = rem[0].text;
+          let neg = parsed.neg;
+          if (neg && first.startsWith('-')) { neg = false; first = first.slice(1).trim(); }
+          if (!neg && rem.length === 1 && first.startsWith('(') && closing(first, 1) === first.length) {
+            first = first.slice(1, -1).trim();
+          }
+          expStr = (neg ? '-' : '') + first + rem.slice(1).map((f) => `${f.op}${f.text}`).join('');
+        }
+        rep = `pow(${base},${expStr})`;
+      }
+    }
+    out += rep ? s.slice(i, j) + rep : `${s.slice(i, j + 4)}${inner})`;
+    i = e;
+  }
+  return out;
+}
 export function peephole(s) {
   let t = '', i = 0;
   for (;;) {
@@ -614,7 +684,7 @@ export function peephole(s) {
     else if (inner.endsWith(',1') && v.startsWith('1 + ') && whole(v.slice(4))) { t += `min(1,${v})`; i = e; }
     else { t += 'clamp(0,'; i = j + 8; }
   }
-  s = unwrapNestedCalc(foldRound(t)); t = ''; i = 0;
+  s = unwrapNestedCalc(foldExpLog(foldRound(t))); t = ''; i = 0;
   for (;;) {
     const j = s.indexOf('calc(', i);
     if (j < 0) { t += s.slice(i); break; }

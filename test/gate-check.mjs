@@ -38,7 +38,7 @@ const oracle = args.includes('--oracle') ? args[args.indexOf('--oracle') + 1] : 
 // up to 1 off the exact spec point, so two answers each within 1 of it can be 2 apart)
 const tol = args.includes('--tol') ? +args[args.indexOf('--tol') + 1] : oracle === 'css' ? 2 : 1;
 if (!(tol > 0)) { console.log(`FAIL --tol ${args[args.indexOf('--tol') + 1]}: not a number above 0`); process.exit(1); }
-const { edgeSeeker } = oracle === 'seeker' ? await import('./vendor/edge-seeker.mjs') : {};
+const { edgeSeeker } = oracle === 'seeker' ? await import('./ref/edge-seeker.mjs') : {};
 const Color = createRequire(import.meta.url)('colorjs.io').default;
 // Color.js 0.7.1 also has Ray Trace
 const Color7 = Color;

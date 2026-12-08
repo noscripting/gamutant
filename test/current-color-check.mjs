@@ -83,23 +83,5 @@ if (pick(['Chrome', 'WebKit', 'Firefox']).some((e) => e[0] === 'Chrome')) {
     console.log(`Chrome ${k} given currentColor: ${ok ? 'PASS' : 'FAIL'} ${Number.isFinite(c) ? `${c} ms` : 'no load in 10 s'}, written out ${Number.isFinite(w) ? `${w} ms` : 'no load in 10 s'}`); }
   await browser.close();
 }
-// --gamut-method: ray-trace with currentColor (bare + color-mix()) in all three engines without .gamut-current
-// (mapping.mjs rayTrace() computes X = AL + (K * D / hypot(D)) * sw, keeping expanded tokens well under WebKit's 65K cap)
-for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) {
-  const { browser, page: p } = await open(e);
-  const rtCases = [
-    ['currentColor', 'oklch(0.7 0.35 150)', 'oklch(0.7 0.35 150)'],
-    ['color-mix(in oklch, currentColor 80%, oklch(0.7 0.35 260))', 'oklch(0.7 0.35 150)', Color.mix('oklch(0.7 0.35 150)', 'oklch(0.7 0.35 260)', 0.2, { space: 'oklch' }).toString()],
-  ];
-  await p.setContent(`<!doctype html><style>${css}</style><div style="--gamut-method:ray-trace;--gamut-target:srgb">${rtCases.map(([inp, col], i) => `<i data-rt="${i}" class="gamut-fit-screen" style="color:${col};--gamut-in:${inp};background:var(--gamut-out)"></i>`).join('')}</div>`);
-  const got = await p.evaluate(() => [...document.querySelectorAll('[data-rt]')].map((x) => getComputedStyle(x).backgroundColor));
-  await browser.close();
-  const bad = got.filter((bg, i) => {
-    const m = new Color(rtCases[i][2]).toGamut({ space: 'srgb', method: 'raytrace' }).to('srgb');
-    return !(off(bg, [...m.coords, m.alpha], 'srgb') <= 1);
-  });
-  if (bad.length) failed = true;
-  console.log(`${e[0]} ray-trace currentColor: ${bad.length ? 'FAIL' : 'PASS'}: ${got.length - bad.length} of ${got.length} within 1/255 of Color.js raytrace`);
-}
 console.log(failed ? 'FAIL' : 'PASS');
 process.exit(failed ? 1 : 0);

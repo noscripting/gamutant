@@ -365,7 +365,7 @@ export function hdrColorPart() {
       },
       {
         wrap: NOT_ALPHA_SUPPORTS,
-        selector: '.okhsl-from, .hdr-color, .alpha',
+        selector: '.okhsl-from, .hdr-color',
         decls: [
           ...NH_SHARED_DECLS,
           ...NH1.decls,

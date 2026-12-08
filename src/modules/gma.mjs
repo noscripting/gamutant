@@ -5,8 +5,8 @@
 //   .cam16-fit      0-frame direct-<color> 3D Minimum-CAM16-UCS (J'a'b') mapper (shares --gamut--gt-* & --gamut--mt-ad with .hct)
 import { compileActiveSetGma, gamutTransformDecls } from './active-set-gma.mjs';
 import { noneHueGuardCss } from './common.mjs';
-import { ALL_GMA_TARGETS, buildCam16UcsSpec, buildDirectC2KSpec, gamutTransformTemplates } from './direct-3d-gma.mjs';
-import { hwMinde3dPart, hwMinde3dSpec } from './hw-alu.mjs';
+import { ALL_GMA_TARGETS, buildCam16UcsSpec, gamutTransformTemplates } from './direct-3d-gma.mjs';
+import { hwCiede2000FitSpec, hwMinde3dPart, hwMinde3dSpec, hwSharedActiveSetDecls } from './hw-alu.mjs';
 import { compileCpsChain, compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 
 const SHARED_AS_WITH_C2K = new Set([
@@ -33,13 +33,38 @@ function applyTargetSelect(steps, targetContainers) {
   ));
 }
 
-export function minde3dPart() {
-  return `${noneHueGuardCss('.minde-3d', { prop: '--gamut--hm-src', src: 'var(--gamut-in)', prefix: '--gamut--hmq-' })}\n${hwMinde3dPart({ cls: 'minde-3d', inExpr: 'var(--gamut--hm-src)' })}`;
+export function sharedActiveSetPart() {
+  const targetBlocks = ALL_GMA_TARGETS.map((dest) => ({
+    at: `@container style(--gamut-target: ${dest})`,
+    rules: [{ selector: '.minde-3d, .ciede2000-fit', decls: gamutTransformDecls(dest, '--gamut--as-') }],
+  }));
+  return compileFamilyClass({
+    rules: [{ selector: '.minde-3d, .ciede2000-fit', decls: hwSharedActiveSetDecls('--gamut--as-') }],
+    blocks: targetBlocks,
+  });
+}
+
+export function minde3dPart({ shared = false } = {}) {
+  const built = hwMinde3dSpec({
+    prefix: '--gamut--hm-',
+    sharedPrefix: shared ? '--gamut--as-' : null,
+    steps: 3,
+    targets: ALL_GMA_TARGETS,
+    inExpr: 'var(--gamut--hm-src)',
+  });
+  return `${noneHueGuardCss('.minde-3d', { prop: '--gamut--hm-src', src: 'var(--gamut-in)', prefix: '--gamut--hmq-' })}\n${compilePartClass({
+    name: 'minde-3d',
+    publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+    registers: built.registers,
+    steps: built.steps,
+    outExpr: built.outExpr,
+    containers: built.targetContainers,
+  })}`;
 }
 
 export function ciede2000FitPart({ shared = false } = {}) {
-  const built = buildDirectC2KSpec({
-    prefix: '--gamut--c2-',
+  const built = hwCiede2000FitSpec({
+    prefix: '--gamut--hc-',
     sharedPrefix: shared ? '--gamut--as-' : null,
     steps: 4,
     relax: 0.75,
@@ -100,8 +125,8 @@ export function gmaDirectFunctions(pool) {
     outExpr: m3.outExpr,
   }, pool);
 
-  // ciede2000-fit: live-<color> direct 3D CIEDE2000 active-set GMA supporting all 5 --gamut-target gamuts
-  const c2k = buildDirectC2KSpec({ prefix: '--gamut--c2-', sharedPrefix: null, steps: 4, relax: 0.75, targets: ALL_GMA_TARGETS });
+  // ciede2000-fit: live-<color> 1-pass analytical-gradient 3D CIEDE2000 active-set GMA (all 5 --gamut-target gamuts)
+  const c2k = hwCiede2000FitSpec({ prefix: '--gamut--hc-', steps: 4, relax: 0.75, targets: ALL_GMA_TARGETS });
   const ciede2000Fn = compilePartFunction({
     name: 'ciede2000-fit',
     fallback: 'in',

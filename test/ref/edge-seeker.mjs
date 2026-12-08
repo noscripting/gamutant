@@ -2,10 +2,9 @@
 // highest-chroma colour of each hue, sampled as HSL (h, 100%, 50%)) and the curvature of the boundary above it (through
 // HSL (h, 100%, 75%)), N hue samples a 60deg region, folds removed, wrapped at 0 and 360; then the maximum chroma at
 // l and h: a line from black to the cusp below it, an arc from the cusp to white above it. Out: chroma min(c, max), clipped.
-// Read against the reference implementation the spec cites (color-js/apps, gamut-mapping/methods/edge-seeker, 2026-10-23):
-// the same fold repair, wrap, curvature and arc; it also prunes entries its neighbors interpolate, which the spec leaves open.
-// Imported by test/gate-check.mjs (--oracle seeker). Usage: node test/vendor/edge-seeker.mjs (prints the tables' sizes)
-import { toLin, toLch, gam, ungam, clip01, inGamut } from '../ref/methods.mjs';
+// Read against the reference implementation the spec cites (color-js/apps, gamut-mapping/methods/edge-seeker, 2026-10-23).
+
+import { toLin, toLch, ungam, clip01, inGamut } from './methods.mjs';
 const hsl = (h, s, l) => { h = ((h % 360) + 360) % 360; const f = (n) => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
 const step = (a, b) => (((b - a) % 360) + 360) % 360, fwd = (a, b) => step(a, b) <= 180;
 const lerp = (a, b, t) => ({ l: a.l + t * (b.l - a.l), c: a.c + t * (b.c - a.c) });
@@ -26,8 +25,6 @@ function unfold(s) {
   }
   return kept;
 }
-// the destination's own RGB to linear light: sRGB's curve for sRGB and Display P3; BT.2020's for rec2020, as the engines
-// encode it (Color.js 0.7.1's --rec2020-oetf); a98-rgb's 563/256 power, sign kept (Color.js 0.7.1's a98rgb)
 const A20 = 1.09929682680944, B20 = 0.018053968510807;
 const DEC = { srgb: ungam, p3: ungam, a98: (v) => Math.sign(v) * Math.abs(v) ** (563 / 256),
   rec2020: (v) => (Math.abs(v) < B20 * 4.5 ? v / 4.5 : Math.sign(v) * ((Math.abs(v) + A20 - 1) / A20) ** (1 / 0.45)) };
@@ -68,7 +65,6 @@ export function maxChroma(L, l, h) {
 }
 const tables = {};
 export const table = (sp, N = 400) => (tables[`${sp}${N}`] ??= lut(sp, N));
-// the mapped colour in the target's linear RGB, clipped
 export function edgeSeeker(sp, [l, c, h], L = table(sp)) {
   const lin = toLin(sp, [l, c, h]); if (inGamut(lin)) return lin;
   if (l >= 1) return [1, 1, 1]; if (l <= 0) return [0, 0, 0];

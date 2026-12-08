@@ -845,6 +845,7 @@ function gamutScreenEdge(args) {
   if (isOmitted(items[2]) || items[2].trim().toLowerCase() === 'screen') return { set };
   const t = items[2].trim().toLowerCase();
   if (!FIT_TARGETS.has(t)) return { refuse: `"${items[2]}" is not a gamut target` };
+  set.push(['--gamut-target', t]);
   return { set, targetVariant: t, hoistable: true };
 }
 
@@ -1106,7 +1107,8 @@ function selectPartSlice(f, got) {
 
 function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
   const { outProp, reg, decls, atRules, childBase, childAt, childAllEngines } = selectPartSlice(f, got);
-  const mapChain = (chain, k) => chain.map(([n, p]) => [n, n === 'container' ? named(p, k, f.ambient) : p]);
+  const ambient = got.targetVariant ? f.ambient.filter((a) => a !== '--gamut-target') : f.ambient;
+  const mapChain = (chain, k) => chain.map(([n, p]) => [n, n === 'container' ? named(p, k, ambient) : p]);
   const allowHoist = got.hoistable ?? f.hoistable;
   const hoist = allowHoist && (onRoot || canHoist(got.set.map(([, v]) => v), d, ctx.hoistedOuts, st.pendingOuts));
   if (hoist) {
@@ -1117,11 +1119,11 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     if (hit) { st.dDeduped++; return { rep: `var(${outProp}_${hit})` }; }
     const k = allocPendingHoist(ctx, st, normKey);
     const outVar = `${outProp}_${k}`;
-    const hDecls = [...got.set.map(([p, v]) => `${p}_${k}: ${v};`), ...decls.map(([p, v]) => `${named(p, k, f.ambient)}: ${named(v, k, f.ambient)};`)];
-    const hAt = atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, f.ambient)}: ${named(v, k, f.ambient)};`) }));
-    const bDecls = childBase.map(([p, v]) => `${named(p, k, f.ambient)}: ${named(v, k, f.ambient)};`);
-    const bAt = childAt.map((a) => ({ chain: childAllEngines ? mapChain(a.chain, k) : [['supports', `not ${IF_COND}`], ...mapChain(a.chain, k)], decls: a.decls.map(([p, v]) => `${named(p, k, f.ambient)}: ${named(v, k, f.ambient)};`) }));
-    st.props.push(...reg.map((p) => named(p, k, f.ambient)));
+    const hDecls = [...got.set.map(([p, v]) => `${p}_${k}: ${v};`), ...decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`)];
+    const hAt = atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) }));
+    const bDecls = childBase.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`);
+    const bAt = childAt.map((a) => ({ chain: childAllEngines ? mapChain(a.chain, k) : [['supports', `not ${IF_COND}`], ...mapChain(a.chain, k)], decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) }));
+    st.props.push(...reg.map((p) => named(p, k, ambient)));
     st.pendingHoistParts.push({ key: normKey, k, outVar, hDecls, hAt, bDecls, bAt, bAll: childAllEngines });
     st.pendingOuts.add(outVar);
     return { rep: `var(${outVar})` };
@@ -1130,9 +1132,9 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     return { refuse: `${where}: ${name}() with dynamic element-dependent arguments requires CSS if() or hoisting; use static inputs or the .gamut-${name.slice(8)} class with a child element for WebKit/Firefox` };
   }
   const k = `s${++st.sid}`;
-  st.add.push(...got.set.map(([p, v]) => [`${p}_${k}`, v]), ...decls.map(([p, v]) => [named(p, k, f.ambient), named(v, k, f.ambient)]));
-  if (atRules.length) st.pendingLocalAt.push(...atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, f.ambient)}: ${named(v, k, f.ambient)};`) })));
-  st.props.push(...reg.map((p) => named(p, k, f.ambient)));
+  st.add.push(...got.set.map(([p, v]) => [`${p}_${k}`, v]), ...decls.map(([p, v]) => [named(p, k, ambient), named(v, k, ambient)]));
+  if (atRules.length) st.pendingLocalAt.push(...atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) })));
+  st.props.push(...reg.map((p) => named(p, k, ambient)));
   return { rep: `var(${outProp}_${k})` };
 }
 

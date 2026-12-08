@@ -29,7 +29,7 @@ import { kelvinPart } from './modules/kelvin.mjs';
 import { cvdSimPart } from './modules/cvd-sim.mjs';
 import { adaptPart } from './modules/adapt.mjs';
 import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
-import { minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
+import { sharedActiveSetPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
 import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
 import { pipePart } from './modules/pipe.mjs';
@@ -94,7 +94,7 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
             : part === 'lut-kodak' ? 'lut-kodak' : part.startsWith('lut-') ? 'lut' : part;
     const grp = [bankKey, unit];
     map.set(cls, grp);
-    const extra = typeof more === 'function' ? (css ? more(css) : []) : more;
+    const extra = typeof more === 'function' ? (css ? more(css, prefix) : []) : more;
     if (Array.isArray(extra)) for (const c of extra) if (c !== 'current' && !map.has(prefix + c)) map.set(prefix + c, grp);
   }
   return map;
@@ -114,6 +114,9 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         hwTargetFitPart({ cls: '.target-fit' }),
         hwGamutCheckPart({ cls: '.check' }),
         hwChromaBoostPart({ cls: '.chroma-boost' }),
+        adaptPart(),
+        ['kv', kelvinPart()],
+        ['sm', core.spacesSmallCss.join('\n')],
       ],
       afterBank: null,
     };
@@ -121,13 +124,12 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'spaces') {
     return {
       entries: [
-        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, .adapt, HDR, ZCAM and utilities'),
+        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, .relight, 3D LUTs, HDR and ZCAM'),
         `${PROP_OUT}\n${SHARED_CURRENT_CSS}`,
         ['of', `${okhslPart()}\n${okhsvPart()}\n${okhslFromPart()}`],
         ['cm', cmykPart()],
         ['ic', iccCmykPart()],
-        adaptPart(),
-        ['kv', kelvinPart()],
+        relightPart(),
         lutFilmicPart(),
         lutCinePart(),
         lutKodakPart(),
@@ -137,7 +139,6 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         bt2390PqPart(),
         ['ht', hdrTonePart()],
         ['zc', `${zcamPart()}\n${cam16VcPart({ emitModifiers: false })}`],
-        ['sm', core.spacesSmallCss.join('\n')],
       ],
       afterBank: null,
     };
@@ -145,14 +146,13 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'mix') {
     return {
       entries: [
-        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct, .cam16-fit and .system'),
+        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct and .cam16-fit'),
         ['mx', mixPart()],
         ['sc', colorInterpolatePart()],
         ['ly', layersPart()],
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
         ['uc', cam16FitPart()],
-        ['ds', designSystemPart()],
       ],
       afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
     };
@@ -162,8 +162,9 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
       entries: [
         head('analysis', '.minde-3d, .ciede2000-fit, .color-extract, .extract-24 and .delta-e'),
         PROP_OUT,
-        ['m3', minde3dPart()],
-        ['c2', ciede2000FitPart()],
+        ['as', sharedActiveSetPart()],
+        ['m3', minde3dPart({ shared: true })],
+        ['c2', ciede2000FitPart({ shared: true })],
         ['pu', paintUnmixPart()],
         ['de', deltaEPart()],
         extract24Part(),
@@ -176,7 +177,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
     const apcaSolved = apcaSolveParts({ includeCvd: false });
     return {
       entries: [
-        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim and .palette-solve'),
+        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim, .palette-solve and .system'),
         PROP_OUT,
         ['rt', readableTextPart()],
         ['cc', contrastColor()],
@@ -186,6 +187,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         apcaSolved.sharedCss,
         ['sv', [apcaSolved.ap, apcaSolved.wc, apcaSolved.br, apcaSolved.th].join('\n')],
         ['ps', paletteSolvePart()],
+        ['ds', designSystemPart()],
       ],
       afterBank: null,
     };
@@ -193,11 +195,10 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'spectral') {
     return {
       entries: [
-        head('spectral', '.spectral-mix, .spectral-31, .relight and .soft-proof'),
+        head('spectral', '.spectral-mix, .spectral-31 and .soft-proof'),
         PROP_OUT,
         spectralMixPart(),
         ['s3', [spectral31Part(), spectral31PresetsPart(), spectralThinFilmPart(), spectralFluorescePart()].join('\n')],
-        relightPart(),
         ['sp', `${softProofPart({ includeProfiles: true, demote: false })}\n${softProofAlarmPart()}\n${softProofEcgPart()}`],
       ],
       afterBank: null,

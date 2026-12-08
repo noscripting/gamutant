@@ -26,8 +26,8 @@
 //     hwChromaBoostPart(opts)        Original Breakthrough: 0-calc() 1-hop wide-gamut perceptual chroma booster into --gamut-target
 // SPDX-License-Identifier: MIT
 
-import { compilePartClass } from './part-ir.mjs';
-import { SEED, noneHueGuardCss } from './common.mjs';
+import { compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
+import { ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_FIREFOX_SUPPORTS, SEED, noneHueGuardCss } from './common.mjs';
 import { LINEAR_TO_XYZ, gamutSpace, gamutTransformDecls } from './active-set-gma.mjs';
 import { labSpace } from './ciede2000-collapse.mjs';
 import { ALL_GMA_TARGETS, gamutTransformTemplates } from './direct-3d-gma.mjs';
@@ -303,15 +303,16 @@ export function hwTargetFitPart({ cls = '.gamut-target-fit' } = {}) {
 //     across ALL 2,855 gate colors (0 > 1.0/255!) + ALL 5 target gamuts (rec2020/a98/prophoto <= 0.14/255!).
 //   - Embedded same-element --gamut-target dispatch (screen | srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb).
 //   - ONLY 6 @property total, ~5,094 B raw / ~844 B br11 (vs 33,643 B raw / 4,035 B br11 baseline!), 0 @container, 0 if().
-const SRC_DIRECT = `oklab(from oklab(from var(--gamut--sd) l a b / calc(max(0, sign(l * (1 - l))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
-const SRC_WEBKIT = `oklab(from oklab(from color-mix(in oklab, oklab(from oklch(from var(--gamut--sd) l c calc(h) / clamp(0, sign(c - 0.000001), 1)) l a b / alpha), oklab(from lch(from var(--gamut--sd) l min(c, 400) calc(h)) l a b / 0.000001)) l a b / calc(max(0, sign(round(l, 0.000001) * (1 - round(l, 0.000001)))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
+const WEBKIT_NONE_HUE = `color-mix(in oklab, oklab(from oklch(from var(--gamut--sd) l c calc(h) / clamp(0, sign(c - 0.000001), 1)) l a b / alpha), oklab(from lch(from var(--gamut--sd) l min(c, 400) calc(h)) l a b / 0.000001))`;
+const SRC_DIRECT = `oklab(from oklab(from var(--gamut--sd) l a b / calc(max(0, sign(l * (1 - l))) * min(1, 4 / max(4, hypot(a, b))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
+const SRC_WEBKIT = `oklab(from oklab(from ${WEBKIT_NONE_HUE} l a b / calc(max(0, sign(round(l, 0.000001) * (1 - round(l, 0.000001)))) * min(1, 4 / max(4, hypot(a, b))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none)`;
 
 export function hwFitScreenPart({ cls = '.gamut-fit-screen', n = 6, aim = 0.01999 } = {}) {
   const JND = 0.02, BAND = 0.0001, INV_U = 256;
   const w2 = +(1 / 2 ** n).toPrecision(9);
   const td = hwTargetDispatch();
   const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
-  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n2))`;
 
   let chain = `oklab(from var(--gamut--src) l calc(a * 0.5) calc(b * 0.5) / 0.5)`;
   for (let k = 0; k < n - 1; k++) {
@@ -348,7 +349,8 @@ export function hwFitScreenPart({ cls = '.gamut-fit-screen', n = 6, aim = 0.0199
     `  --gamut--hsc: calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha;`,
     `  --gamut--hel: hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b);`,
     `  --gamut--hst: sign(round(to-zero, ${+(2 * aim / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)));`,
-    `  --gamut--n: oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  --gamut--n: oklab(from var(--gamut--src) calc(1 - l) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  --gamut--n2: oklab(from var(--gamut--n) calc(l / ${INV_U}) a b / 1);`,
     `  ${eDecl}`,
     `  ${b1Decl}`,
     `  --gamut-out: ${outExpr};`,
@@ -368,7 +370,7 @@ export function hwScreenEdgePart({ cls = '.gamut-screen-edge', n = 6, cmax = 0.5
   const w2 = +(1 / 2 ** n).toPrecision(9);
   const td = hwTargetDispatch();
   const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
-  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n2))`;
 
   // Preserve written hue on oklch(L 0 H) grays, search at max(l, edgeL) so near-black edges stay resolved, zero chroma at l=0 or l=1:
   const edgeSrc = `oklab(from oklch(from var(--gamut--sd) max(l, ${edgeL}) calc(${cmax} * max(0, sign(l * (1 - l)))) h / none) l a b / none)`;
@@ -412,12 +414,267 @@ export function hwScreenEdgePart({ cls = '.gamut-screen-edge', n = 6, cmax = 0.5
     `  --gamut--hsc: calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha;`,
     `  --gamut--hel: hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b);`,
     `  --gamut--hst: sign(round(to-zero, ${+(2 * aim / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)));`,
-    `  --gamut--n: oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  --gamut--n: oklab(from var(--gamut--src) calc(1 - l) calc(-1 * a) calc(-1 * b) / 1);`,
+    `  --gamut--n2: oklab(from var(--gamut--n) calc(l / ${INV_U}) a b / 1);`,
     `  ${eDecl}`,
     `  ${b1Decl}`,
     `  --gamut-out: ${outExpr};`,
     `}`,
   ].join('\n');
+}
+
+// Unified Core Hardware-ALU Mappers (.fit-screen + .screen-edge + .current):
+// Factors all 6 @property registers and same-element --gamut-target dispatch into ONE shared block
+// (0 @container, 0 if(), 0 target matrices!):
+//   - .fit-screen: 7-step hardware-ALU chord-Newton OkLab MINDE (all 5 gamuts <= 1.7/255, non-convex ProPhoto safe)
+//   - .screen-edge: hardware-ALU dual-exit 1.5-power secant directly in var(--gamut--tgt) (all 5 gamuts <= 0.55/255,
+//     handles sRGB blue & ProPhoto non-convex slivers with 0 @container and 0 extra @property registers)
+function buildHwScreenEdgeExprs({ edgeL = 0.15 } = {}) {
+  const W0 = 1.5, NC = 7, NF1 = 8, NF2 = 7;
+  const wC = +(W0 / 2 ** NC).toPrecision(9);
+  const span1 = +(1.25 * wC).toPrecision(9);
+  const span2 = +(4 * wC).toPrecision(9);
+  const padLo1 = +(0.125 * wC).toPrecision(9);
+  const padLo2 = +(2.5 * wC).toPrecision(9);
+  const seTemplates = [
+    { name: '--gamut--se-s1', expr: 'sign(0.499999 - max(abs(r - 0.5), abs(g - 0.5), abs(b - 0.5)))' },
+    { name: '--gamut--se-s2', expr: 'sign(0.504 - max(r - 0.5, abs(g - 0.5), abs(b - 0.5)))' },
+    { name: '--gamut--se-s2f', expr: 'sign(0.499999 - max(r - 0.5, abs(g - 0.5), abs(b - 0.5)))' },
+  ];
+  const coarse = (sVar) => {
+    let e = 'oklch(from var(--gamut--src) l calc(0.75) h / 0.5)';
+    for (let k = 0; k < NC; k++) {
+      const step = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+      const last = k === NC - 1;
+      const aExpr = last ? `max(0.004, alpha + (var(${sVar}) - 1) * ${step})` : `max(0.004, alpha + var(${sVar}) * ${step})`;
+      const pt = k === 0 ? e : `oklch(from color-mix(in oklch, var(--gamut--src), oklch(from ${e} none none none / alpha)) l calc(${W0} * alpha) h / alpha)`;
+      e = `color(from ${pt} var(--gamut--tgt) 0 0 0 / calc(${aExpr}))`;
+    }
+    return e;
+  };
+  const fine = (baseReg, span, sVar, nSteps, midpoint = false) => {
+    let e = `oklch(from var(${baseReg}) l calc(c + ${+(span * 0.5).toPrecision(9)}) h / 0.5)`;
+    for (let k = 0; k < nSteps; k++) {
+      const step = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+      const last = k === nSteps - 1;
+      const aExpr = last && !midpoint ? `max(0.004, alpha + (var(${sVar}) - 1) * ${step})` : `max(0.004, alpha + var(${sVar}) * ${step})`;
+      const pt = k === 0 ? e : `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) l calc(c + ${span} * alpha) h / alpha)`;
+      e = `color(from ${pt} var(--gamut--tgt) 0 0 0 / calc(${aExpr}))`;
+    }
+    return `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) l calc(c + ${span} * alpha) h / 1)`;
+  };
+  const nExpr = `oklch(from color-mix(in oklch, var(--gamut--src), oklch(from ${coarse('--gamut--se-s1')} none none none / alpha)) l calc(max(0, ${W0} * alpha - ${padLo1})) h / 1)`;
+  const eExpr = `oklch(from color-mix(in oklch, var(--gamut--src), oklch(from ${coarse('--gamut--se-s2')} none none none / alpha)) l calc(max(0, ${W0} * alpha - ${padLo2})) h / 1)`;
+  const c1 = `oklch(from ${fine('--gamut--n', span1, '--gamut--se-s1', NF1, true)} none c none / none)`;
+  const c2Pt = `oklch(from ${fine('--gamut--e', span2, '--gamut--se-s2f', NF2)} l calc(max(0, c - 0.00004)) h / calc(max(0, c - 0.00004) / ${W0}))`;
+  const c2Res = `oklch(from color(from ${c2Pt} var(--gamut--tgt) 0 0 0 / calc(alpha * max(0, var(--gamut--se-s1)))) alpha none none / 1)`;
+  const b1Expr = `color-mix(in oklch, ${c2Res}, ${c1})`;
+
+  const seSd = 'var(--gamut--se-sd)';
+  const inDiff = `color-mix(in oklab, color(from ${seSd} var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1), oklab(from ${seSd} calc(1 - l) calc(-1 * a) calc(-1 * b) / 1))`;
+  const inFlag = `oklch(from oklab(from ${inDiff} 0 0 0 / calc(0.5 + 0.25 * sign(0.0005 - hypot(l - 0.5, a, b)))) none none none / alpha)`;
+  const inTest = `oklch(from color-mix(in oklch, oklch(from ${seSd} l c none / none), ${inFlag}) none none calc(min(180, c * max(l, ${edgeL}) / max(l, 0.000001) * max(0, sign(alpha - 0.5)) / ${W0} * 180)) / none)`;
+  const all = `color-mix(in oklch, var(--gamut--b1), ${inTest})`;
+  const edgeC = `oklch(from ${all} none calc(max(c, l * ${W0}, h / 180 * ${W0})) none / none)`;
+  const edgeRaw = `oklch(from color-mix(in oklch, oklch(from ${seSd} l none calc(h) / 1), ${edgeC}) l calc((1 + var(--gamut--se-rel)) * c * min(1, l / ${edgeL}) * max(0, sign(l * (1 - l)))) h / 1)`;
+  const edgeOpaque = `oklch(from oklab(from color(from ${edgeRaw} var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none) l calc(1000 * a) calc(1000 * b) / none) l calc(c / 1000) h / none)`;
+  const edgeOut = `oklch(from color-mix(in oklch, ${edgeOpaque}, oklch(from var(--gamut--sd) none none none / calc(0.5 + alpha / 2))) l c h / calc(2 * alpha - 1))`;
+  const edgeSrcDirect = `oklch(from ${seSd} max(l, ${edgeL}) none h / none)`;
+  const edgeSrcWebkit = `oklch(from ${seSd} max(l, ${edgeL}) none calc(h) / none)`;
+  return { seTemplates, nExpr, eExpr, b1Expr, edgeOut, edgeSrcDirect, edgeSrcWebkit };
+}
+
+export function hwCoreMappersPart({ sharedCurrentRegisters = [], sharedCurrentKeyframes = null, n = 7, edgeL = 0.15 } = {}) {
+  const INV_U = 256, BAND = 0.0001, AIM = 0.019945;
+  const w2 = +(1 / 2 ** n).toPrecision(9);
+  const td = hwTargetDispatch();
+  const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n2))`;
+
+  let chain = `oklab(from var(--gamut--src) l calc(a * 0.5) calc(b * 0.5) / 0.5)`;
+  for (let k = 0; k < n - 1; k++) {
+    const stepW = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+    chain = `oklab(from ${testLab(k ? atLab(chain) : chain)} none none none / calc(2 * alpha - 1 + ${stepW} * var(--gamut--hst)))`;
+  }
+  const eExpr = `oklab(from ${testLab(atLab(chain))} calc(var(--gamut--hel) / 2) calc(2 * alpha - 1) none / 1)`;
+  const other = atLab(`oklab(from var(--gamut--e) none none none / calc(clamp(0.004, a + ${w2} * sign(${AIM / 2} - l), 1)))`);
+  const mixB1 = `color-mix(in oklab, var(--gamut--e), oklab(from ${testLab(other)} none none calc(var(--gamut--hel) / 2) / none))`;
+  const t1Expr = `round(clamp(0.002, a + ${w2} * clamp(-1, (${AIM / 2} - l) / max(0.000001, abs(b - l)), 1), 1), 0.002)`;
+  const invSlope = `${w2} / max(0.000001, 2 * abs(b - l))`;
+  const b1Expr = `oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none / 1)`;
+
+  const p1 = atLab(`oklab(from var(--gamut--b1) none none none / l)`);
+  const mixB2 = `color-mix(in oklab, var(--gamut--b1), oklab(from ${testLab(p1)} none none calc(var(--gamut--hel)) / none))`;
+  const fitT2 = `oklab(from ${mixB2} none none calc(clamp(0.001, l + clamp(${-w2}, (${AIM} - b) * a, ${w2}), 1)) / none)`;
+  const inFlag = `oklab(from ${testLab('oklab(from var(--gamut--src) l a b / 1)')} none none none / calc(0.5 + 0.5 * max(0, sign(${AIM} - var(--gamut--hel)))))`;
+  const fitTFinal = `oklab(from color-mix(in oklab, ${fitT2}, ${inFlag}) none 0 0 / calc(0.001 / max(b, 2 * alpha - 1) - 0.001))`;
+  const fitOpaque = `color(from oklab(from color-mix(in oklab, oklab(from var(--gamut--src) l a b / 0.001), ${fitTFinal}) l a b / 1) var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none)`;
+  const fitOut = `color(from color-mix(in var(--gamut--tgt), ${fitOpaque}, color(from var(--gamut--sd) var(--gamut--tgt) none none none / calc(0.5 + alpha / 2))) var(--gamut--tgt) r g b / calc(2 * alpha - 1))`;
+
+  const se = buildHwScreenEdgeExprs({ edgeL });
+
+  const blocks = [
+    ...(sharedCurrentKeyframes ? [sharedCurrentKeyframes] : []),
+    {
+      at: ALPHA_SUPPORTS,
+      rules: [
+        { selector: '.fit-screen', decls: [{ name: '--gamut--src', expr: SRC_DIRECT }, { name: '--gamut--n', expr: `oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1)` }, { name: '--gamut--n2', expr: 'var(--gamut--n)' }] },
+        { selector: '.screen-edge', decls: [{ name: '--gamut--se-sd', expr: 'color-mix(in oklch, oklch(from var(--gamut--sd) l c h / 1) 100%, oklch(from oklab(from var(--gamut--sd) l calc(a * max(0, sign(hypot(a, b) - 0.0001))) calc(b * max(0, sign(hypot(a, b) - 0.0001))) / 1) l c h / 1) 0%)' }, { name: '--gamut--src', expr: se.edgeSrcWebkit }] },
+      ],
+    },
+    {
+      at: NOT_ALPHA_SUPPORTS,
+      rules: [
+        { selector: '.fit-screen', decls: [{ name: '--gamut--src', expr: SRC_WEBKIT }, { name: '--gamut--n', expr: `oklab(from var(--gamut--src) calc(1 - l) calc(-1 * a) calc(-1 * b) / 1)` }, { name: '--gamut--n2', expr: `oklab(from var(--gamut--n) calc(l / ${INV_U}) a b / 1)` }] },
+        { selector: '.screen-edge', decls: [{ name: '--gamut--se-sd', expr: WEBKIT_NONE_HUE }, { name: '--gamut--src', expr: se.edgeSrcWebkit }] },
+      ],
+    },
+    {
+      at: NOT_FIREFOX_SUPPORTS,
+      rules: [
+        { selector: '.fit-screen:where(.current), .screen-edge:where(.current)', decls: [{ name: 'animation', expr: 'gamut-current-in 1s linear paused' }, { name: '--gamut--sd', expr: 'var(--gamut--res)' }] },
+        { selector: ':where(.fit-screen.current, .screen-edge.current)', decls: [{ name: 'color', expr: 'inherit' }] },
+      ],
+    },
+  ];
+
+  const familyCss = compileFamilyClass({
+    doc: '/* gamutant.css: hardware-ALU core gamut mapping (.fit-screen, .screen-edge). */',
+    registers: [
+      { name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' },
+      { name: '--gamut--src', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--n', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--e', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--b1', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--se-rel', syntax: '<number>', initial: '0' },
+      ...sharedCurrentRegisters,
+    ],
+    rules: [
+      {
+        selector: '.fit-screen, .screen-edge',
+        decls: [
+          { name: '--gamut--sd', expr: SEED },
+          { name: '--gamut--tgt', expr: 'var(--gamut-target)' },
+        ],
+      },
+      {
+        selector: '.fit-screen',
+        decls: [
+          { name: '--gamut--hat', expr: 'l calc(a * alpha) calc(b * alpha) / alpha' },
+          { name: '--gamut--hcl', expr: 'var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha' },
+          { name: '--gamut--hsc', expr: `calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha` },
+          { name: '--gamut--hel', expr: `hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b)` },
+          { name: '--gamut--hst', expr: `sign(round(to-zero, ${+(2 * AIM / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)))` },
+          { name: '--gamut--e', expr: eExpr },
+          { name: '--gamut--b1', expr: b1Expr },
+          { name: '--gamut-out', expr: fitOut },
+        ],
+      },
+      {
+        selector: '.screen-edge',
+        decls: [
+          ...se.seTemplates,
+          { name: '--gamut--se-rel', expr: 'calc(var(--gamut-rel, 1) - 1)' },
+          { name: '--gamut--n', expr: se.nExpr },
+          { name: '--gamut--e', expr: se.eExpr },
+          { name: '--gamut--b1', expr: se.b1Expr },
+          { name: '--gamut-out', expr: se.edgeOut },
+        ],
+      },
+    ],
+    blocks,
+  });
+  return `${td.cssHead}\n${familyCss}`;
+}
+
+// Matching direct @function forms for --gamut-fit-screen() and --gamut-screen-edge() (0 legacy method bloat).
+export function hwCoreMapperFunctions(pool, { n = 7, edgeL = 0.15 } = {}) {
+  const INV_U = 256, BAND = 0.0001, AIM = 0.019945;
+  const w2 = +(1 / 2 ** n).toPrecision(9);
+  const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--hat))`;
+  const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--hcl)) var(--gamut--hsc)), var(--gamut--n2))`;
+  let chain = `oklab(from var(--gamut--src) l calc(a * 0.5) calc(b * 0.5) / 0.5)`;
+  for (let k = 0; k < n - 1; k++) {
+    const stepW = +(0.5 / 2 ** (k + 1)).toPrecision(9);
+    chain = `oklab(from ${testLab(k ? atLab(chain) : chain)} none none none / calc(2 * alpha - 1 + ${stepW} * var(--gamut--hst)))`;
+  }
+  const eExpr = `oklab(from ${testLab(atLab(chain))} calc(var(--gamut--hel) / 2) calc(2 * alpha - 1) none / 1)`;
+  const other = atLab(`oklab(from var(--gamut--e) none none none / calc(clamp(0.004, a + ${w2} * sign(${AIM / 2} - l), 1)))`);
+  const mixB1 = `color-mix(in oklab, var(--gamut--e), oklab(from ${testLab(other)} none none calc(var(--gamut--hel) / 2) / none))`;
+  const t1Expr = `round(clamp(0.002, a + ${w2} * clamp(-1, (${AIM / 2} - l) / max(0.000001, abs(b - l)), 1), 1), 0.002)`;
+  const invSlope = `${w2} / max(0.000001, 2 * abs(b - l))`;
+  const b1Expr = `oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none / 1)`;
+  const p1 = atLab(`oklab(from var(--gamut--b1) none none none / l)`);
+  const mixB2 = `color-mix(in oklab, var(--gamut--b1), oklab(from ${testLab(p1)} none none calc(var(--gamut--hel)) / none))`;
+
+  const tgtSelect = selectIf('--gamut', [
+    ['srgb', 'srgb'],
+    ['display-p3', 'display-p3'],
+    ['rec2020', 'rec2020'],
+    ['a98-rgb', 'a98-rgb'],
+    ['prophoto-rgb', 'prophoto-rgb'],
+    ['screen', 'var(--gamut--screen)'],
+  ], 'screen');
+  const screenMediaExpr = 'if(media(color-gamut: rec2020): rec2020; media(color-gamut: p3): display-p3; else: srgb)';
+  const colorRegs = [
+    { name: '--gamut--src', syntax: '<color>', initial: 'transparent' },
+    { name: '--gamut--n', syntax: '<color>', initial: 'transparent' },
+    { name: '--gamut--e', syntax: '<color>', initial: 'transparent' },
+    { name: '--gamut--b1', syntax: '<color>', initial: 'transparent' },
+  ];
+
+  const fitT2 = `oklab(from ${mixB2} none none calc(clamp(0.001, l + clamp(${-w2}, (${AIM} - b) * a, ${w2}), 1)) / none)`;
+  const inFlag = `oklab(from ${testLab('oklab(from var(--gamut--src) l a b / 1)')} none none none / calc(0.5 + 0.5 * max(0, sign(${AIM} - var(--gamut--hel)))))`;
+  const fitTFinal = `oklab(from color-mix(in oklab, ${fitT2}, ${inFlag}) none 0 0 / calc(0.001 / max(b, 2 * alpha - 1) - 0.001))`;
+  const fitOpaque = `color(from oklab(from color-mix(in oklab, oklab(from var(--gamut--src) l a b / 0.001), ${fitTFinal}) l a b / 1) var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none)`;
+  const fitOut = `color(from color-mix(in var(--gamut--tgt), ${fitOpaque}, color(from var(--gamut--sd) var(--gamut--tgt) none none none / calc(0.5 + alpha / 2))) var(--gamut--tgt) r g b / calc(2 * alpha - 1))`;
+
+  const se = buildHwScreenEdgeExprs({ edgeL });
+
+  const fitScreenFn = compilePartFunction({
+    name: 'fit-screen',
+    fallback: 'in',
+    args: ['--gamut-in', '--gamut: var(--gamut-target, screen)'],
+    registers: colorRegs,
+    steps: [
+      { name: '--gamut--screen', expr: screenMediaExpr },
+      { name: '--gamut--tgt', expr: tgtSelect },
+      { name: '--gamut--sd', expr: 'var(--gamut-in)' },
+      { name: '--gamut--hat', expr: 'l calc(a * alpha) calc(b * alpha) / alpha' },
+      { name: '--gamut--hcl', expr: 'var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha' },
+      { name: '--gamut--hsc', expr: `calc(l / alpha / ${INV_U}) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha` },
+      { name: '--gamut--hel', expr: `hypot(${2 * INV_U} * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b)` },
+      { name: '--gamut--hst', expr: `sign(round(to-zero, ${+(2 * AIM / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)} * var(--gamut--hel)))` },
+      { name: '--gamut--src', expr: SRC_DIRECT },
+      { name: '--gamut--n', expr: `oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1)` },
+      { name: '--gamut--n2', expr: 'var(--gamut--n)' },
+      { name: '--gamut--e', expr: eExpr },
+      { name: '--gamut--b1', expr: b1Expr },
+    ],
+    outExpr: fitOut,
+  }, pool);
+
+  const screenEdgeFn = compilePartFunction({
+    name: 'screen-edge',
+    fallback: 'in',
+    args: ['--gamut-in', '--gamut-rel', '--gamut: var(--gamut-target, screen)'],
+    registers: [...colorRegs, { name: '--gamut--se-rel', syntax: '<number>', initial: '0' }],
+    steps: [
+      { name: '--gamut--screen', expr: screenMediaExpr },
+      { name: '--gamut--tgt', expr: tgtSelect },
+      { name: '--gamut--sd', expr: 'var(--gamut-in)' },
+      { name: '--gamut--se-sd', expr: 'color-mix(in oklch, oklch(from var(--gamut--sd) l c h / 1) 100%, oklch(from oklab(from var(--gamut--sd) l calc(a * max(0, sign(hypot(a, b) - 0.0001))) calc(b * max(0, sign(hypot(a, b) - 0.0001))) / 1) l c h / 1) 0%)' },
+      ...se.seTemplates,
+      { name: '--gamut--se-rel', expr: 'calc(var(--gamut-rel, 1) - 1)' },
+      { name: '--gamut--src', expr: se.edgeSrcWebkit },
+      { name: '--gamut--n', expr: se.nExpr },
+      { name: '--gamut--e', expr: se.eExpr },
+      { name: '--gamut--b1', expr: se.b1Expr },
+    ],
+    outExpr: se.edgeOut,
+  }, pool);
+
+  return { fitScreenFn, screenEdgeFn };
 }
 
 // Shared constants for active-set 3D perceptual solvers (hwMinde3dPart & hwCiede2000FitPart)
@@ -438,6 +695,7 @@ const linStr = (row, v, p = 5) => `(${row.map((k, i) => `${fmtN(k, p)} * ${v[i]}
 // ---------------------------------------------------------------------------
 export function hwMinde3dSpec({
   prefix = '--gamut--hm-',
+  sharedPrefix = null,
   steps = 3,
   targets = ALL_GMA_TARGETS,
   inExpr = 'var(--gamut-in)',
@@ -445,36 +703,38 @@ export function hwMinde3dSpec({
   const S = gamutSpace('srgb');
   const M1 = S.M1, NS = S.N, V = OKLAB_TO_LMS, M2 = LMS_TO_OKLAB;
   const P = (n) => `${prefix}${n}`, Vv = (n) => `var(${P(n)})`;
+  const SP = (n) => `${sharedPrefix ?? prefix}${n}`, SV = (n) => `var(${SP(n)})`;
   const ch = (x) => (x === null ? 'none' : typeof x === 'number' ? fmtN(x, 5) : /^(r|g|b|alpha|-?\d|\.\d)/.test(x) && !/[+\-*/(), ]/.test(x) ? x : `calc(${x})`);
   const col = (src, R, G, B, al) => `color(from ${src} srgb-linear ${ch(R)} ${ch(G)} ${ch(B)}${al === undefined ? '' : ` / ${ch(al)}`})`;
   const colT = (src, tpl, al) => `color(from ${src} srgb-linear ${tpl}${al === undefined ? '' : ` / ${ch(al)}`})`;
   const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
 
   const registers = [], decls = [];
-  const reg = (n, expr) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent' }); decls.push({ name: P(n), expr }); return Vv(n); };
+  const reg = (n, expr, pin = false) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent', ...(pin ? { pin: true } : {}) }); decls.push({ name: P(n), expr }); return Vv(n); };
   const loc = (n, expr) => { decls.push({ name: P(n), expr }); return Vv(n); };
   const T = (n, expr) => { decls.push({ name: P(`t-${n}`), expr }); return Vv(`t-${n}`); };
+  const ST = (n, expr) => { if (!sharedPrefix) decls.push({ name: SP(`t-${n}`), expr }); return SV(`t-${n}`); };
 
-  decls.push(...gamutTransformTemplates(prefix));
-  const tIn = Vv('in'), tOut = Vv('ot'), tOutT = Vv('ott'), tX0 = Vv('x0t'), tDi = Vv('di');
+  if (!sharedPrefix) decls.push(...gamutTransformTemplates(prefix));
+  const tIn = SV('in'), tOut = SV('ot'), tOutT = SV('ott'), tX0 = SV('x0t'), tDi = SV('di');
   const freeAlpha = '(.5 + (max(0, sign(r * (1 - r))) + 2 * max(0, sign(g * (1 - g))) + 4 * max(0, sign(b * (1 - b)))) / 16)';
   const aCode = 'round(16 * (alpha - .5), 1)';
   const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
   const aHd = aFr.map((f) => `(1 - ${f})`);
 
-  const tDecUS = T('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
-  const tDecSS2 = T('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
-  const tSl = T('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
-  const tEa = T('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
-  const tOf = T('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
-  const tOe = T('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
-  const tDk = T('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
-  const tJ = T('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
-  const tUl = T('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
-  const tUli = T('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
-  const tScFH = T('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
-  const tScHF = T('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
-  const tScHH = T('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDecUS = ST('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
+  const tDecSS2 = ST('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
+  const tSl = ST('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
+  const tEa = ST('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
+  const tOf = ST('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
+  const tOe = ST('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDk = ST('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
+  const tJ = ST('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
+  const tUl = ST('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
+  const tUli = ST('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
+  const tScFH = ST('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
+  const tScHF = ST('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
+  const tScHH = ST('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
 
   const cbrtS = (e) => `exp(log(max(0.000001, ${e})) / 3)`;
   const tCb = T('cb', [0, 1, 2].map((m) => ch(cbrtS(linStr(M1[m], ['r', 'g', 'b'], 6)))).join(' '));
@@ -503,8 +763,8 @@ export function hwMinde3dSpec({
 
   for (let k = 0; k < steps; k++) {
     const Ck = reg(`c${k}`, colT(colT(curX, tOut, freeAlpha), tCb));
-    const Dk = reg(`d${k}`, mix(col(Ck, 'r', 'g', 'b', 1), target));
-    const Sk = reg(`s${k}`, colT(Ck, tSq));
+    const Dk = loc(`d${k}`, mix(col(Ck, 'r', 'g', 'b', 1), target));
+    const Sk = loc(`s${k}`, colT(Ck, tSq));
     const dxFree = reg(`dx${k}`, colT(colT(colT(mix(colT(Sk, tUl), colT(Dk, tSl)), tDecUS), tDx), tIn));
     const gVec = colT(colT(colT(mix(colT(Sk, tUli), colT(colT(Dk, tGd), tSl)), tDecUS), tGm), tOutT);
     const op = mix(colT(dxFree, tOf), colT(gVec, tOe));
@@ -527,11 +787,34 @@ export function hwMinde3dSpec({
   }
 
   const outExpr = `color-mix(in srgb-linear, ${colT(curX, tOut, 1)} calc(100% + 0% * var(--gamut-wl, 1)), ${inExpr} 0%)`;
-  const targetContainers = targets.map((dest) => ({
+  const targetContainers = sharedPrefix ? [] : targets.map((dest) => ({
     cond: `style(--gamut-target: ${dest})`,
     steps: gamutTransformDecls(dest, prefix),
   }));
   return { registers, steps: decls, outExpr, targetContainers };
+}
+
+export function hwSharedActiveSetDecls(sharedPrefix = '--gamut--as-') {
+  const SP = (n) => `${sharedPrefix}${n}`;
+  const aCode = 'round(16 * (alpha - .5), 1)';
+  const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
+  const aHd = aFr.map((f) => `(1 - ${f})`);
+  return [
+    ...gamutTransformTemplates(sharedPrefix),
+    { name: SP('t-dus'), expr: 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))' },
+    { name: SP('t-dss2'), expr: `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1` },
+    { name: SP('t-sl'), expr: `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none` },
+    { name: SP('t-ea'), expr: `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1` },
+    { name: SP('t-of'), expr: `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1` },
+    { name: SP('t-oe'), expr: `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1` },
+    { name: SP('t-dk'), expr: `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1` },
+    { name: SP('t-j'), expr: 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1' },
+    { name: SP('t-ul'), expr: 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))' },
+    { name: SP('t-uli'), expr: 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))' },
+    { name: SP('t-cfh'), expr: `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1` },
+    { name: SP('t-chf'), expr: `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1` },
+    { name: SP('t-chh'), expr: `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1` },
+  ];
 }
 
 export function hwMinde3dPart({
@@ -595,46 +878,48 @@ const polyT = (K, c, s) =>
 const rcStr = (sum) => `(2 / sqrt(1 + exp(7 * log(50 / max(.002, ${sum})))))`;
 const slStr = (q) => `(1 + .015 * ${q} * ${q} / sqrt(20 + ${q} * ${q}))`;
 
-export function hwCiede2000FitPart({
-  cls = 'ciede2000-fit',
+export function hwCiede2000FitSpec({
   prefix = '--gamut--hc-',
+  sharedPrefix = null,
   steps = 4,
   relax = 0.75,
   inExpr = 'var(--gamut-in, lch(var(--gamut-c2k-l, 55) var(--gamut-c2k-c, 110) var(--gamut-c2k-h, 40)))',
   targets = ALL_GMA_TARGETS,
 } = {}) {
   const P = (n) => `${prefix}${n}`, V = (n) => `var(${P(n)})`;
+  const SP = (n) => `${sharedPrefix ?? prefix}${n}`, SV = (n) => `var(${SP(n)})`;
   const ch = (x) => (x === null ? 'none' : typeof x === 'number' ? fmtN(x, 5) : /^(r|g|b|alpha|-?\d|\.\d)/.test(x) && !/[+\-*/(), ]/.test(x) ? x : `calc(${x})`);
   const col = (src, R, G, B, al) => `color(from ${src} srgb-linear ${ch(R)} ${ch(G)} ${ch(B)}${al === undefined ? '' : ` / ${ch(al)}`})`;
   const colT = (src, tpl, al) => `color(from ${src} srgb-linear ${tpl}${al === undefined ? '' : ` / ${ch(al)}`})`;
   const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
 
   const registers = [], decls = [];
-  const reg = (n, expr) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent' }); decls.push({ name: P(n), expr }); return V(n); };
+  const reg = (n, expr, pin = false) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent', ...(pin ? { pin: true } : {}) }); decls.push({ name: P(n), expr }); return V(n); };
   const loc = (n, expr) => { decls.push({ name: P(n), expr }); return V(n); };
   const T = (n, expr) => { decls.push({ name: P(`t-${n}`), expr }); return V(`t-${n}`); };
+  const ST = (n, expr) => { if (!sharedPrefix) decls.push({ name: SP(`t-${n}`), expr }); return SV(`t-${n}`); };
 
-  decls.push(...gamutTransformTemplates(prefix));
-  const tIn = V('in'), tOut = V('ot'), tOutT = V('ott'), tX0 = V('x0t'), tDi = V('di');
+  if (!sharedPrefix) decls.push(...gamutTransformTemplates(prefix));
+  const tIn = SV('in'), tOut = SV('ot'), tOutT = SV('ott'), tX0 = SV('x0t'), tDi = SV('di');
 
   const freeAlpha = '(.5 + (max(0, sign(r * (1 - r))) + 2 * max(0, sign(g * (1 - g))) + 4 * max(0, sign(b * (1 - b)))) / 16)';
   const aCode = 'round(16 * (alpha - .5), 1)';
   const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
   const aHd = aFr.map((f) => `(1 - ${f})`);
 
-  const tDecUS = T('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
-  const tDecSS2 = T('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
-  const tSl = T('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
-  const tEa = T('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
-  const tOf = T('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
-  const tOe = T('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
-  const tDk = T('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
-  const tJ = T('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
-  const tUl = T('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
-  const tUli = T('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
-  const tScFH = T('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
-  const tScHF = T('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
-  const tScHH = T('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDecUS = ST('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
+  const tDecSS2 = ST('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
+  const tSl = ST('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
+  const tEa = ST('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
+  const tOf = ST('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
+  const tOe = ST('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  const tDk = ST('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
+  const tJ = ST('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
+  const tUl = ST('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
+  const tUli = ST('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
+  const tScFH = ST('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
+  const tScHF = ST('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
+  const tScHH = ST('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
 
   const QSC = 0.01;
   const mulPair = (A, eA, B, eB) => col(mix(col(A, 0, `2 * (${eA})`, 0, 1), col(B, 0, 0, `2 * (${eB})`, 1)), 0, 'g * b', 0, 1);
@@ -681,7 +966,7 @@ export function hwCiede2000FitPart({
   const src = reg('src', col(colT(colT(inC, tMS, 1), tFL), '116 * g - 16', '500 * (r - g)', '200 * (g - b)', 1));
   const pG0 = T('pg', `(1 + .25 * (2 - ${rcStr('2 * hypot(g, b)')}))`);
   const pCp = T('pc', `max(${MAG_FLOOR}, hypot(${pG0} * g + ${MAG_FLOOR}, b))`);
-  const sh = reg('sh', col(src, pG0, `(${pG0} * g + ${MAG_FLOOR}) / ${pCp}`, `b / ${pCp}`, 1));
+  const sh = loc('sh', col(src, pG0, `(${pG0} * g + ${MAG_FLOOR}) / ${pCp}`, `b / ${pCp}`, 1));
   const sg = loc('sg', col(src, pCp, `${fmtN(METRIC_UNIT / (116 * 116), 5)} * ${slStr('(r - 50)')} * ${slStr('(r - 50)')}`, pG0, 1));
   const sgR = loc('sgr', col(sg, 0, '4 * r', 0, 1));
   const shGB = loc('shgb', col(sh, 0, 'g', 'b', 1));
@@ -697,7 +982,7 @@ export function hwCiede2000FitPart({
   const ixNode = mulPair(sr1, 'b', sg, '1 / (g * b)');
   const ibNode = mulPair(sr2, 'g', sg, '1 / g');
   const sm1 = reg('sm1', mix(col(lamNode, '2 * r', 0, 0, 1), mix(col(iaNode, 0, '4 * g', 0, 1), col(ixNode, 0, 0, '4 * g', 1))));
-  const smB = reg('smB', mix(col(sm1, '2 * r', '2 * b', 0, 1), col(ibNode, 0, 0, '2 * g', 1)));
+  const smB = loc('smB', mix(col(sm1, '2 * r', '2 * b', 0, 1), col(ibNode, 0, 0, '2 * g', 1)));
   const smI = loc('smI', mulPair(sr2, 'r', sg, '1 / (g * g * b * b)'));
 
   const tEp = T('ep', `calc(max(${MAG_FLOOR}, hypot(r, g))) calc(r / max(${MAG_FLOOR}, hypot(r, g))) calc(g / max(${MAG_FLOOR}, hypot(r, g))) / 1`);
@@ -749,21 +1034,21 @@ export function hwCiede2000FitPart({
   let curX = loc('x0', colT(inC, tX0));
 
   for (let k = 0; k < steps; k++) {
-    const F = reg(`f${k}`, colT(colT(colT(curX, tOut, freeAlpha), tMS), tFL));
+    const F = reg(`f${k}`, colT(colT(colT(curX, tOut, freeAlpha), tMS), tFL), true);
     const gL = colT(mix(col(src, 0, '2 * r', 0, 1), col(F, 0, 0, '2 * (116 * g - 16)', 1)), tGL);
     const base = loc(`bs${k}`, mix(col(sh, '2 * r', 0, 0, 1), colT(F, tLabBase)));
 
     // 1-PASS 3-WIDE VECTORIZED ANALYTICAL POLAR GRADIENT (replaces 12x finite-diff evalEab!)
-    const pC = reg(`pc${k}`, colT(col(base, 'r * g', 'b', 0, 1), tEp)); // (C2p, ch2, sh2)
+    const pC = loc(`pc${k}`, colT(col(base, 'r * g', 'b', 0, 1), tEp)); // (C2p, ch2, sh2)
     const wC = loc(`wc${k}`, colT(mix(col(pC, '2 * r', 'g', 'b', 1), shGB), tEw)); // (C2p, cw, sw / eW)
-    const u1 = reg(`u1${k}`, mix(col(pC, '2 * r', 0, 0, 1), mix(sgR, colT(mix(shGB, col(wC, 0, 'b', '-1 * g', 1)), tSinH)))); // (C2p, C1p, sinDh2)
-    const wD = reg(`wd${k}`, colT(wC, tWD)); // (T, dT, deW / eW)
+    const u1 = reg(`u1${k}`, mix(col(pC, '2 * r', 0, 0, 1), mix(sgR, colT(mix(shGB, col(wC, 0, 'b', '-1 * g', 1)), tSinH))), true); // (C2p, C1p, sinDh2)
+    const wD = reg(`wd${k}`, colT(wC, tWD), true); // (T, dT, deW / eW)
     const yC = loc(`yc${k}`, colT(u1, tYC)); // (yC, dyC_dC, 2*sC*sinDh2)
 
-    const shV = reg(`sh${k}`, colT(mix(col(u1, '2 * (r + g)', '2 * r', 0, 1), col(wD, 0, 0, '2 * r', 1)), tShV)); // (SH, Csum, C2p)
+    const shV = reg(`sh${k}`, colT(mix(col(u1, '2 * (r + g)', '2 * r', 0, 1), col(wD, 0, 0, '2 * r', 1)), tShV), true); // (SH, Csum, C2p)
     const yH = loc(`yh${k}`, colT(mix(col(yC, '2 * b', 0, 0, 1), col(shV, 0, '2 * r', 0, 1)), tDivRG)); // (yH, 0, 0)
-    const rtV = reg(`rt${k}`, colT(mix(col(colT(u1, tRcD), '2 * r', '2 * g', 0, 1), col(wD, 0, 0, '2 * alpha', 1)), tRtV)); // (RT, dRT_dC, RC)
-    const wt = reg(`wt${k}`, colT(mix(col(yC, '2 * r', 0, 0, 1), mix(col(yH, 0, '4 * r', 0, 1), col(rtV, 0, 0, '4 * r', 1))), tWt)); // (wC, wH, wR)
+    const rtV = loc(`rt${k}`, colT(mix(col(colT(u1, tRcD), '2 * r', '2 * g', 0, 1), col(wD, 0, 0, '2 * alpha', 1)), tRtV)); // (RT, dRT_dC, RC)
+    const wt = loc(`wt${k}`, colT(mix(col(yC, '2 * r', 0, 0, 1), mix(col(yH, 0, '4 * r', 0, 1), col(rtV, 0, 0, '4 * r', 1))), tWt)); // (wC, wH, wR)
 
     // Pack all 3 chain-rule products (dyH_dC, termH2, dRT_dh) into ONE 3-wide log-product `prod3`:
     const fH1 = colT(mix(col(shV, '2 * r', '2 * b', 0, 1), col(wD, 0, 0, '2 * r', 1)), tFH1);
@@ -782,17 +1067,17 @@ export function hwCiede2000FitPart({
     // Rotate polar gradient (gp.r, gp.g) by (pC.g = ch2, pC.b = sh2) in ONE 3-wide op + ONE mulPair:
     const rot1 = colT(mix(colT(col(gp, '.5 * r', '.5 * g', '.5 * r', 1), tEa), colT(col(pC, 'g', 'b', 'b', null), tSl)), tDecSS2);
     const rot2 = mulPair(gp, 'g', pC, 'g');
-    const gABReal = reg(`ga${k}`, mix(col(rot1, 0, '2 * (r - g)', '2 * b', 1), col(rot2, 0, 0, '2 * g', 1)));
+    const gABReal = reg(`ga${k}`, mix(col(rot1, 0, '2 * (r - g)', '2 * b', 1), col(rot2, 0, 0, '2 * g', 1)), true);
 
     const dL = mulPair(gL, `${fmtN(58 / METRIC_UNIT, 5)} * g`, sm1, 'r');
     const pIA = colT(mix(colT(sm1, tEa), colT(gABReal, tSl)), tDecSS2);
     const pIB = colT(mix(colT(smB, tEa), colT(gABReal, tSl)), tDecSS2);
     const offU = mix(col(pIA, 0, '.025 * g - .01 * b', 0, 1), col(pIB, 0, 0, '.025 * g - .01 * b', 1));
     const offS = col(mix(col(sm1, '2 * r', 0, 0, 1), col(offU, 0, '2 * g', '2 * b', 1)), 0, 'r * g', 'r * b', 1);
-    const D = reg(`d${k}`, col(mix(col(dL, '2 * g', 0, 0, 1), col(offS, 0, '2 * g', '2 * b', 1)), 'r + g', 'r', 'r + b', 1));
+    const D = loc(`d${k}`, col(mix(col(dL, '2 * g', 0, 0, 1), col(offS, 0, '2 * g', '2 * b', 1)), 'r + g', 'r', 'r + b', 1));
 
     const Sk = loc(`s${k}`, colT(F, tS));
-    const dxFree = loc(`dx${k}`, colT(colT(colT(colT(mix(colT(Sk, tUl), colT(D, tSl)), tDecUS), tNS), tDxS), tIn));
+    const dxFree = reg(`dx${k}`, colT(colT(colT(colT(mix(colT(Sk, tUl), colT(D, tSl)), tDecUS), tNS), tDxS), tIn), true);
     const gABLam = col(mix(col(sm1, '2 * r', 0, 0, 1), col(gABReal, 0, '2 * g', '2 * b', 1)), 0, '.025 * r * g', '-.01 * r * b', 1);
     const hdN = col(mix(col(D, '2 * g', 0, 0, 1), col(gABLam, 0, '2 * g', '2 * b', 1)), 'g', 'r - g - b', 'b', 1);
     const gVec = colT(colT(colT(mix(colT(Sk, tUli), colT(hdN, tSl)), tDecUS), tGM), tOutT);
@@ -804,25 +1089,37 @@ export function hwCiede2000FitPart({
     const qCh = loc(`qc${k}`, colT(mix(col(qRR_RB, 'g', 'b', 0, 1), col(qBB, 0, 0, '2 * g', 1)), tQc));
     const u1c = loc(`u1c_${k}`, colT(colT(qCh, tW1), tIn));
     const u2c = loc(`u2c_${k}`, colT(colT(qCh, tW2), tIn));
-    const diag = loc(`dg${k}`, mix(colT(v1, tD1), mix(colT(u1c, tD1), colT(u2c, tD1))));
-    const off = loc(`of${k}`, mix(colT(v1, tO1), mix(colT(u1c, tO1), colT(u2c, tO1))));
+    const diag = reg(`dg${k}`, mix(colT(v1, tD1), mix(colT(u1c, tD1), colT(u2c, tD1))), true);
+    const off = reg(`of${k}`, mix(colT(v1, tO1), mix(colT(u1c, tO1), colT(u2c, tO1))), true);
     const detSN = col(mix(col(smI, `2 * ${dnExpr} * g`, 0, 0, 1), col(Sk, 0, '2 * (r * g * b) * (r * g * b)', 0, 1)), 'r * g', 0, 0, 1);
     const nextX = schurFinish(diag, off, detSN, dxFree, op, curX);
-    curX = k < steps - 1 ? reg(`x${k + 1}`, nextX) : loc(`x${k + 1}`, nextX);
+    curX = k < steps - 1 ? reg(`x${k + 1}`, nextX, true) : loc(`x${k + 1}`, nextX);
   }
 
   const outExpr = `color-mix(in srgb-linear, ${colT(curX, tOut, 1)} 100%, ${inC} 0%)`;
-  const targetContainers = targets.map((dest) => ({
+  const targetContainers = sharedPrefix ? [] : targets.map((dest) => ({
     cond: `style(--gamut-target: ${dest})`,
     steps: gamutTransformDecls(dest, prefix),
   }));
+  return { registers, steps: decls, outExpr, targetContainers };
+}
+
+export function hwCiede2000FitPart({
+  cls = 'ciede2000-fit',
+  prefix = '--gamut--hc-',
+  steps = 4,
+  relax = 0.75,
+  inExpr = 'var(--gamut-in, lch(var(--gamut-c2k-l, 55) var(--gamut-c2k-c, 110) var(--gamut-c2k-h, 40)))',
+  targets = ALL_GMA_TARGETS,
+} = {}) {
+  const built = hwCiede2000FitSpec({ prefix, steps, relax, inExpr, targets });
   return compilePartClass({
     name: cls,
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
-    registers,
-    steps: decls,
-    outExpr,
-    containers: targetContainers,
+    registers: built.registers,
+    steps: built.steps,
+    outExpr: built.outExpr,
+    containers: built.targetContainers,
   });
 }
 

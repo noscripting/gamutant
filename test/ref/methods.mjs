@@ -125,7 +125,7 @@ function boundary(sp, [L, C, H]) {
 // is 0 (CSS Color 4 §4.4.1: a converted grey's hue is missing), but a hue written with chroma 0 (§4.4.1: manually
 // specified, it acts as normal); grey is chroma 1e-4 or less, as the sheet takes it (build.mjs EDGE_SRC)
 function edgeExits(sp, [L, C, h], top = 2) {
-  const H = C === 0 || C > 1e-4 ? h : 0, ok = (c) => inGamut(toLin(sp, [L, c, H]));
+  const H = h, ok = (c) => inGamut(toLin(sp, [L, c, H]));
   if (L >= 1 || L <= 0) return { L, H, exits: [0] };
   const exits = [];
   for (let c = 0.0005, was = true; c <= top + 0.0005; c += 0.0005) { const is = ok(c);

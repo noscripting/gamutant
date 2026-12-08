@@ -108,9 +108,9 @@ const shareInput = (a, b) => {
 const baseNames = [...Object.keys(W), ...Object.keys(O)];
 const disjointNames = Object.keys(DISJOINT);
 const primaryWriters = ['fit-screen', 'screen-edge', 'palette-step', 'readable-text', 'contrast-color'];
-const PRIMARY_CTX = new Set(['', '--gamut-target: display-p3', '--gamut-method: adaptive']);
+const PRIMARY_CTX = new Set(['', '--gamut-target: display-p3']);
 let html = ''; const pairs = [], chains = [], copies = [], nested = [];
-const CTX = ['', ...['display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'].map((g) => `--gamut-target: ${g}`), ...['ray-trace', 'edge-seeker', 'adaptive'].flatMap((m) => [`--gamut-method: ${m}`, `--gamut-method: ${m}; --gamut-target: rec2020`])];
+const CTX = ['', ...['display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'].map((g) => `--gamut-target: ${g}`)];
 for (const ctx of CTX) {
 html += `<section style="${ctx}">`;
 for (const [ai, a] of baseNames.entries()) for (const b of baseNames.slice(ai + 1)) { if (group(a) === group(b)) continue;

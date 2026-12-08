@@ -119,13 +119,6 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   // Pole & effective separation from alpha in {0.25, 0.75}: pole = 2*alpha - 0.5 in {0, 1}.
   const poleExpr = '(2*alpha - .5)';
   const sepEffExpr = def('se', `min(max(0,var(--gamut-sep,.14)),.21 - .088*${poleExpr})`);
-  const tExpr = `(${lcPos}*((1 - ${poleExpr})*clamp(0,1 - g/max(1e-6,r),.99) + ${poleExpr}*clamp(0,(b - r)/max(1e-5,1 - r),.99)))`;
-  const apPartner = (mul = '') => {
-    const t = mul ? `(${mul}*${tExpr})` : tExpr;
-    return `calc(${poleExpr}) calc(${poleExpr}) calc(${poleExpr})/calc(clamp(0,${t}/(99*max(.01,1 - ${t})),1))`;
-  };
-  const apPartNorm = def('ap', apPartner());
-  const apPartLock = def('al', apPartner(`(1 - ${lock})`));
 
   // ---- Shared Background APCA Register (--gamut--ps-bg) ----
   const bgClamped = col(bgIn, RGB.map((c) => `clamp(0,${c},1)`), S, '1');
@@ -147,15 +140,29 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     ], S, 'calc(.25 + .5*g)'),
   });
 
-  const bgJoinSrc = def('bj', col(`var(${bgReg})`, ['none', 'r', 'b'], S, 'alpha'));
+  // Single-read APCA projector: packs (pole, yTarget) into alpha of `bgApcaAlpha` so `srcExpr` is evaluated ONCE
+  // instead of TWICE (eliminating 2x force-tree duplication in Stage 2 and cutting raw CSS & runtime in half!).
   const bgAlphaOnly = def('ba', col(`var(${bgReg})`, ['none', 'none', 'none'], S, 'alpha'));
+  const bgApcaAlpha = def('bp', col(`var(${bgReg})`, ['none', 'none', 'none'], S, `calc(.005 + .5*${poleExpr} + .49*((1 - ${poleExpr})*r + ${poleExpr}*b))`));
+  const apPole = 'max(0,sign(alpha - .5))';
+  const apYT = `clamp(0,(alpha - .005 - .5*${apPole})/.49,1)`;
+  const apTExpr = (mul = '') => {
+    const rawT = `(${lcPos}*((1 - ${apPole})*clamp(0,1 - ${apYT}/max(1e-6,${apwLin}),.99) + ${apPole}*clamp(0,(${apYT} - ${apwLin})/max(1e-5,1 - ${apwLin}),.99)))`;
+    return mul ? `(${mul}*${rawT})` : rawT;
+  };
+  const apBody = (mul, outAlpha) => {
+    const t = apTExpr(mul);
+    const al = outAlpha === '1' ? '1' : `calc(.25 + .5*${apPole})`;
+    return `${RGB.map((c) => `calc(${c} + ${t}*(${apPole} - ${c}))`).join(' ')}/${al}`;
+  };
+  const apBodyNormA = def('an', apBody('', 'alpha'));
+  const apBodyLockA = def('al', apBody(`(1 - ${lock})`, 'alpha'));
+  const apBodyNorm1 = def('ao', apBody('', '1'));
+  const apBodyLock1 = def('ak', apBody(`(1 - ${lock})`, '1'));
   const projectApca = (srcExpr, { outAlpha = 'alpha', locked = false } = {}) => {
-    const cl = col(srcExpr, RGB.map((c) => `clamp(0,${c},1)`), S, '1');
-    const yl = col(cl, [apwLin, 'none', 'none'], S, 'none');
-    const partner = `color(from ${mix(yl, bgJoinSrc, S)} ${S} ${locked ? apPartLock : apPartNorm})`;
-    const mixed = mixW(cl, '1%', partner, '99%', S);
-    if (outAlpha === '1') return col(mixed, RGB, S, '1');
-    return col(mix(col(mixed, RGB, S, 'none'), bgAlphaOnly, S), RGB, S, 'alpha');
+    const cl = col(srcExpr, RGB.map((c) => `clamp(0,${c},1)`), S, 'none');
+    const body = outAlpha === '1' ? (locked ? apBodyLock1 : apBodyNorm1) : (locked ? apBodyLockA : apBodyNormA);
+    return `color(from ${mix(cl, bgApcaAlpha, S)} ${S} ${body})`;
   };
 
   // ---- Stage 0 (--gamut--ps-a1..a6): Input + Zero-Input Harmonic Fallback + APCA Projection ----
@@ -181,10 +188,25 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     steps.push({ name, expr: projectApca(inExpr, { outAlpha: 'alpha', locked: i === 0 }) });
   }
 
+  // Helper to pre-factor 4-observer views & inverted views into compact unregistered locals (slashes raw CSS size!).
+  const makeViews = (prefix, regs) => {
+    const view = regs.map((r, i) => [r, ...[1, 2, 3].map((o) => def(`${prefix}${i}${o}`, obsView(r, o)))]);
+    const inv = regs.map((_, i) => [0, 1, 2, 3].map((o) => def(`${prefix}n${i}${o}`, invView(view[i][o]))));
+    return { view, inv };
+  };
+
   // ---- Stage 1 (--gamut--ps-b1..b6): Simultaneous 6-Body 4-Observer Conflict-Gated Dispersion ----
-  // No duplicate projectApca on intermediate b1..b6 (a_i & OPT[i] are already APCA-safe, and out-1..6 enforces exact APCA!).
+  // Factor symmetric 15 unordered pair violations vp(i, j) = vp(j, i) into locals (halves Stage 1 CSS bytes!).
+  const aV = makeViews('av', aRegs);
   const violMacro = def('vl', `max(0,${sepEffExpr} - hypot(2*l - 1,2*a,2*b)) 0 0/alpha`);
-  const violPairObs = (ai, aj, o) => `oklab(from ${mix(obsView(ai, o), invView(obsView(aj, o)), 'oklab')} ${violMacro})`;
+  const violPairIdx = (Vset, i, j, o) => `oklab(from ${mix(Vset.view[i][o], Vset.inv[j][o], 'oklab')} ${violMacro})`;
+  const pairViol = {};
+  for (let i = 0; i < 6; i++) {
+    for (let j = i + 1; j < 6; j++) {
+      pairViol[`${i}${j}`] = def(`v${i}${j}`, avg4([0, 1, 2, 3].map((o) => violPairIdx(aV, i, j, o)), 'oklab'));
+    }
+  }
+  const getPairViol = (i, j) => (i < j ? pairViol[`${i}${j}`] : pairViol[`${j}${i}`]);
 
   const bRegs = [];
   for (let i = 0; i < 6; i++) {
@@ -193,7 +215,7 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     const peerAvg = [];
     for (let j = 0; j < 6; j++) {
       if (j === i) continue;
-      peerAvg.push(avg4([0, 1, 2, 3].map((o) => violPairObs(aRegs[i], aRegs[j], o)), 'oklab'));
+      peerAvg.push(getPairViol(i, j));
     }
     const sumVColor = avg5(peerAvg, 'oklab');
     const [l0, a0, b0] = PALETTE_ANCHORS.light[i];
@@ -253,18 +275,17 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     flIn.push(def(`fl${o}`, kl.inner));
     fOut.push(def(`fo${o}`, k.outer.replace(/\/alpha$/, '/1')));
   }
-  const repPairObs = (bi, bj, o, isPeerLock) =>
-    `oklab(from oklab(from ${mix(obsView(bi, o), invView(obsView(bj, o)), 'oklab')} ${isPeerLock ? flIn[o] : fIn[o]}) ${fOut[o]})`;
+  const bV = makeViews('bv', bRegs);
+  const repPairObs = (i, j, o, isPeerLock) =>
+    `oklab(from oklab(from ${mix(bV.view[i][o], bV.inv[j][o], 'oklab')} ${isPeerLock ? flIn[o] : fIn[o]}) ${fOut[o]})`;
 
-  // Stage 2 outputs: apply repulsive force, vacant-slot escape for locked mode, then exact APCA projection!
-  // Wait: to avoid projectApca duplicating the entire 20-term force tree (which would double varBytes!),
-  // notice we can compute Y_lin directly from `moved` in ONE pass? No — check how big single-copy force tree is first!
+  // Stage 2 outputs: apply repulsive force, vacant-slot escape for locked mode, then single-read exact APCA projection.
   for (let i = 0; i < 6; i++) {
     const outName = `--gamut-out-${i + 1}`;
     const peerForces = [];
     for (let j = 0; j < 6; j++) {
       if (j === i) continue;
-      peerForces.push(avg4([0, 1, 2, 3].map((o) => repPairObs(bRegs[i], bRegs[j], o, i > 0 && j === 0)), 'oklab'));
+      peerForces.push(avg4([0, 1, 2, 3].map((o) => repPairObs(i, j, o, i > 0 && j === 0)), 'oklab'));
     }
     const netF = avg5(peerForces, 'oklab');
     const fStep = i === 0 ? `(1 - ${lock})` : '1';
@@ -281,7 +302,7 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     );
     let finalCand = moved0;
     if (i > 0) {
-      const lockV = avg4([0, 1, 2, 3].map((o) => violPairObs(bRegs[i], bRegs[0], o)), 'oklab');
+      const lockV = avg4([0, 1, 2, 3].map((o) => violPairIdx(bV, i, 0, o)), 'oklab');
       const [el0, ea0, eb0] = PALETTE_ANCHORS.escapeLight[i];
       const [el1, ea1, eb1] = PALETTE_ANCHORS.escapeDark[i];
       const elerp = (v0, v1) => {
@@ -299,17 +320,18 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
 
   // ---- Stage 3 (--gamut-palette-audit + --gamut-palette-safe): Live 60-Way 4-Observer CVD Audit ----
   const outRegs = Array.from({ length: 6 }, (_, i) => `var(--gamut-out-${i + 1})`);
+  const oV = makeViews('ov', outRegs);
   const dA = def('da', '.5 hypot(2*l - 1,2*a,2*b) none/1');
   const dB = def('db', '.5 none hypot(2*l - 1,2*a,2*b)/1');
-  const distSlot = (ci, cj, o, slotB) => `oklab(from ${mix(obsView(ci, o), invView(obsView(cj, o)), 'oklab')} ${slotB ? dB : dA})`;
-  const pairMin4 = (ci, cj) => {
-    const m01 = mix(distSlot(ci, cj, 0, false), distSlot(ci, cj, 1, true), 'oklab');
-    const m23 = mix(distSlot(ci, cj, 2, false), distSlot(ci, cj, 3, true), 'oklab');
+  const distSlot = (i, j, o, slotB) => `oklab(from ${mix(oV.view[i][o], oV.inv[j][o], 'oklab')} ${slotB ? dB : dA})`;
+  const pairMin4 = (i, j) => {
+    const m01 = mix(distSlot(i, j, 0, false), distSlot(i, j, 1, true), 'oklab');
+    const m23 = mix(distSlot(i, j, 2, false), distSlot(i, j, 3, true), 'oklab');
     const mAll = mix(col(m01, ['.5', 'min(a,b)', 'none'], 'oklab', '1'), col(m23, ['.5', 'none', 'min(a,b)'], 'oklab', '1'), 'oklab');
     return col(mAll, ['.5', 'min(a,b)', '0'], 'oklab', '1');
   };
   const pairs15 = [];
-  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) pairs15.push(pairMin4(outRegs[i], outRegs[j]));
+  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) pairs15.push(pairMin4(i, j));
   let lvl = pairs15;
   while (lvl.length > 1) {
     const next = [];
@@ -338,9 +360,9 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     { name: '--gamut-palette-audit', syntax: '<color>', inherits: true, initial: 'oklab(0 0 0 / 1)' },
   ];
   const registers = [
-    { name: bgReg, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 0.25)', pin: true },
-    ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}a${i + 1}`, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 0.25)', pin: true })),
-    ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}b${i + 1}`, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 0.25)', pin: true })),
+    { name: bgReg, syntax: '<color>', initial: 'transparent', pin: true },
+    ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}a${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
+    ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}b${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
   ];
 
   return compilePartClass({

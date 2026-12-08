@@ -16,7 +16,7 @@ Or link it from a CDN:
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.5/gamutant.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.0.6/gamutant.css">
 <div class="gamut-fit-screen" style="
   --gamut-in: oklch(0.8 0.2 55);
   width: 200px;
@@ -114,7 +114,7 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 
 ## Browsers
 
-Measured 2026-12-03, headless: Chrome 158, WebKit 26.4, Firefox 161.
+Measured 2026-12-08, headless: Chrome 158, WebKit 26.4, Firefox 161.
 
 Classes run in Chrome 158, WebKit 26.4 and Firefox 161. CSS `@function` (`dist/fn.css`) runs in Chrome 158.
 

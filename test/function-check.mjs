@@ -60,9 +60,9 @@ for (const e of pick()) {
   // of hues finds (mutation testing, 2026-10-29: adaptive to prophoto-rgb moved 0.064 at 216deg, edge-seeker to rec2020
   // 2.6e-4 at 165deg)
   if (!batch) {
-    const M = ['css', 'ray-trace', 'edge-seeker', 'adaptive'].flatMap((m) => G.filter((g) => !(m === 'edge-seeker' && g === 'prophoto-rgb')).map((g) => [m, g]));
+    const M = G.map((g) => ['css', g]);
     const sweep = []; for (let h = 0; h < 360; h += 5) for (const l of [0.3, 0.55, 0.75, 0.92]) for (const c of [0.25, 0.6]) sweep.push(`oklch(${l} ${c} ${h})`);
-    await page.setContent(`<style>${sheet}\ni{display:block;width:2px;height:2px}</style>${M.map(([m, g]) => `<div style="--gamut-target: ${g}; --gamut-method: ${m}">${sweep.map((c) => pair(c, `--gamut-fit-screen(${c})`)).join('')}</div>`).join('')}`, { timeout: 300000 });
+    await page.setContent(`<style>${sheet}\ni{display:block;width:2px;height:2px}</style>${M.map(([m, g]) => `<div style="--gamut-target: ${g}">${sweep.map((c) => pair(c, `--gamut-fit-screen(${c})`)).join('')}</div>`).join('')}`, { timeout: 300000 });
     const v = await page.evaluate(() => [...document.querySelectorAll('i')].map((x) => getComputedStyle(x).backgroundColor));
     const off = []; let w = 0;
     for (let i = 0; i < v.length; i += 2) { const a = parse(v[i]), b = parse(v[i + 1]), d = a[0] !== b[0] || a.length !== b.length ? Infinity : Math.max(...a.slice(1).map((x, j) => Math.abs(x - b[j + 1])));

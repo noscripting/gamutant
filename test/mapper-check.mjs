@@ -90,8 +90,9 @@ body { margin: 0; } #g > div { display: grid; grid-template-columns: repeat(${CO
 // a computed --gamut-out as OKLCH: oklch() as printed, or the linear RGB a clip ends in (srgb-linear, display-p3-linear)
 const parseOklch = (s) => { const num = (x) => (x === 'none' ? 0 : parseFloat(x) / (x.endsWith('%') ? 100 : 1));
   let m = s.match(/oklch\(\s*([^)]+)\)/); if (m) return m[1].split(/[\s/]+/).slice(0, 3).map(num);
-  m = s.match(/color\(\s*(srgb-linear|display-p3-linear)\s+([^)]+)\)/); if (!m) return null;
-  return toLch(m[1] === 'srgb-linear' ? 'srgb' : 'p3', m[2].split(/[\s/]+/).slice(0, 3).map(num)); };
+  m = s.match(/color\(\s*(srgb-linear|display-p3-linear|srgb|display-p3)\s+([^)]+)\)/); if (!m) return null;
+  const rgb = m[2].split(/[\s/]+/).slice(0, 3).map(num);
+  return toLch(m[1].startsWith('srgb') ? 'srgb' : 'p3', m[1].endsWith('-linear') ? rgb : rgb.map(ungam)); };
 let failed = false;
 for (const e of pick()) {
   const [name] = e, b = await launch(e);

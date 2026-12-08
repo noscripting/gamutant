@@ -231,18 +231,12 @@ export function designSystemPart() {
   const uWithC = `oklab(from ${V('b')} l a b / calc(hypot(a, b)))`;
   const uExpr = `oklab(from ${uWithC} l calc(a * min(1, alpha / .18) / max(1e-5, alpha)) calc(b * min(1, alpha / .18) / max(1e-5, alpha)) / 1)`;
 
-  // Lean 9 <color> @property registers (<= 16), 0 <number> @property registers:
-  // (leaf tokens on-primary/on-secondary/ok/warn/danger/info and fan-out-1 s0 inherit directly via --gamut-sys-primary/secondary/hue)
+  // Ultra-lean 3 <color> @property registers (<= 16), 0 <number> @property registers:
+  // (leaf tokens bg/surface/border/secondary/ink/ink-muted/on-primary/on-secondary/ok/warn/danger/info/50..950 inherit directly via --gamut-sys-hue/primary)
   const registers = [
-    { name: `${P}b`, syntax: '<color>', inherits: false, initial: '#2563eb' },
     { name: '--gamut-sys-hue', syntax: '<color>', inherits: true, initial: 'oklab(.5 0 0)' },
     { name: `${P}p0`, syntax: '<color>', inherits: false, initial: 'transparent' },
-    { name: '--gamut-sys-bg', syntax: '<color>', inherits: true, initial: '#f8fafc' },
-    { name: '--gamut-sys-border', syntax: '<color>', inherits: true, initial: '#cbd5e1' },
     { name: '--gamut-sys-primary', syntax: '<color>', inherits: true, initial: '#2563eb' },
-    { name: '--gamut-sys-secondary', syntax: '<color>', inherits: true, initial: '#ea580c' },
-    { name: '--gamut-sys-ink', syntax: '<color>', inherits: true, initial: '#0f172a' },
-    { name: '--gamut-sys-ink-muted', syntax: '<color>', inherits: true, initial: '#475569' },
   ];
 
   const baseDecls = [

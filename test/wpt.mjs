@@ -20,7 +20,7 @@ import { resolve } from './vendor/css-color/model.mjs';
 import { serialize } from './vendor/css-color/read.mjs';
 import { equivalent } from './ref/equal.mjs';
 import { spectral } from './vendor/spectral.mjs';
-import { edgeSeeker } from './vendor/edge-seeker.mjs';
+import { edgeSeeker } from './ref/edge-seeker.mjs';
 const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
 import { evalRelightJs } from '../src/modules/relight.mjs';
@@ -74,14 +74,6 @@ let seed = 20261020; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 21
 for (let n = 0; n < 24;) { const lch = [f3(0.05 + rnd() * 0.9), f3(rnd() * 0.4), f3(rnd() * 360)]; if (inGamut(toLin('srgb', lch))) continue; n++;
   fit(`fit-screen-random-${n3(n)}`, lchText(lch), lchText(lch), 'srgb', spec4('srgb', lch), TWO,
     `${lchText(lch)} fitted to sRGB by CSS Color 4's gamut mapping is within 2 of 255 of Color.js's answer.`); }
-// --gamut-method: ray-trace and edge-seeker, CSS Color 4's other two mappers, against Color.js 0.7.1's Ray Trace and
-// the spec's EdgeSeeker pseudocode (vendor/edge-seeker.mjs, its table at 400 hues a region), sRGB and Display P3
-const ray = (sp, lch) => new Color('oklch', lch).toGamut({ space: sp === 'display-p3' ? 'p3' : 'srgb', method: 'raytrace' }).to(sp === 'display-p3' ? 'p3' : 'srgb').coords.map((x) => Math.min(1, Math.max(0, x)));
-FAR.forEach((lch, i) => ['srgb', 'display-p3'].forEach((sp, j) => fit(`fit-screen-ray-trace-${n3(2 * i + j + 1)}`, lchText(lch), lchText(lch), sp, ray(sp, lch), ONE,
-  `${lchText(lch)} fitted to ${sp === 'srgb' ? 'sRGB' : 'Display P3'} by CSS Color 4's Ray Trace is within 1 of 255 of Color.js's answer.`, 'fit-screen', 'ray-trace')));
-FAR.forEach((lch, i) => ['srgb', 'display-p3'].forEach((sp, j) => fit(`fit-screen-edge-seeker-${n3(2 * i + j + 1)}`, lchText(lch), lchText(lch), sp,
-  edgeSeeker(sp === 'srgb' ? 'srgb' : 'p3', lch).map((x) => clip01(gam(x))), ONE,
-  `${lchText(lch)} fitted to ${sp === 'srgb' ? 'sRGB' : 'Display P3'} by CSS Color 4's EdgeSeeker is within 1 of 255 of the spec's pseudocode.`, 'fit-screen', 'edge-seeker')));
 // .gamut-screen-edge: the gamut's edge at the color's own lightness and hue; to rec2020 too, compared in BT.2020's encoding,
 // as the engines encode it
 FAR.forEach((lch, i) => fit(`screen-edge-${n3(i + 1)}`, lchText(lch), lchText(lch), 'srgb', enc(boundary('srgb', lch)), ONE,

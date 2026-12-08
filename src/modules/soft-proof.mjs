@@ -387,7 +387,7 @@ export function buildSoftProofSpec({
   const evalYNHalf = (cmy, kBr, nkBr) => mix(colT(cmy, tF0), colT(mulHalf(colT(cmy, tFD), kBr, nkBr), tX4));
 
   // Input + BPC + target YN & Lab
-  const inLin = reg('i', colT(`var(${input},#808080)`, tBp));
+  const inLin = loc('i', colT(`var(${input},#808080)`, tBp));
   const yT = reg('y', colT(inLin, tIn));
   const nYT = loc('ny', colT(yT, tNg));
   const labT = reg('l', toLab(inLin));
@@ -395,7 +395,7 @@ export function buildSoftProofSpec({
 
   // Lean 3-register Rational-RT Local-CIEDE2000 Whitener (0 sin, 0 exp, 0 pow7!)
   const wPre = loc('wp', col(labT, 'calc(max(1e-6,hypot(g + 1e-6,b)))', 'calc(g + 1e-6)', 'b'));
-  const wt0 = reg('w0', col(wPre, 'r', 'calc(g/r)', 'calc(b/r)'));
+  const wt0 = loc('w0', col(wPre, 'r', 'calc(g/r)', 'calc(b/r)'));
   const sC = '(1 + .02925*r)', sH = '(1 + .00975*r)';
   const rtW = loc('rw', '(-1.88*exp(-2*log(1 + 7*max(0,1 - .087*g + .996*b)))/(1 + 56900*exp(-3*log(max(1,r)))))');
   const crW = `(1 - .14*${rtW}*${rtW})`;
@@ -415,11 +415,13 @@ export function buildSoftProofSpec({
   // -------------------------------------------------------------------------
   let kBrY, nkBrY;
   const ynSolveAtK = (kCol, iters, clampTpl, tag, lastClamp = clampTpl, zeroK = false) => {
+    const keepAt = (idx) => (zeroK ? idx === iters - 1 : idx % 2 === 1 || idx === iters - 1);
     if (zeroK) {
-      let cur = reg(`${tag}0`, colT(col(yT, 'calc(r - 1)', 'calc(g - 1)', 'calc(b - 1)'), tMi));
+      let cur = loc(`${tag}0`, colT(col(yT, 'calc(r - 1)', 'calc(g - 1)', 'calc(b - 1)'), tMi));
       for (let i = 0; i < iters; i++) {
         const rH = mix(colT(cur, tF0), nYT);
-        cur = reg(`${tag}${i + 1}`, colT(mix(cur, colT(colT(rH, tMi), tSc)), tX2));
+        const next = colT(mix(cur, colT(colT(rH, tMi), tSc)), tX2);
+        cur = keepAt(i) ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next);
       }
       return cur;
     }
@@ -429,11 +431,12 @@ export function buildSoftProofSpec({
     const invS = loc(`i${tag}`, colT(colT(kCol, tIs), tBr));
     const diff0 = colT(mix(yT, col(kBr, `calc(${tKd}*r - 1)`, `calc(${tKd}*g - 1)`, `calc(${tKd}*b - 1)`)), tX2);
     const wrap = (e, clT) => (clT ? colT(e, clT) : e);
-    let cur = reg(`${tag}0`, wrap(mulVec(colT(diff0, tMi), invS), clampTpl));
+    let cur = loc(`${tag}0`, wrap(mulVec(colT(diff0, tMi), invS), clampTpl));
     for (let i = 0; i < iters; i++) {
       const rH = mix(colT(evalYNHalf(cur, kBr, nkBr), tX2), nYT);
       const d = mulVec(colT(rH, tMi), invS);
-      cur = reg(`${tag}${i + 1}`, wrap(colT(mix(cur, colT(d, tSc)), tX2), i === iters - 1 ? lastClamp : clampTpl));
+      const next = wrap(colT(mix(cur, colT(d, tSc)), tX2), i === iters - 1 ? lastClamp : clampTpl);
+      cur = keepAt(i) ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next);
     }
     return cur;
   };
@@ -489,7 +492,7 @@ export function buildSoftProofSpec({
   // -------------------------------------------------------------------------
   // Final Exact TAC Enforcement on Nominal (C, M, Y, K) & Reconstruction
   // -------------------------------------------------------------------------
-  const cmyNomRaw = reg('cn', colT(cmyCur, tTv));
+  const cmyNomRaw = loc('cn', colT(cmyCur, tTv));
   const kNom = loc('kn', colT(kCur, tTv));
   const tacPack = mix(col(cmyNomRaw, 'calc(2*(r + g + b))', '0', '0'), col(kNom, '0', 'calc(2*r)', '0'));
   const scCol = colT(col(tacPack, `clamp(0,max(0,${tacExpr} - g)/max(1e-6,r),1)`, '0', '0'), tBr);
@@ -624,11 +627,11 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
 
   const spotColor = loc('sc', 'var(--gamut-spot-color,#ff7000)');
   const baseYN = reg('by', colT(baseLin, tIn));
-  const spotYN = reg('sy', colT(spotColor, tIn));
+  const spotYN = loc('sy', colT(spotColor, tIn));
   // Manual overprint trapping (overYN = spotYN * (0.85 * baseYN + 0.15)) vs auto-ECG gamut-extending ink substitution (spotYN)
-  const overYN = reg('oy', mulVec(spotYN, col(baseYN, 'calc(.85*r + .15)', 'calc(.85*g + .15)', 'calc(.85*b + .15)')));
+  const overYN = loc('oy', mulVec(spotYN, col(baseYN, 'calc(.85*r + .15)', 'calc(.85*g + .15)', 'calc(.85*b + .15)')));
   const dSub = reg('ds', mix(spotYN, colT(baseYN, tNg)));
-  const dOver = reg('do', mix(overYN, colT(baseYN, tNg)));
+  const dOver = loc('do', mix(overYN, colT(baseYN, tNg)));
 
   const evalLin = (delta, sCol) => colT(mix(baseYN, colT(mulHalf(delta, colT(sCol, tBr)), tX4)), tP2);
   const evalSubU = (sCol, tag) => {
@@ -637,9 +640,9 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
   };
 
   const tacExpr = `clamp(.5,var(--gamut-tac,${V('dt')}),4)`;
-  const sMaxEff = reg('sm', colT(col('var(--gamut-cmyk-k)', `clamp(0,${tacExpr} - g,1)`, '0', '0'), tEf));
+  const sMaxEff = loc('sm', colT(col('var(--gamut-cmyk-k)', `clamp(0,${tacExpr} - g,1)`, '0', '0'), tEf));
 
-  let sCur = reg('s0', col(sMaxEff, '0', '0', '0'));
+  let sCur = 'color(srgb-linear 0 0 0/1)';
   for (let i = 0; i < 2; i++) {
     const u0 = loc(`u${i}`, evalSubU(sCur, `a${i}`));
     const u1 = loc(`v${i}`, evalSubU(col(sCur, 'calc(r + .02*sign(.51 - r))', '0', '0'), `b${i}`));
@@ -648,10 +651,10 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
     sCur = reg(`s${i + 1}`, col(sPack, 'clamp(0,r + sign(.51 - r)*g,b)', '0', '0'));
   }
 
-  const sManCol = reg('mf', colT(col(sCur, 'clamp(0,var(--gamut-spot,0),1)', '0', '0'), tEf));
+  const sManCol = loc('mf', colT(col(sCur, 'clamp(0,var(--gamut-spot,0),1)', '0', '0'), tEf));
   const sFlag = 'max(0,sign(var(--gamut-spot,-1) + .0001))';
-  const autoLin = reg('al', evalLin(dSub, sCur));
-  const manLin = reg('ml', evalLin(dOver, sManCol));
+  const autoLin = loc('al', evalLin(dSub, sCur));
+  const manLin = loc('ml', evalLin(dOver, sManCol));
   const ecgLin = col(mix(col(manLin, `calc(2*${sFlag}*r)`, `calc(2*${sFlag}*g)`, `calc(2*${sFlag}*b)`), col(autoLin, `calc(2*(1 - ${sFlag})*r)`, `calc(2*(1 - ${sFlag})*g)`, `calc(2*(1 - ${sFlag})*b)`)), 'r', 'g', 'b');
   const sChoice = col(mix(col(sCur, 'calc(2*r)', '0', '0'), col(sManCol, '0', 'calc(2*r)', '0')), `calc(${sFlag}*g + (1 - ${sFlag})*r)`, '0', '0');
   const ecgPaper = colT(ecgLin, tPa);
