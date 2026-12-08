@@ -17,7 +17,9 @@ export const COMPILER_EXPORTS = {
   sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers'],
   icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra'],
   spectral: ['compileSpectral', 'compileSpectral1nm'],
-  shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'filtersSvg', 'filtersCss'],
+  shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'liveShaderDaltonizeMarkup', 'filtersSvg', 'filtersCss'],
+  vite: ['gamutantVite'],
+  postcss: ['gamutantPostcss'],
 };
 
 const ENTRIES = {
@@ -37,8 +39,14 @@ const ENTRIES = {
   ].join('\n'),
   shaders: [
     `export { cssShadersCss, cssMatrixMarkup } from './modules/css-shaders.mjs';`,
-    `export { livePixelShadersCss, adaptiveGlassMarkup, chromaticGlassMarkup, liveLinearMatrixMarkup, liveAgxMarkup, liveFilmicMarkup, liveZebraMarkup, liveSoftproofMarkup, liveOogMarkup, liveIreMarkup, liveSplitMarkup } from './modules/live-pixel-shaders.mjs';`,
+    `export { livePixelShadersCss, adaptiveGlassMarkup, chromaticGlassMarkup, liveLinearMatrixMarkup, liveAgxMarkup, liveFilmicMarkup, liveZebraMarkup, liveSoftproofMarkup, liveOogMarkup, liveIreMarkup, liveSplitMarkup, liveShaderDaltonizeMarkup } from './modules/live-pixel-shaders.mjs';`,
     `export { filtersSvg, filtersCss } from './modules/filters-kit.mjs';`,
+  ].join('\n'),
+  vite: [
+    `export { gamutantVite } from './modules/vite-plugin.mjs';`,
+  ].join('\n'),
+  postcss: [
+    `export { gamutantPostcss } from './modules/postcss-plugin.mjs';`,
   ].join('\n'),
 };
 

@@ -79,8 +79,8 @@ export const REGISTRY = [
   { part: 'hct-vc', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(surround-[a-z0-9-]+|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
   { part: 'color-extract', module: 'analysis', file: 'modules/extract.mjs', more: (sheet) => ['color-extract-read', ...all(/\.gamut-(extract-(?!24\b)[a-z0-9-]+)/g)(sheet)], from: [COLOR4], checks: ['extract-check.mjs'] },
   { part: 'minde-3d', module: 'analysis', file: 'modules/gma.mjs', from: [MAPPING], fn: { args: ['--gamut-in', '--gamut-wl none'] }, checks: ['gma-parts-check.mjs'] },
-  { part: 'ciede2000-fit', module: 'analysis', file: 'modules/gma.mjs', fn: { args: ['--gamut-in'] }, checks: ['gma-parts-check.mjs'] },
-  { part: 'cam16-fit', module: 'mix', file: 'modules/gma.mjs', fn: { args: ['--gamut-in'] }, checks: ['v003-core-check.mjs'] },
+  { part: 'ciede2000-fit', module: 'analysis', file: 'modules/ciede2000-hw.mjs', fn: { args: ['--gamut-in'] }, checks: ['gma-parts-check.mjs'] },
+  { part: 'cam16-fit', module: 'mix', file: 'modules/cam16-fit-hw.mjs', fn: { args: ['--gamut-in'] }, checks: ['v003-core-check.mjs'] },
   { part: 'extract-24', module: 'analysis', file: 'modules/solve.mjs', checks: ['solve-parts-check.mjs'] },
   { part: 'apca-text', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'wcag-cvd', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-ratio none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
@@ -95,6 +95,9 @@ export const REGISTRY = [
   { part: 'relight', module: 'spaces', file: 'modules/relight.mjs', more: all(/\.gamut-(relight-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-illuminant none'], container: { '--gamut-illuminant': '--gamut-illuminant' } }, checks: ['colorimetry-parts-check.mjs'] },
   { part: 'kelvin', module: 'core', file: 'modules/kelvin.mjs', fn: { args: ['--gamut-temp none', '--gamut-duv none'] }, checks: ['colorimetry-parts-check.mjs'] },
   { part: 'cvd-sim', module: 'contrast', file: 'modules/cvd-sim.mjs', more: all(/\.gamut-(cvd-sim-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-cvd none', '--gamut-severity none'], container: { '--gamut-cvd': '--gamut-cvd' } }, checks: ['v004-api-check.mjs'] },
+  { part: 'daltonize', module: 'contrast', file: 'modules/daltonize.mjs', more: ['daltonize-protan', 'daltonize-deutan', 'daltonize-tritan'], checks: ['v007-track4-check.mjs'] },
+  { part: 'crisp', module: 'contrast', file: 'modules/daltonize.mjs', checks: ['v007-track4-check.mjs'] },
+  { part: 'ramp', module: 'contrast', file: 'modules/ramp.mjs', more: ['ramp-dark', 'ramp-light'], checks: ['v007-track4-check.mjs'] },
   { part: 'adapt', module: 'core', file: 'modules/adapt.mjs', more: all(/\.gamut-(adapt-(?:from|to)-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-from none', '--gamut-to none'], container: { '--gamut-from': '--gamut-from', '--gamut-to': '--gamut-to' } }, checks: ['v004-api-check.mjs'] },
   { part: 'hct', module: 'mix', file: 'modules/palette.mjs', from: [['2021 Google LLC', 'Ported to CSS from material-color-utilities 0.4.0 (Apache-2.0) and changed: HctSolver, Cam16', 'Apache-2.0']], fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none'], defer: true }, checks: ['v004-api-check.mjs'] },
   { part: 'delta-e', module: 'analysis', file: 'modules/metrics.mjs', fn: { out: '--gamut-de2000', args: ['--gamut-de-a', '--gamut-de-b', '--gamut-metric: de2000'], result: 'if(style(--gamut-metric: ok): var(--gamut-deok); style(--gamut-metric: 76): var(--gamut-de76); else: var(--gamut-de2000))', number: true }, checks: ['v004-api-check.mjs'] },
@@ -116,13 +119,13 @@ export const SVG_FILTERS = [
 // beside any other in any order with zero collisions. gamutant.css, the package's default entry, is the core.
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
-export const SIZE_LIMITS = { coreBrotli: 5600, coreRegisters: 22, allRegisters: 145, maxBundleBrotli: 11200 };
+export const SIZE_LIMITS = { coreBrotli: 5600, coreRegisters: 22, allRegisters: 125, maxBundleBrotli: 11000 };
 export const BUNDLES = {
   core: { file: 'gamutant.css', what: 'the core, gamut mapping, same-element target dispatch, gamut check, chroma boost, white-point adaptation, kelvin, pipelines and utilities', parts: ['fit-screen', 'screen-edge', 'pipe', 'pipe-v2', 'target-fit', 'check', 'chroma-boost', 'alpha', 'color-equal', 'light-dark', 'adapt', 'kelvin'] },
   spaces: { file: 'dist/spaces.css', what: 'color spaces, 3D LUTs, illuminant relighting, HDR tone mapping and ZCAM viewing-condition appearance', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'relight', 'lut-filmic', 'lut-cine', 'lut-kodak', 'hdr-color', 'bt2390-pq', 'hdr-tone', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'zcam', 'surround', 'dark-adapt', 'hk-match', 'cam16-vc', 'hct-vc'] },
   mix: { file: 'dist/mix.css', what: 'mixing, gradients, palettes and CAM16-UCS mapping', parts: ['fit-gradient', 'color-mix', 'color-interpolate', 'color-layers', 'palette-step', 'hct', 'cam16-fit'] },
   analysis: { file: 'dist/analysis.css', what: '3D gamut solvers, inverse paint unmixing, channel extraction and color difference', parts: ['minde-3d', 'ciede2000-fit', 'paint-unmix', 'color-extract', 'extract-24', 'delta-e'] },
-  contrast: { file: 'dist/contrast.css', what: 'readable text, wide-gamut contrast, whole-system :root token solver and 6-color 4-observer CVD palette solvers', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim', 'palette-solve', 'system'] },
+  contrast: { file: 'dist/contrast.css', what: 'readable text, wide-gamut contrast, CVD daltonization, H-K crispness, 11-step accessible ramps, whole-system :root solver and 6-color 4-observer CVD palette solvers', parts: ['readable-text', 'contrast-color', 'contrast-score', 'apca-text', 'wcag-cvd', 'theme-solve', 'brand-repair', 'cvd-sim', 'daltonize', 'crisp', 'palette-solve', 'system', 'ramp'] },
   spectral: { file: 'dist/spectral.css', what: '31-band physical spectra, metamerism, pigments and press soft-proofing', parts: ['spectral-mix', 'spectral-31', 'soft-proof'] },
 };
 export const BUNDLE_OF = Object.fromEntries(Object.entries(BUNDLES).flatMap(([k, b]) => b.parts.map((p) => [p, k])));

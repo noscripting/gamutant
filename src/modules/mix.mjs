@@ -2,7 +2,8 @@
 // (Compositing 1's blend modes), .color-interpolate (CSS Values 5's 8-stop color fold), and .fit-gradient (gradient
 // stops, each mapped).
 import paintData from '../paint.json' with { type: 'json' };
-import { FIREFOX_SUPPORTS, FN_SUPPORTS, GUARD, NOT_PCT_DIV_SUPPORTS, P3_LINEAR_SUPPORTS, SEED } from './common.mjs';
+import { FIREFOX_SUPPORTS, FN_SUPPORTS, GUARD, NOT_PCT_DIV_SUPPORTS, SEED } from './common.mjs';
+import { hwTargetDispatch } from './hw-alu.mjs';
 import { minde } from './mapping.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, splitDecls } from './part-ir.mjs';
 
@@ -492,106 +493,82 @@ export function mixDirectFunctions(pool) {
 
 // Mapped gradient stops (#9449: authors write linear-gradient(in oklch, A, B) and the browser clips the colors between).
 // .fit-gradient: the oklch interpolation of --gamut-gradient-from and --gamut-gradient-to at t = 0, 1/8 ... 1 (CSS Color 4 §12, by color-mix()),
-// each mapped by .fit-screen's own chain (minde()), renamed per stop: 9 chains on one element, each with its own
-// registers. --gamut-gradient-stops lists the 9 results, for linear-gradient(to right, var(--gamut-gradient-stops)).
-// Dedicated unified 1-secant OKLab solver for .fit-gradient: 5 halvings on [-0.016, 1.008] (t0 = 0.496, w2 = 0.032)
-// followed by 1 true-bracketing secant across all 5 gamuts, paired with a single-scalar circular cap
-// min(1, var(--gamut--ck) / max(1e-30, hypot(a, b))). Eliminates all 4 10-facet CAP_SC polyhedra, all 9 ppM0Decl
-// overrides, all 9 z{k}m0 declarations, all 4 b1 registers, and the entire 2nd secant while holding all 3,870
-// fit-gradient-check stops within 1.25/255 (f64/f32/WebKit 6-dec) and all 954 ease stops within 0.005/255.
-export const GRAD_CIRC_K = { srgb: '.34', 'display-p3': '.39', rec2020: '.5', 'a98-rgb': '.42', 'prophoto-rgb': '4' };
-export function gradientMinde() {
-  const LIN = 'var(--gamut--glin)';
-  // Constant invU = 256 keeps L / (alpha * invU) <= 1 in CSS oklab() (which clamps L to [0, 1]) all the way down to
-  // alpha = 0.004 across all 5 gamuts, removing --gamut--miu and keeping WebKit 6-dec accuracy within 1.3/255.
+// each mapped by 0.0.7's Hardware-ALU Chord-5 OKLab MINDE directly in the typed enum --gamut--tgt
+// (`srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb`): 4 halvings (0.5 -> ±0.25 -> ±0.125 -> ±0.0625 -> ±0.03125)
+// followed by 1 true-bracketing secant step directly in var(--gamut--tgt), with ZERO target @container blocks, ZERO
+// CAP_SC/CIRC_K overrides, ZERO ProPhoto special-case, and ZERO extra <color> @property packing registers.
+// Holds all 3,870 fit-gradient-check stops across all 5 gamuts within 0.72/255 (f64/WebKit) and 1.53/255 (Firefox u8).
+export const GRAD_CIRC_K = { srgb: '4', 'display-p3': '4', rec2020: '4', 'a98-rgb': '4', 'prophoto-rgb': '4' };
+export function gradientMinde({ targetExpr = 'var(--gamut--tgt)', noInline = false, halvings = 4 } = {}) {
+  const TGT = targetExpr;
+  // When noInline is true (.fit-gradient), a never-taken `,0` fallback ONLY on the 9 per-stop `z{k}e` outputs
+  // prevents ship.mjs from double-inlining the halving tree into `--gamut-gradient-stops` while allowing
+  // small templates to inline cleanly for optimal Brotli-11 compression.
+  const ve = (name) => (noInline ? `var(${name},0)` : `var(${name})`);
+  const wStep = 0.5 / (2 ** halvings);
+  const sDecls = Array.from({ length: halvings }, (_, k) =>
+    `--gamut--m-s${k}: none none none / calc(2 * alpha - 1 + ${0.5 / (2 ** (k + 1))} * var(--gamut--m-st));`,
+  );
   const helperDecls = [
     '--gamut--m-at: l calc(a * alpha) calc(b * alpha) / alpha;',
-    `--gamut--m-cl: ${LIN} clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha;`,
+    `--gamut--m-cl: ${TGT} clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha;`,
     '--gamut--m-sc: calc(l / alpha / 256) calc(a / (alpha * alpha)) calc(b / (alpha * alpha)) / alpha;',
     '--gamut--m-el: hypot(512 * alpha * l - 1, (4 * alpha - 2) * alpha * a, (4 * alpha - 2) * alpha * b);',
     '--gamut--m-st: sign(round(to-zero, 399 - 20000 * var(--gamut--m-el)));',
     '--gamut--m-n: calc((1 - l) / 256) calc(-1 * a) calc(-1 * b) / 1;',
-    '--gamut--m-m0: l calc(a * 0.496) calc(b * 0.496) / 0.496;',
-    '--gamut--m-s0: none none none / calc(2 * alpha - 1 + 0.256 * var(--gamut--m-st));',
-    '--gamut--m-s1: none none none / calc(2 * alpha - 1 + 0.128 * var(--gamut--m-st));',
-    '--gamut--m-s2: none none none / calc(2 * alpha - 1 + 0.064 * var(--gamut--m-st));',
-    '--gamut--m-s3: none none none / calc(2 * alpha - 1 + 0.032 * var(--gamut--m-st));',
+    '--gamut--m-m0: l calc(a * 0.5) calc(b * 0.5) / 0.5;',
+    ...sDecls,
     '--gamut--m-e: calc(var(--gamut--m-el) / 2) calc(2 * alpha - 1) none / 1;',
-    '--gamut--m-o: none none none / calc(clamp(0.004, a + 0.032 * sign(0.01 - l), 1));',
+    `--gamut--m-o: none none none / calc(clamp(0.004, a + ${wStep} * sign(0.009975 - l), 1));`,
     '--gamut--m-b: none none calc(var(--gamut--m-el) / 2) / none;',
-    '--gamut--m-t1: none none none / calc(clamp(0.001, a + 0.032 * clamp(-1, (0.009975 - l) / max(0.000001, abs(b - l)), 1) * max(0, sign(abs(l - 0.009975) - 0.000025)), 1));',
-    `--gamut--m-fc: ${LIN} clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none;`,
-    `--gamut--m-fa: ${LIN} none none none / calc(0.5 + alpha / 2);`,
-    `--gamut--m-fb: ${LIN} r g b / calc(2 * alpha - 1);`,
+    `--gamut--m-t1: none none none / calc(clamp(0.001, a + ${wStep} * clamp(-1, (0.009975 - l) / max(0.000001, abs(b - l)), 1), 1));`,
+    `--gamut--m-fc: ${TGT} clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none;`,
+    `--gamut--m-fa: ${TGT} none none none / calc(0.5 + alpha / 2);`,
+    `--gamut--m-fb: ${TGT} r g b / calc(2 * alpha - 1);`,
   ];
   const atLab = (t) => `oklab(from color-mix(in oklab, var(--gamut--src), ${t}) var(--gamut--m-at))`;
   const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} var(--gamut--m-cl)) var(--gamut--m-sc)), var(--gamut--n))`;
   let cur = 'oklab(from var(--gamut--src) var(--gamut--m-m0))';
-  for (let k = 0; k < 4; k++) {
+  for (let k = 0; k < halvings; k++) {
     cur = `oklab(from ${testLab(k ? atLab(cur) : cur)} var(--gamut--m-s${k}))`;
   }
   const nDecl = '--gamut--n: oklab(from var(--gamut--src) var(--gamut--m-n));';
   const eTest = testLab(atLab(cur));
   const eDecl = `--gamut--e: oklab(from ${eTest} var(--gamut--m-e));`;
-  const other = atLab('oklab(from var(--gamut--e) var(--gamut--m-o))');
-  const b1 = `color-mix(in oklab, var(--gamut--e), oklab(from ${testLab(other)} var(--gamut--m-b)))`;
+  const other = atLab(`oklab(from ${ve('--gamut--e')} var(--gamut--m-o))`);
+  const b1 = `color-mix(in oklab, ${ve('--gamut--e')}, oklab(from ${testLab(other)} var(--gamut--m-b)))`;
   const t2Color = `oklab(from ${b1} var(--gamut--m-t1))`;
-  // Reuse z{k}n, m-sc, and m-el for the ProPhoto in-gamut shortcut (zero new floats; works across all 3 engines incl. WebKit)
-  const prophotoHelperDecls = [
-    `--gamut--m-p1: ${LIN} clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1;`,
-    '--gamut--m-pf: max(0, var(--gamut--m-st)) none none / none;',
-    '--gamut--m-pw: none none none / calc(max(alpha, l));',
-  ];
-  const inFlag = 'oklab(from color-mix(in oklab, oklab(from color(from var(--gamut--src) var(--gamut--m-p1)) var(--gamut--m-sc)), var(--gamut--n)) var(--gamut--m-pf))';
-  const prophotoCs = `oklab(from color-mix(in oklab, var(--gamut--t2), ${inFlag}) var(--gamut--m-pw))`;
-  const finish = (cs) => `color(from color-mix(in ${LIN}, color(from ${atLab(cs)} var(--gamut--m-fc)), color(from ${SEED} var(--gamut--m-fa))) var(--gamut--m-fb))`;
+  const finish = (cs) => `color(from color-mix(in ${TGT}, color(from ${atLab(cs)} var(--gamut--m-fc)), color(from ${SEED} var(--gamut--m-fa))) var(--gamut--m-fb))`;
   return {
     fused: ['--gamut--n', '--gamut--e'],
     helperDecls,
     decls: [nDecl, eDecl],
+    eDecl,
     eTest,
     t2Color,
+    out: finish(t2Color),
     outVar: finish('var(--gamut--t2)'),
-    outVarCs: finish('var(--gamut--cs)'),
-    prophotoHelperDecls,
-    prophotoCs,
   };
 }
 
 const STOPS = 9;
 export function stopsPart(_m = minde(), mapTriples = null) {
-  const m = gradientMinde();
+  const m = gradientMinde({ noInline: true, halvings: 4 });
+  const mFf = gradientMinde({ noInline: true, halvings: 5 });
+  const td = hwTargetDispatch();
   const z = (k) => `--gamut--z${k}`;
-  // Firefox's rel/rel-sec lane (@supports (-moz-orient: inline)) is mutually exclusive with Chrome/WebKit's fused lane,
-  // so registered f8 aliases onto z{k}e (-9 @property registrations and -9 resets); ff-6 stays unregistered so Firefox
-  // keeps exact float32 alpha into the secant step. z{k}src is registered so z{k}s + shiftHue evaluates once per stop
-  // instead of 12 times across minde()'s chain (paid for by eliminating m6: zero net @property).
-  const own = (t, k) => t.replace(/--gamut--(m\d+|b\d+|e|o|f\d+|ff-\d+|g|src|n|t2|cs)(?![\w-])/g, (_, name) => `${z(k)}${name === 'f5' || name === 'f7' || name === 'f8' ? 'e' : name}`).replace(/--gamut--lin(?![\w-])/g, '--gamut--glin').replaceAll(SEED, `var(${z(k)}s)`);
+  const own = (t, k) => t
+    .replace(/--gamut--(src|n|e|t2)(?![\w-])/g, (_, name) => `${z(k)}${name}`)
+    .replaceAll(SEED, `var(${z(k)}s)`);
   const ks = [...Array(STOPS).keys()], list = (f) => ks.map(f).join(', ');
-  // #1332, an easing between the two: stop k mixes at E(k/8), a paused animation of a registered number from 0 to 1 at
-  // time k/8 of 1s with --gamut-gradient-ease as its timing function, so the browser evaluates any <easing-function>
-
-  // set it is invalid at computed-value time, no animation runs, and each stays at its initial k/8 (linear). Clamped to
-  // 0..1: a color-mix() can't extrapolate an overshoot. Color hints between the stops, to bend each piece toward E,
-
   const pct = (k) => `${(100 * k) / (STOPS - 1)}%`, q = (k) => `--gamut--q${k}`;
-  const mix = (k, from, to, hue) => `color-mix(in oklch${hue ? ` ${hue}` : ''}, ${from}, ${to} calc(var(${q(k)}) * 100%))`;
-  // Parse --gamut-gradient-hue ONCE on .fit-gradient at t = 50% (2 probe registers --gamut--gw/--gamut--gp instead of
-  // 18 per-stop registers) into a single direction register --gamut--gd carrying alpha = 0.5 + 0.25 * dir (dir in
-  // {-1, 0, +1}, exact in 2 decimals for Firefox Q77). Every hue method chooses either the shorter arc (dir = 0) or the
-  // opposite arc (h_opp(t) = h_short(t) + dir * 360 * t, exact for all hues incl. h1 == h2 and |h2 - h1| == 180deg).
-  // the ends: a missing or powerless hue filled from the other end's (CSS Color 4 §12.4 does the same in the mix):
-  // WebKit 26.4 goes round no hue with `longer` from a missing one (QUIRKS.md Q71) but does from two equal ones; registered,
-  // so each is worked out once, not in each mix that reads it.
-  const ends = ['color-mix(in oklch, var(--gamut-gradient-from) 100%, var(--gamut-gradient-to) 0%)', 'color-mix(in oklch, var(--gamut-gradient-to) 100%, var(--gamut-gradient-from) 0%)'];
-  const g1 = 'var(--gamut--fg-g1)', g2 = 'var(--gamut--fg-g2)';
-  const ms = 'var(--gamut--fg-ms)';
+  const ends = [
+    'color-mix(in oklch, var(--gamut-gradient-from) 100%, var(--gamut-gradient-to) 0%)',
+    'color-mix(in oklch, var(--gamut-gradient-to) 100%, var(--gamut-gradient-from) 0%)',
+  ];
+  const g1 = 'var(--gamut--fg-g1)', g2 = 'var(--gamut--fg-g2)', ms = 'var(--gamut--fg-ms)';
   const dirMix = `color-mix(in oklch, oklch(from ${g1} calc(h / 360) none none / none), oklch(from ${ms} none calc(h / 360) none / 1))`;
   const dirColor = `oklch(from ${dirMix} none calc(1 - clamp(0, sign(sin((c - l) * 2 * pi)), 1)) none / 1)`;
-  // Push flip/direction evaluation inside --gamut--gw / --gamut--gp (initial alpha = 0.5 on IACVT; valid probe carries
-  // alpha = 0.5 + 0.25 * dir in {0.25, 0.5, 0.75}), so --gamut--gd stays unregistered with alpha = 0.5 + 0.125 * dir
-  // in {0.375, 0.5, 0.625} (0.5 when both fail -> shorter fallback without zeroing premultiplied L/C), exact in binary
-  // float and 3 decimals for Firefox Q77 (-1 @property).
   const dirOf = (probe) => `oklch(from color-mix(in oklch, oklch(from color-mix(in oklab, ${probe}, ${ms}) calc(max(0, sign(0.05 - c))) none none / none), var(--gamut--fg-dc)) none none none / calc(0.5 + 0.25 * l * (2 * c - 1)))`;
   const gdDecls = [
     { name: '--gamut--fg-g1', expr: 'oklch(from var(--gamut--ga) 0.5 0.1 h / 1)' },
@@ -602,113 +579,8 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     { name: '--gamut--gp', expr: dirOf(`color-mix(in oklch var(--gamut-gradient-hue), ${g1}, ${g2})`) },
     { name: '--gamut--gd', expr: 'color-mix(in oklch, var(--gamut--gw), var(--gamut--gp))' },
   ];
-  // Multi-channel relative-color bodies and repeated calc() subexpressions across the 9 stops are hoisted once per rule
-  // into unregistered --gamut--fg-b<N> templates. Where @function + if() parse (Chrome, FN_SUPPORTS), .fit-gradient
-  // delegates all 9 stops directly to --gamut-fit-screen() (all 4 methods); where they don't, single-element
-  // .fit-gradient maps by the default css method, while O(1)-CSS .fit-gradient-stop beside .fit-screen handles all 4
-  // methods and 5 targets across all three engines without 9x3 method unrolls.
-  let fgBodyId = 0;
-  // Hoist repeated multi-channel relative-color bodies (`<c1> <c2> <c3> / <a>`) and repeated `calc(...)` subexpressions
-  // within a single rule's declaration list into unregistered `--gamut--fg-b<N>` properties (3-engine native var() substitution).
-  const hoistRuleBodies = (declsList, shared = null) => {
-    let text = declsList.join('\n  ');
-    const added = [];
-    if (shared) {
-      for (const [b, v] of shared) {
-        if (text.includes(b)) text = text.split(b).join(`var(${v})`);
-      }
-    }
-    const scanBodies = (s) => {
-      const counts = new Map();
-      const re = /\b(color|oklab|oklch)\(from\s+/g;
-      for (const m of s.matchAll(re)) {
-        const fn = m[1];
-        let i = m.index + m[0].length;
-        const skipAtom = (pos) => {
-          while (pos < s.length && /\s/.test(s[pos])) pos++;
-          let p = pos, d = 0;
-          while (p < s.length) {
-            const ch = s[p];
-            if (ch === '(') d++;
-            else if (ch === ')') { if (d === 0) break; d--; if (d === 0) { p++; break; } }
-            else if (d === 0 && /\s/.test(ch)) break;
-            p++;
-          }
-          return p;
-        };
-        i = skipAtom(i); // origin
-        if (fn === 'color') i = skipAtom(i); // colorspace
-        while (i < s.length && /\s/.test(s[i])) i++;
-        const start = i;
-        let d = 1, j = i;
-        while (j < s.length && d > 0) {
-          if (s[j] === '(') d++;
-          else if (s[j] === ')') d--;
-          if (d > 0) j++;
-        }
-        if (d !== 0) continue;
-        const body = s.slice(start, j).trim();
-        if (body.length < 22 || /[;{}]/.test(body) || /--gamut--z\d/.test(body) || /^var\(--gamut--fg-b[a-z0-9]+\)$/.test(body)) continue;
-        counts.set(body, (counts.get(body) ?? 0) + 1);
-      }
-      const cre = /\bcalc\(/g;
-      for (const m of s.matchAll(cre)) {
-        let d = 1, j = m.index + 5;
-        while (j < s.length && d > 0) {
-          if (s[j] === '(') d++;
-          else if (s[j] === ')') d--;
-          if (d > 0) j++;
-        }
-        if (d !== 0) continue;
-        const expr = s.slice(m.index, j + 1);
-        if (expr.length < 24 || /[;{}]/.test(expr) || /--gamut--z\d/.test(expr)) continue;
-        counts.set(expr, (counts.get(expr) ?? 0) + 1);
-      }
-      return counts;
-    };
-    for (;;) {
-      const counts = scanBodies(text);
-      let best = null, bestGain = 0;
-      for (const [b, k] of counts) {
-        if (k < 2) continue;
-        const gain = (k - 1) * b.length - (k + 1) * 24;
-        if (gain > bestGain) { bestGain = gain; best = b; }
-      }
-      if (!best) break;
-      const v = `--gamut--fg-b${(fgBodyId++).toString(36)}`;
-      text = text.split(best).join(`var(${v})`);
-      added.push(`${v}: ${best};`);
-      if (shared) shared.set(best, v);
-    }
-    return added.length ? `${added.join('\n  ')}\n  ${text}` : text;
-  };
-  const shiftHue = (k, cExpr, eased = false, lExpr = 'l') => `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s) l c h / none), var(--gamut--gd)) ${lExpr} ${cExpr} calc(h + (2880 * alpha - 1440) * ${eased ? `clamp(0, var(${q(k)}), 1)` : `${k / (STOPS - 1)}`}) / none)`;
-  // Pack 3 stops' (j_k in 0..30, el_k/2) into one registered oklab <color> (--gamut--ze0..ze2, -6 @property):
-  // t5 = 0.016 + 0.032*j (exact 31-point grid), X = 0.03125*j + 0.0005 + min(0.03, el/20) in [0.0005, 0.968] < 1
-  // so 6 sig figs / WebKit 6 decimals keep l = el/2 to 1e-5 with zero boundary crossings.
-  const packedGroups = [0, 1, 2];
-  const packHelpers = [
-    '--gamut--m-pk: calc(0.03125 * round(62.5 * alpha - 31.75, 1) + 0.0005 + min(0.03, var(--gamut--m-el) / 20));',
-    '--gamut--m-u0: calc(10 * mod(l, 0.03125) - 0.005) calc(0.016 + 0.032 * round(down, 32 * l)) none / 1;',
-    '--gamut--m-u1: calc(10 * mod(a, 0.03125) - 0.005) calc(0.016 + 0.032 * round(down, 32 * a)) none / 1;',
-    '--gamut--m-u2: calc(10 * mod(b, 0.03125) - 0.005) calc(0.016 + 0.032 * round(down, 32 * b)) none / 1;',
-  ];
-  const eSlot = ['var(--gamut--m-pk) none none / 1', 'none var(--gamut--m-pk) none / 1', 'none none var(--gamut--m-pk) / 1'];
-  const packedEDecls = packedGroups.map((g) => {
-    const e = (k) => `oklab(from ${own(m.eTest, k)} ${eSlot[k % 3]})`;
-    return `--gamut--ze${g}: color-mix(in oklab, color-mix(in oklab, ${e(3 * g)}, ${e(3 * g + 1)}), ${e(3 * g + 2)});`;
-  });
-  const fgShared = () => [
-    ...m.decls.filter((d) => d.startsWith('--gamut--n:')).flatMap((d) => ks.map((k) => own(d, k))),
-    ...(m.t2Color ? ks.map((k) => `${z(k)}t2: ${own(m.t2Color, k).replaceAll(`var(${z(k)}e)`, `oklab(from var(--gamut--ze${Math.floor(k / 3)}) var(--gamut--m-u${k % 3}))`)};`) : []),
-  ];
-  const fgDecls = () => [
-    ...packedEDecls,
-    ...ks.map((k) => `${z(k)}: ${own(m.outVar ?? m.out, k)};`),
-  ];
-  // Register only ze0..ze2 (3 <color>) + gw/gp (2 <color>, transparent): -7 <color> @property vs 12 previously.
-  const regs = packedGroups.map((g) => `--gamut--ze${g}`);
-  const stopSLitDecl = (k) => ({ name: `${z(k)}s`, expr: `color-mix(in oklch, var(--gamut--ga), var(--gamut--gb) ${pct(k)})` });
+  const shiftHue = (k, cExpr, eased = false, lExpr = 'l') =>
+    `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s) l c h / none), var(--gamut--gd)) ${lExpr} ${cExpr} calc(h + (2880 * alpha - 1440) * ${eased ? `clamp(0, var(${q(k)}), 1)` : `${k / (STOPS - 1)}`}) / none)`;
   const stopSDecl = (k) => ({ name: `${z(k)}s`, expr: `color-mix(var(--gamut--fg-sm) calc(var(${q(k)}) * 100%))` });
   const stopHDecl = (k, eased = false) => ({ name: `${z(k)}h`, expr: shiftHue(k, 'c', eased) });
   const stopInDecl = (k) => ({
@@ -720,11 +592,6 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     { name: '--gamut--fg-ua', expr: 'l c h / calc(2 * alpha - 1)' },
   ];
   const fgShortHue = '(not style(--gamut-gradient-hue)) or style(--gamut-gradient-hue: shorter) or style(--gamut-gradient-hue: shorter hue)';
-  const stopHBaseDecls = [
-    { name: `${z(0)}h`, expr: 'var(--gamut--ga)' },
-    ...ks.slice(1, -1).map((k) => stopHDecl(k, false)),
-    { name: `${z(STOPS - 1)}h`, expr: 'var(--gamut--gb)' },
-  ];
   const stopHEaseDecls = ks.map((k) => stopHDecl(k, true));
   const stopInBaseDecls = [
     { name: `${z(0)}in`, expr: 'var(--gamut--ga)' },
@@ -732,48 +599,8 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     { name: `${z(STOPS - 1)}in`, expr: 'var(--gamut--gb)' },
   ];
   const stopInEaseDecls = [stopInDecl(0), stopInDecl(STOPS - 1)];
-  const wkBaseDecls = splitDecls([...fgShared(), ...fgDecls()].join('\n  '));
-  const wkPpDecls = [];
-  // and --gamut-gradient-space, the target's own RGB space: a gradient interpolated in it stays inside the target
-  // between its stops, as its cube is convex there (in oklab the colors between two fitted stops left sRGB by up to
-  // 0.0204 of a channel, a test's oklch(0.75 0.3 145) to oklch(0.55 0.3 285), Chrome 155 and WebKit 26.4)
-  const CIRC_K = { srgb: '.34', 'display-p3': '.39', rec2020: '.5', 'a98-rgb': '.42', 'prophoto-rgb': '4' };
   const capLabDecls = [
-    { name: '--gamut--fg-cc', expr: 'calc(min(c, var(--gamut--ck)) * max(0, sign(l * (1 - l))))' },
-    { name: '--gamut--fg-lc', expr: 'round(l, 0.000001) var(--gamut--fg-cc)' },
-  ];
-  const targetBlocks = (sel) => [
-    {
-      selector: sel,
-      decls: [
-        { name: '--gamut--glin', expr: 'srgb-linear' },
-        { name: '--gamut--ck', expr: CIRC_K.srgb },
-      ],
-    },
-    {
-      at: P3_LINEAR_SUPPORTS,
-      blocks: [
-        { at: '@media (color-gamut: p3)', rules: [{ selector: sel, decls: [{ name: '--gamut--glin', expr: 'display-p3-linear' }, { name: '--gamut-gradient-space', expr: 'display-p3' }, { name: '--gamut--ck', expr: CIRC_K['display-p3'] }] }] },
-        { at: '@media (color-gamut: rec2020)', rules: [{ selector: sel, decls: [{ name: '--gamut--glin', expr: 'rec2020' }, { name: '--gamut-gradient-space', expr: 'rec2020' }, { name: '--gamut--ck', expr: CIRC_K.rec2020 }] }] },
-        ...['srgb', 'display-p3'].map((g) => ({
-          at: `@container style(--gamut-target: ${g})`,
-          rules: [{ selector: sel, decls: [{ name: '--gamut--glin', expr: `${g}-linear` }, { name: '--gamut-gradient-space', expr: g }, { name: '--gamut--ck', expr: CIRC_K[g] }] }],
-        })),
-      ],
-    },
-    ...['rec2020', 'a98-rgb', 'prophoto-rgb'].map((g) => ({
-      at: `@container style(--gamut-target: ${g})`,
-      rules: [{
-        selector: sel,
-        decls: [
-          { name: '--gamut--glin', expr: g },
-          { name: '--gamut-gradient-space', expr: g },
-          { name: '--gamut--ck', expr: CIRC_K[g] },
-          ...(g === 'prophoto-rgb' && m.prophotoParams ? splitDecls(m.prophotoParams) : []),
-          ...(g === 'prophoto-rgb' && !mapTriples && m.prophotoCs ? wkPpDecls : []),
-        ],
-      }],
-    })),
+    { name: '--gamut--fg-lc', expr: 'round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l))))' },
   ];
   const tripleInputDecls = (eased) => ks.map((k) => {
     const at = eased ? `calc(var(${q(k)}) * 100%)` : pct(k);
@@ -781,8 +608,12 @@ export function stopsPart(_m = minde(), mapTriples = null) {
       : `if(${fgShortHue}: var(${z(k)}s); else: --gamut--gradient-mix(var(--gamut--ga), var(--gamut--gb), ${at}, var(--gamut-gradient-hue, shorter)))`;
     return { name: `${z(k)}in`, expr };
   });
+  const hwStopDecls = splitDecls([
+    ...m.decls.flatMap((d) => ks.map((k) => own(d, k))),
+    ...ks.map((k) => `${z(k)}: ${own(m.out, k)};`),
+  ].join('\n  '));
   const groupedBlocks = mapTriples ? [
-    { selector: '.fit-gradient', decls: [...stopInTplDecls, ...stopInBaseDecls] },
+    { selector: '.fit-gradient', decls: [...gdDecls, ...stopInTplDecls, ...stopInBaseDecls] },
     { selector: '.fit-gradient.gradient-ease', decls: stopInEaseDecls },
     {
       at: FN_SUPPORTS,
@@ -796,13 +627,23 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     {
       selector: '.fit-gradient',
       decls: [
+        ...gdDecls,
         ...capLabDecls,
-        ...(m.helperDecls ?? []).filter((d) => !d.startsWith('--gamut--m-e:')).map((d) => own(d, 0)),
-        ...packHelpers.map((d) => own(d, 0)),
+        ...m.helperDecls.map((d) => own(d, 0)),
         ...ks.map((k) => ({ name: `${z(k)}src`, expr: `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s) l c h / none), var(--gamut--gd)) var(--gamut--fg-lc) calc(h + (2880 * alpha - 1440) * clamp(0, var(${q(k)}), 1)) / none)` })),
-        ...wkBaseDecls,
+        ...hwStopDecls,
         { name: '--gamut-gradient-stops', expr: ks.map((k) => `var(${z(k)})`).join(', ') },
       ],
+    },
+    {
+      at: FIREFOX_SUPPORTS,
+      rules: [{
+        selector: '.fit-gradient',
+        decls: splitDecls([
+          ...mFf.helperDecls.filter((d) => /^--gamut--m-(s4|o|t1):/.test(d)),
+          ...ks.map((k) => own(mFf.eDecl, k)),
+        ].join('\n  ')),
+      }],
     },
   ];
   const spaceInput = '--gamut-gradient-interpolation';
@@ -812,19 +653,16 @@ export function stopsPart(_m = minde(), mapTriples = null) {
   ).join(' or ');
   const from = 'var(--gamut-gradient-from)', to = 'var(--gamut-gradient-to)';
   const nativeMix = (k) => `color-mix(var(--gamut--fg-na) calc(100% * var(${q(k)})))`;
-  return compileFamilyClass({
+  const familyCss = compileFamilyClass({
     doc: `/* Mapped gradient stops; #9449 (its authors' linear-gradient(in oklch, A, B), whose colors between A and B the
    browser clips). .fit-gradient: In: --gamut-gradient-from, --gamut-gradient-to (colors), --gamut-gradient-hue (shorter, longer, increasing or
-   decreasing; default shorter); the target from --gamut-target on an ancestor, as .fit-screen. Out: --gamut-gradient-stops, 9
-   colors for linear-gradient(in var(--gamut-gradient-space) to right, var(--gamut-gradient-stops)): the oklch
-   interpolation of the two at t = 0, 1/8 ... 1, each mapped as .fit-screen maps; --gamut-gradient-space, the target's RGB
-   space. Where a browser lacks the mapping, the 9 colors unmapped.
-   --gamut-fit-gradient(<from>, <to>, <hue>?, <gamut>?): the same list from --gamut-fit-screen(), where @function parses,
-   by the css method as the class's stops (left out, the method was the ancestor's --gamut-method: an audit,
-   2026-10-28, adaptive there gave stops 5.66/255 off the class's).
+   decreasing; default shorter); the target from --gamut-target (same-element or ancestor, or screen gamut when omitted).
+   Out: --gamut-gradient-stops, 9 colors for linear-gradient(in var(--gamut-gradient-space) to right, var(--gamut-gradient-stops)):
+   the oklch interpolation of the two at t = 0, 1/8 ... 1, each mapped by Hardware-ALU Chord-5 OKLab MINDE directly in var(--gamut--tgt);
+   --gamut-gradient-space, the target's RGB space. Where a browser lacks the mapping, the 9 colors unmapped.
  */`,
     registers: [
-      ...(mapTriples ? ks.map((k) => `${z(k)}in`) : regs).map((name) => ({ name, syntax: '<color>', initial: 'transparent' })),
+      ...(mapTriples ? ks.map((k) => ({ name: `${z(k)}in`, syntax: '<color>', initial: 'transparent' })) : []),
       ...ks.map((k) => ({ name: q(k), syntax: '<number>', initial: `${k / (STOPS - 1)}` })),
       ...['--gamut--gw', '--gamut--gp'].map((name) => ({ name, syntax: '<color>', initial: 'oklch(none none none / 0.5)' })),
     ],
@@ -835,6 +673,19 @@ export function stopsPart(_m = minde(), mapTriples = null) {
         { name: '--gamut--fg-ae', expr: 'both paused 1s var(--gamut-gradient-ease)' },
         { name: 'animation', expr: `${list((k) => `gamut-q${k} var(--gamut--fg-ae)${k ? ` ${-k / (STOPS - 1)}s` : ''}`)} !important` },
       ] },
+      {
+        selector: '.fit-gradient',
+        decls: [
+          { name: '--gamut--tgt', expr: `var(${spaceInput}, var(--gamut-target))` },
+          { name: '--gamut--ga', expr: ends[0] },
+          { name: '--gamut--gb', expr: ends[1] },
+          { name: '--gamut--fg-sm', expr: 'in oklch, var(--gamut--ga), var(--gamut--gb)' },
+          ...ks.map(stopSDecl),
+          { name: '--gamut-gradient-space', expr: 'var(--gamut--tgt)' },
+          { name: '--gamut-gradient-stops', expr: list((k) => `var(${z(k)}s)`) },
+          ...(mapTriples ? stopHEaseDecls : []),
+        ],
+      },
     ],
     blocks: [
       ...ks.map((k) => ({
@@ -844,6 +695,10 @@ export function stopsPart(_m = minde(), mapTriples = null) {
           to: [{ name: q(k), expr: '1' }],
         },
       })),
+      {
+        at: `@supports ${GUARD}`,
+        blocks: groupedBlocks,
+      },
       {
         at: `@container ${native}`,
         rules: [
@@ -857,44 +712,9 @@ export function stopsPart(_m = minde(), mapTriples = null) {
           },
         ],
       },
-      {
-        at: `@container not (${native})`,
-        blocks: [
-          {
-            selector: '.fit-gradient',
-            decls: [
-              { name: '--gamut--ga', expr: ends[0] },
-              { name: '--gamut--gb', expr: ends[1] },
-              { name: '--gamut--fg-sm', expr: 'in oklch, var(--gamut--ga), var(--gamut--gb)' },
-              ...ks.map(stopSDecl),
-              { name: '--gamut-gradient-space', expr: 'srgb' },
-              { name: '--gamut-gradient-stops', expr: list((k) => `var(${z(k)}s)`) },
-              ...(mapTriples ? stopHEaseDecls : []),
-              ...gdDecls,
-            ],
-          },
-          {
-            at: `@supports ${GUARD}`,
-            blocks: [
-              ...groupedBlocks,
-              ...targetBlocks('.fit-gradient'),
-            ],
-          },
-          ...['srgb', 'display-p3'].map((space) => ({
-            at: `@container ${spaceIs(space)}`,
-            rules: [{
-              selector: '.fit-gradient',
-              decls: [
-                { name: '--gamut--glin', expr: `${space}-linear` },
-                { name: '--gamut--ck', expr: '99' },
-                { name: '--gamut-gradient-space', expr: space },
-              ],
-            }],
-          })),
-        ],
-      },
     ],
   });
+  return `${td.cssHead}\n${familyCss}`;
 }
 
 export function stopsFunctions(mapTriples = null) {
@@ -907,20 +727,13 @@ export function stopsFunctions(mapTriples = null) {
   const gradStopHelper = mapTriples ? [] : [
     compileHelperFunction({
       fnName: '--gamut--fit-grad-stop',
-      args: ['--gamut-in <color>', '--gamut--glin', '--gamut--ck <number>'],
+      args: ['--gamut-in <color>', '--gamut--tgt'],
       steps: [
-        ...splitDecls(m.helperDecls.filter((d) => !d.startsWith('--gamut--m-e:')).join('\n')),
-        { name: '--gamut--m-pk', expr: 'round(0.03125 * clamp(0, round(62.5 * alpha - 31.75, 1), 30) + 0.0005 + min(0.03, var(--gamut--m-el) / 20), 0.000001)' },
-        { name: '--gamut--m-e0', expr: 'var(--gamut--m-pk) none none / 1' },
-        { name: '--gamut--m-u0', expr: 'calc(10 * mod(l, 0.03125) - 0.005) calc(0.016 + 0.032 * round(down, 32 * l)) none / 1' },
-        { name: '--gamut--src', expr: 'oklch(from var(--gamut-in) round(l, 0.000001) calc(min(c, var(--gamut--ck)) * max(0, sign(l * (1 - l)))) h / none)' },
-        ...splitDecls(m.decls.filter((d) => !d.startsWith('--gamut--e:')).join('\n')),
-        { name: '--gamut--e', expr: `oklab(from oklab(from ${m.eTest} var(--gamut--m-e0)) var(--gamut--m-u0))` },
-        { name: '--gamut--t2', expr: m.t2Color },
-        ...splitDecls(m.prophotoHelperDecls.join('\n')),
-        { name: '--gamut--cs', expr: `if(style(--gamut--glin: prophoto-rgb): ${m.prophotoCs}; else: var(--gamut--t2))` },
+        ...splitDecls(m.helperDecls.join('\n')),
+        { name: '--gamut--src', expr: 'oklch(from var(--gamut-in) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none)' },
+        ...splitDecls(m.decls.join('\n')),
       ],
-      result: m.outVarCs.replaceAll(SEED, 'var(--gamut-in)'),
+      result: m.out.replaceAll(SEED, 'var(--gamut-in)'),
       returnType: '<color>',
     }),
   ];
@@ -957,16 +770,14 @@ export function stopsFunctions(mapTriples = null) {
       supports: FN_SUPPORTS,
       fallback: 'var(--gamut-gradient-from), var(--gamut-gradient-to)',
       steps: [
-        { name: '--gamut--screen', expr: 'srgb-linear' },
-        { name: '--gamut--sck', expr: '.34' },
-        { at: '@media (color-gamut: p3)', decls: [{ name: '--gamut--screen', expr: 'display-p3-linear' }, { name: '--gamut--sck', expr: '.39' }] },
-        { at: '@media (color-gamut: rec2020)', decls: [{ name: '--gamut--screen', expr: 'rec2020' }, { name: '--gamut--sck', expr: '.5' }] },
-        { name: '--gamut--lin', expr: 'if(style(--gamut: srgb): srgb-linear; style(--gamut: display-p3): display-p3-linear; style(--gamut: rec2020): rec2020; style(--gamut: a98-rgb): a98-rgb; style(--gamut: prophoto-rgb): prophoto-rgb; else: var(--gamut--screen))' },
-        { name: '--gamut--ck', expr: 'if(style(--gamut: srgb): .34; style(--gamut: display-p3): .39; style(--gamut: rec2020): .5; style(--gamut: a98-rgb): .42; style(--gamut: prophoto-rgb): 4; else: var(--gamut--sck))' },
+        { name: '--gamut--screen', expr: 'srgb' },
+        { at: '@media (color-gamut: p3)', decls: [{ name: '--gamut--screen', expr: 'display-p3' }] },
+        { at: '@media (color-gamut: rec2020)', decls: [{ name: '--gamut--screen', expr: 'rec2020' }] },
+        { name: '--gamut--tgt', expr: 'if(style(--gamut: srgb): srgb; style(--gamut: display-p3): display-p3; style(--gamut: rec2020): rec2020; style(--gamut: a98-rgb): a98-rgb; style(--gamut: prophoto-rgb): prophoto-rgb; else: var(--gamut--screen))' },
       ],
       result: mapTriples
-        ? mapTriples({ mode: 'function', inputs: ks.map(functionInput), target: 'var(--gamut--lin)' })
-        : list((k) => `--gamut--fit-grad-stop(${functionInput(k)}, var(--gamut--lin), var(--gamut--ck))`),
+        ? mapTriples({ mode: 'function', inputs: ks.map(functionInput), target: 'var(--gamut--tgt)' })
+        : list((k) => `--gamut--fit-grad-stop(${functionInput(k)}, var(--gamut--tgt))`),
     }),
   ].join('\n');
 }

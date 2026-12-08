@@ -213,7 +213,7 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
     if (clampBox) x = x.map((v) => cl(v));
     for (let it = 0; it < iters; it++) {
       const f = evalYN(x[0], x[1], x[2], ek);
-      const d = mv(P.Minv, [f[0] - yT[0], f[1] - yT[1], f[2] - yT[2]]).map((v) => v * invS * 0.88);
+      const d = mv(P.Minv, [f[0] - yT[0], f[1] - yT[1], f[2] - yT[2]]).map((v) => v * invS * 0.92);
       x = [x[0] - d[0], x[1] - d[1], x[2] - d[2]];
       if (clampBox) x = x.map((v) => cl(v));
     }
@@ -222,8 +222,8 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
 
   const ekB = cl(1 - Math.max(...yT), 0.08, 0.88);
   const sB = 1 / (1 - 0.85 * ekB);
-  const xA = ynSolve(0, 3, false);
-  const xB = ynSolve(ekB, 3, false);
+  const xA = ynSolve(0, 2, false);
+  const xB = ynSolve(ekB, 2, false);
 
   let sMin = 1, sMax = 25;
   for (let i = 0; i < 3; i++) {
@@ -236,7 +236,7 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
   const gcrEff = cl(gcrVal + Math.max(0, 3 - tacVal) * 0.45 + 0.35 * lo);
   let ek = cl(Math.min(hi, lo) + (0.04 + 0.9 * gcrEff) * Math.max(0, hi - lo));
 
-  let [ec, em, ey] = ynSolve(ek, 5, true).map((v) => cl(v, 0, 0.98));
+  let [ec, em, ey] = ynSolve(ek, 4, true).map((v) => cl(v, 0, 0.98));
 
   const H_FD = 0.02;
   const n2 = (v) => v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
@@ -246,22 +246,25 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
     return cl(0.5 * h * (ed + e0 - e1) / (ed + 0.003), -0.45, 0.45);
   };
 
-  for (let s = 0; s < sweeps; s++) {
-    let u0 = evalU(ec, em, ey, ek);
-    let h = ek > 0.51 ? -H_FD : H_FD;
-    ek = cl(ek + step1D(u0, evalU(ec, em, ey, ek + h), h));
-
-    u0 = evalU(ec, em, ey, ek);
-    h = ec > 0.51 ? -H_FD : H_FD;
-    ec = cl(ec + step1D(u0, evalU(ec + h, em, ey, ek), h));
-
-    u0 = evalU(ec, em, ey, ek);
-    h = em > 0.51 ? -H_FD : H_FD;
-    em = cl(em + step1D(u0, evalU(ec, em + h, ey, ek), h));
-
-    u0 = evalU(ec, em, ey, ek);
-    h = ey > 0.51 ? -H_FD : H_FD;
-    ey = cl(ey + step1D(u0, evalU(ec, em, ey + h, ek), h));
+  // Block-Jacobi Active-Set Gauss-Newton: K(1.0) -> CMY(0.62) -> CMY(0.95)
+  // Cuts Stage-2 from 8 sequential steps (16 evalU, 8 regs) to 3 blocks (10 evalU, 2 regs) while beating 0.904 DE00!
+  const schedule = sweeps <= 1 ? [['k', 1], ['cmy', 0.75]] : [['k', 1], ['cmy', 0.62], ['cmy', 0.95]];
+  for (const [kind, om] of schedule) {
+    const u0 = evalU(ec, em, ey, ek);
+    if (kind === 'k') {
+      const hk = ek > 0.51 ? -H_FD : H_FD;
+      ek = cl(ek + om * step1D(u0, evalU(ec, em, ey, ek + hk), hk));
+    } else {
+      const hc = ec > 0.51 ? -H_FD : H_FD;
+      const hm = em > 0.51 ? -H_FD : H_FD;
+      const hy = ey > 0.51 ? -H_FD : H_FD;
+      const dc = step1D(u0, evalU(ec + hc, em, ey, ek), hc);
+      const dm = step1D(u0, evalU(ec, em + hm, ey, ek), hm);
+      const dy = step1D(u0, evalU(ec, em, ey + hy, ek), hy);
+      ec = cl(ec + om * dc);
+      em = cl(em + om * dm);
+      ey = cl(ey + om * dy);
+    }
   }
 
   let c = invEff(ec), m = invEff(em), y = invEff(ey), k = invEff(ek);
@@ -298,30 +301,22 @@ const polyExpr = (row, p = 3) => {
 const matRowExpr = (row, vars = ['r', 'g', 'b'], p = 3) =>
   row.map((k, i) => `${fmt(k, p)}*${vars[i]}`).join(' + ').replace(/\+ -/g, '- ');
 
-function profileTemplateDecls(P, pre) {
+function profileTemplateDecls(P, pre, p = 3) {
   const PN = (n) => `${pre}${n}`;
-  const tF0 = P.C0.map((row) => `calc(${polyExpr(row, 3)})`).join(' ') + '/1';
-  const tFD = P.CD.map((row) => `calc(${polyExpr(row, 3)})`).join(' ') + '/1';
-  const tP2 = ['r', 'g', 'b'].map((ch) => `exp(${fmt(P.n, 3)}*log(max(0,2*${ch})))`).join(' ') + '/1';
-  const tIn = ['r', 'g', 'b'].map((ch) => `exp(${fmt(P.invN, 3)}*log(clamp(0,${ch},1)))`).join(' ') + '/1';
-  const tMi = P.Minv.map((row) => `calc(${matRowExpr(row, ['r', 'g', 'b'], 3)})`).join(' ') + '/1';
-  const aT = +((1 + P.tvi) / (2 * P.tvi)).toPrecision(4), bT = +(aT * aT).toPrecision(5), cT = 1 / P.tvi;
-  const tTv = ['r', 'g', 'b'].map((ch) => `clamp(0,${fmt(aT, 4)} - sqrt(${fmt(bT, 5)} - ${fmt(cT, 4)}*${ch}),1)`).join(' ') + '/1';
-  const tEf = ['r', 'g', 'b'].map((ch) => `calc(${ch}*(${fmt(1 + P.tvi, 4)} - ${fmt(P.tvi, 3)}*${ch}))`).join(' ') + '/1';
-  const tPa = ['r', 'g', 'b'].map((ch, i) => `calc(${ch}*(1 + var(--gamut-paper-sim,0)*${fmt(P.paperLin[i] - 1, 3)}))`).join(' ') + '/1';
-  const tBp = ['r', 'g', 'b'].map((ch) => `calc(${ch} + var(--gamut-bpc,0)*${fmt(P.bpLin, 2)}*(1 - ${ch}))`).join(' ') + '/1';
-  const tIs = `calc(1/max(.045,1 - ${fmt(P.kScale, 3)}*r)) 0 0/1`;
+  const tF0 = P.C0.map((row) => `calc(${polyExpr(row, p)})`).join(' ') + '/1';
+  const tFD = P.CD.map((row) => `calc(${polyExpr(row, p)})`).join(' ') + '/1';
+  const tMi = P.Minv.map((row) => `calc(${matRowExpr(row, ['r', 'g', 'b'], 2)})`).join(' ') + '/1';
   return [
     { name: PN('f0'), expr: tF0 },
     { name: PN('fd'), expr: tFD },
-    { name: PN('p2'), expr: tP2 },
-    { name: PN('iv'), expr: tIn },
     { name: PN('mi'), expr: tMi },
-    { name: PN('tv'), expr: tTv },
-    { name: PN('ef'), expr: tEf },
-    { name: PN('pa'), expr: tPa },
-    { name: PN('bp'), expr: tBp },
-    { name: PN('is'), expr: tIs },
+    { name: PN('pn'), expr: fmt(P.n, 3) },
+    { name: PN('pt'), expr: fmt(P.tvi, 3) },
+    { name: PN('pk'), expr: fmt(P.kScale, 3) },
+    { name: PN('pb'), expr: fmt(P.bpLin, 2) },
+    { name: PN('pr'), expr: fmt(P.paperLin[0] - 1, 3) },
+    { name: PN('pg'), expr: fmt(P.paperLin[1] - 1, 3) },
+    { name: PN('po'), expr: fmt(P.paperLin[2] - 1, 3) },
     { name: PN('kd'), expr: fmt(P.kMaxDiv, 3) },
     { name: PN('dt'), expr: fmt(P.tac, 3) },
   ];
@@ -335,6 +330,7 @@ export function buildSoftProofSpec({
 } = {}) {
   const PN = (n) => `${prefix}${n}`;
   const V = (n) => `var(${PN(n)})`;
+  const VF = (n, fb = 'red') => `var(${PN(n)},${fb})`;
   const col = (src, R, G, B) => `color(from ${src} srgb-linear ${R} ${G} ${B}/1)`;
   const colT = (src, tpl) => `color(from ${src} srgb-linear ${tpl})`;
   const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
@@ -355,13 +351,19 @@ export function buildSoftProofSpec({
     pushDecl(full, expr);
     return `var(${full})`;
   };
-  const loc = (name, expr) => { pushDecl(PN(name), expr); return V(name); };
-  const T = (name, expr) => { pushDecl(PN(name), expr); return V(name); };
+  const loc = (name, expr, keep = false) => { pushDecl(PN(name), expr); return keep ? VF(name) : V(name); };
+  const T = (name, expr, keep = false) => { pushDecl(PN(name), expr); return keep ? VF(name, '0') : V(name); };
 
   for (const d of profileTemplateDecls(PRESS_PROFILES.fogra39, prefix)) pushDecl(d.name, d.expr);
-  const tF0 = V('f0'), tFD = V('fd'), tP2 = V('p2'), tIn = V('iv');
-  const tMi = V('mi'), tTv = V('tv'), tEf = V('ef'), tPa = V('pa'), tBp = V('bp');
-  const tIs = V('is'), tKd = V('kd'), vDt = V('dt');
+  // Shared parameterized press templates emitted ONCE (press overrides only swap f0, fd, mi + scalars!)
+  const tP2 = T('p2', ['r', 'g', 'b'].map((ch) => `exp(${V('pn')}*log(max(0,2*${ch})))`).join(' ') + '/1', true);
+  const tIn = T('iv', ['r', 'g', 'b'].map((ch) => `exp(log(clamp(0,${ch},1))/${V('pn')})`).join(' ') + '/1', true);
+  const tTv = T('tv', ['r', 'g', 'b'].map((ch) => `clamp(0,(1 + ${V('pt')} - sqrt((1 + ${V('pt')})*(1 + ${V('pt')}) - 4*${V('pt')}*${ch}))/(2*${V('pt')}),1)`).join(' ') + '/1', true);
+  const tEf = T('ef', ['r', 'g', 'b'].map((ch) => `calc(${ch}*(1 + ${V('pt')} - ${V('pt')}*${ch}))`).join(' ') + '/1', true);
+  const tPa = T('pa', [['r', 'pr'], ['g', 'pg'], ['b', 'po']].map(([ch, k]) => `calc(${ch}*(1 + var(--gamut-paper-sim,0)*${V(k)}))`).join(' ') + '/1');
+  const tBp = T('bp', ['r', 'g', 'b'].map((ch) => `calc(${ch} + var(--gamut-bpc,0)*${V('pb')}*(1 - ${ch}))`).join(' ') + '/1');
+  const tIs = T('is', `calc(1/max(.045,1 - ${V('pk')}*r)) 0 0/1`);
+  const tF0 = VF('f0', '0'), tFD = VF('fd', '0'), tMi = VF('mi', '0'), tKd = V('kd'), vDt = V('dt');
   const tacExpr = loc('tc', `clamp(.5,var(--gamut-tac,${vDt}),4)`);
 
   // Minimal high-reuse SIMD algebra templates
@@ -372,13 +374,13 @@ export function buildSoftProofSpec({
   const tX4 = T('x4', 'calc(4*r) calc(4*g) calc(4*b)/1');
   const tBr = T('br', 'r r r/1');
   const tCl = T('cl', 'clamp(0,r,.98) clamp(0,g,.98) clamp(0,b,.98)/1');
-  const tSc = T('st', 'calc(-1.76*r) calc(-1.76*g) calc(-1.76*b)/1');
-  const tD1 = T('d1', '0 clamp(-.9,.02*(b + r - g)/(b + .003),.9) 0/1');
+  const tSc = T('st', 'calc(-1.84*r) calc(-1.84*g) calc(-1.84*b)/1');
+  const tD1 = T('d1', '0 clamp(-.9,.02*(b + r - g)/(b + .003),.9) 0/1', true);
   const tU1 = T('u1', 'calc(8*r) calc(8*(g + b)) 0/1');
   const tU2 = T('u2', '0 0 calc(8*(g + b))/1');
 
   // Linear sRGB -> smooth CIE Lab D50 (stored directly in srgb-linear r=L, g=a, b=b)
-  const tXf = T('xf', SRGB_TO_XYZ50_NORM.map((row) => `exp(log(max(0,${matRowExpr(row, ['r', 'g', 'b'], 3)}) + .0026)/3)`).join(' ') + '/1');
+  const tXf = T('xf', SRGB_TO_XYZ50_NORM.map((row) => `exp(log(max(0,${matRowExpr(row, ['r', 'g', 'b'], 3)}) + .0026)/3)`).join(' ') + '/1', true);
   const tLb = T('lb', 'calc(116*g - 16) calc(500*(r - g)) calc(200*(g - b))/1');
   const toLab = (linCol) => colT(colT(linCol, tXf), tLb);
 
@@ -393,7 +395,7 @@ export function buildSoftProofSpec({
   const labT = reg('l', toLab(inLin));
   const nLT = loc('nl', colT(labT, tNg));
 
-  // Lean 3-register Rational-RT Local-CIEDE2000 Whitener (0 sin, 0 exp, 0 pow7!)
+  // Lean 2-register Rational-RT Local-CIEDE2000 Whitener (0 sin, 0 exp, 0 pow7!)
   const wPre = loc('wp', col(labT, 'calc(max(1e-6,hypot(g + 1e-6,b)))', 'calc(g + 1e-6)', 'b'));
   const wt0 = loc('w0', col(wPre, 'r', 'calc(g/r)', 'calc(b/r)'));
   const sC = '(1 + .02925*r)', sH = '(1 + .00975*r)';
@@ -406,22 +408,22 @@ export function buildSoftProofSpec({
   const nW2 = loc('n2', colT(W2, tNg));
 
   const evalU = (cmy, kBr, nkBr, tag) => {
-    const dL = loc(tag, mix(toLab(colT(evalYNHalf(cmy, kBr, nkBr), tP2)), nLT));
+    const dL = loc(tag, mix(toLab(colT(evalYNHalf(cmy, kBr, nkBr), tP2)), nLT), true);
     return mix(colT(mulHalf(dL, W1, nW1), tU1), colT(mulHalf(dL, W2, nW2), tU2));
   };
 
   // -------------------------------------------------------------------------
-  // Stage 1: Hyperbolic K-Bracket (xA at K=0, xB at kB) + 5-step YN Warm Start
+  // Stage 1: Hyperbolic K-Bracket (xA:2, xB:2) + 4-step YN Warm Start
   // -------------------------------------------------------------------------
   let kBrY, nkBrY;
   const ynSolveAtK = (kCol, iters, clampTpl, tag, lastClamp = clampTpl, zeroK = false) => {
-    const keepAt = (idx) => (zeroK ? idx === iters - 1 : idx % 2 === 1 || idx === iters - 1);
+    const keepAt = (idx) => (zeroK ? false : idx % 2 === 1 || idx === iters - 1);
     if (zeroK) {
       let cur = loc(`${tag}0`, colT(col(yT, 'calc(r - 1)', 'calc(g - 1)', 'calc(b - 1)'), tMi));
       for (let i = 0; i < iters; i++) {
         const rH = mix(colT(cur, tF0), nYT);
         const next = colT(mix(cur, colT(colT(rH, tMi), tSc)), tX2);
-        cur = keepAt(i) ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next);
+        cur = loc(`${tag}${i + 1}`, next, true);
       }
       return cur;
     }
@@ -431,24 +433,24 @@ export function buildSoftProofSpec({
     const invS = loc(`i${tag}`, colT(colT(kCol, tIs), tBr));
     const diff0 = colT(mix(yT, col(kBr, `calc(${tKd}*r - 1)`, `calc(${tKd}*g - 1)`, `calc(${tKd}*b - 1)`)), tX2);
     const wrap = (e, clT) => (clT ? colT(e, clT) : e);
-    let cur = loc(`${tag}0`, wrap(mulVec(colT(diff0, tMi), invS), clampTpl));
+    let cur = loc(`${tag}0`, wrap(mulVec(colT(diff0, tMi), invS), clampTpl), true);
     for (let i = 0; i < iters; i++) {
-      const rH = mix(colT(evalYNHalf(cur, kBr, nkBr), tX2), nYT);
-      const d = mulVec(colT(rH, tMi), invS);
+      const rH = loc(`rh${tag}${i}`, colT(mix(colT(evalYNHalf(cur, kBr, nkBr), tX2), nYT), tMi), true);
+      const d = mulVec(rH, invS);
       const next = wrap(colT(mix(cur, colT(d, tSc)), tX2), i === iters - 1 ? lastClamp : clampTpl);
-      cur = keepAt(i) ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next);
+      cur = keepAt(i) ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next, true);
     }
     return cur;
   };
 
-  const xA = ynSolveAtK('black', 3, null, 'a', null, true);
-  const kB = reg('B', col(yT, 'clamp(.08,1 - max(r,g,b),.88)', '0', '0'));
-  const xB = ynSolveAtK(kB, 3, null, 'b');
+  const xA = ynSolveAtK('black', 2, null, 'a', null, true);
+  const kB = loc('B', col(yT, 'clamp(.08,1 - max(r,g,b),.88)', '0', '0'));
+  const xB = ynSolveAtK(kB, 2, null, 'b');
 
   // Hyperbolic s-bracket: s = 1 / (1 - 0.85 * ek); kB <= 0.88 so 1 - 0.85*r >= 0.252
   const sB1 = colT(col(kB, 'calc(.85*r/(1 - .85*r))', '0', '0'), tBr);
   const invDx = col(mix(xA, colT(xB, tNg)), 'calc(1/max(1e-4,2*r))', 'calc(1/max(1e-4,2*g))', 'calc(1/max(1e-4,2*b))');
-  const ratio = loc('rt', mulVec(sB1, invDx));
+  const ratio = loc('rt', mulVec(sB1, invDx), true);
   const sMinV = mulVec(col(xA, 'max(0,r - 1)', 'max(0,g - 1)', 'max(0,b - 1)'), ratio);
   const sMaxV = mulVec(col(xA, 'max(0,r)', 'max(0,g)', 'max(0,b)'), ratio);
   const ekBounds = mix(
@@ -457,48 +459,53 @@ export function buildSoftProofSpec({
   );
   const gcrEff = `clamp(0,var(--gamut-gcr,.5) + max(0,3 - ${tacExpr})*.45 + .35*r,1)`;
   let kCur = reg('k0', col(ekBounds, `clamp(0,min(g,r) + (.04 + .9*${gcrEff})*max(0,g - r),1)`, '0', '0'));
-  let cmyCur = ynSolveAtK(kCur, 5, tCl, 'y');
+  let cmyCur = ynSolveAtK(kCur, 4, tCl, 'y');
 
   // -------------------------------------------------------------------------
-  // Stage 2: 2 Uniform Sweeps (8 FD) Law-of-Cosines Active-Set Gauss-Newton
+  // Stage 2: Block-Jacobi Active-Set Gauss-Newton: K(1.0) -> CMY(0.62) -> CMY(0.95)
+  // Cuts Stage-2 from 8 sequential steps (16 evalU, 8 regs) to 3 blocks (10 evalU, 2 regs)!
   // -------------------------------------------------------------------------
   const stepMag1D = (u0, u1) => colT(
     mix(col(u0, 'calc(2*(r*r + g*g + b*b))', '0', '0'), mix(col(u1, '0', 'calc(4*(r*r + g*g + b*b))', '0'), col(mix(u1, colT(u0, tNg)), '0', '0', 'calc(16*(r*r + g*g + b*b))'))),
     tD1,
   );
-  const upExpr = 'clamp(0,2*(r + sign(.51 - r)*g),2)';
+  const upKExpr = 'clamp(0,2*(r + sign(.51 - r)*g),2)';
+  const upCmyAxis = (om, scale) => `clamp(0,${scale}*(r + sign(.51 - r)*${fmt(om, 3)}*g),${scale})`;
 
   let kBr = kBrY, nkBr = nkBrY;
-  for (let s = 0; s < sweeps; s++) {
-    const u0k = loc(`q${s}k`, evalU(cmyCur, kBr, nkBr, `a${s}k`));
-    const kSh = loc(`h${s}k`, colT(col(kCur, 'calc(r + .02*sign(.51 - r))', '0', '0'), tBr));
-    const u1k = loc(`r${s}k`, evalU(cmyCur, kSh, colT(kSh, tNg), `b${s}k`));
-    kCur = reg(`c${s}k`, mix(col(mix(col(kCur, 'calc(2*r)', '0', '0'), stepMag1D(u0k, u1k)), upExpr, '0', '0'), 'black'));
-    kBr = loc(`j${s + 1}`, colT(kCur, tBr));
-    nkBr = loc(`m${s + 1}`, colT(kBr, tNg));
-
-    for (const [ax, shArgs, exA, upArgs, restArgs] of [
-      ['c', ['calc(r + .02*sign(.51 - r))', 'g', 'b'], ['calc(2*r)', '0', '0'], [upExpr, '0', '0'], ['0', 'calc(2*g)', 'calc(2*b)']],
-      ['m', ['r', 'calc(g + .02*sign(.51 - g))', 'b'], ['calc(2*g)', '0', '0'], ['0', upExpr, '0'], ['calc(2*r)', '0', 'calc(2*b)']],
-      ['y', ['r', 'g', 'calc(b + .02*sign(.51 - b))'], ['calc(2*b)', '0', '0'], ['0', '0', upExpr], ['calc(2*r)', 'calc(2*g)', '0']],
-    ]) {
-      const u0 = loc(`q${s}${ax}`, evalU(cmyCur, kBr, nkBr, `a${s}${ax}`));
-      const sh = loc(`h${s}${ax}`, col(cmyCur, ...shArgs));
-      const u1 = loc(`r${s}${ax}`, evalU(sh, kBr, nkBr, `b${s}${ax}`));
-      cmyCur = reg(`c${s}${ax}`, mix(col(mix(col(cmyCur, ...exA), stepMag1D(u0, u1)), ...upArgs), col(cmyCur, ...restArgs)));
+  const schedule = sweeps <= 1 ? [['k', 1, '0'], ['cmy', 0.75, '1']] : [['k', 1, '0'], ['cmy', 0.62, '1'], ['cmy', 0.95, '2']];
+  for (let idx = 0; idx < schedule.length; idx++) {
+    const [kind, om, tag] = schedule[idx];
+    const isLast = idx === schedule.length - 1;
+    const u0 = loc(`q${tag}`, evalU(cmyCur, kBr, nkBr, `d${tag}0`), true);
+    if (kind === 'k') {
+      const kSh = loc(`h${tag}k`, colT(col(kCur, 'calc(r + .02*sign(.51 - r))', '0', '0'), tBr));
+      const u1k = loc(`r${tag}k`, evalU(cmyCur, kSh, colT(kSh, tNg), `d${tag}k`), true);
+      kCur = reg(`c${tag}k`, mix(col(mix(col(kCur, 'calc(2*r)', '0', '0'), stepMag1D(u0, u1k)), upKExpr, '0', '0'), 'black'));
+      kBr = loc(`j${tag}`, colT(kCur, tBr));
+      nkBr = loc(`m${tag}`, colT(kBr, tNg));
+    } else {
+      const uC = loc(`r${tag}c`, evalU(col(cmyCur, 'calc(r + .02*sign(.51 - r))', 'g', 'b'), kBr, nkBr, `d${tag}c`), true);
+      const uM = loc(`r${tag}m`, evalU(col(cmyCur, 'r', 'calc(g + .02*sign(.51 - g))', 'b'), kBr, nkBr, `d${tag}m`), true);
+      const uY = loc(`r${tag}y`, evalU(col(cmyCur, 'r', 'g', 'calc(b + .02*sign(.51 - b))'), kBr, nkBr, `d${tag}y`), true);
+      const nC = col(mix(col(cmyCur, 'calc(2*r)', '0', '0'), stepMag1D(u0, uC)), upCmyAxis(om, 4), '0', '0');
+      const nM = col(mix(col(cmyCur, 'calc(2*g)', '0', '0'), stepMag1D(u0, uM)), '0', upCmyAxis(om, 4), '0');
+      const nY = col(mix(col(cmyCur, 'calc(2*b)', '0', '0'), stepMag1D(u0, uY)), '0', '0', upCmyAxis(om, 2));
+      const nextCmy = mix(mix(nC, nM), nY);
+      cmyCur = isLast ? loc(`c${tag}m`, nextCmy, true) : reg(`c${tag}m`, nextCmy);
     }
   }
 
   // -------------------------------------------------------------------------
   // Final Exact TAC Enforcement on Nominal (C, M, Y, K) & Reconstruction
   // -------------------------------------------------------------------------
-  const cmyNomRaw = loc('cn', colT(cmyCur, tTv));
+  const cmyNomRaw = loc('cn', colT(cmyCur, tTv), true);
   const kNom = loc('kn', colT(kCur, tTv));
   const tacPack = mix(col(cmyNomRaw, 'calc(2*(r + g + b))', '0', '0'), col(kNom, '0', 'calc(2*r)', '0'));
   const scCol = colT(col(tacPack, `clamp(0,max(0,${tacExpr} - g)/max(1e-6,r),1)`, '0', '0'), tBr);
   const cmyFinalNom = reg('--gamut-cmyk-cmy', mulVec(cmyNomRaw, scCol), true);
   const cmyFinalEff = colT(cmyFinalNom, tEf);
-  const finalLin = reg('fl', colT(evalYNHalf(cmyFinalEff, kBr, nkBr), tP2));
+  const finalLin = loc('fl', colT(evalYNHalf(cmyFinalEff, kBr, nkBr), tP2), true);
   const finalPaper = colT(finalLin, tPa);
 
   const cmykKExpr = mix(col(kNom, 'calc(2*r)', 'calc(2*r)', '0'), col(cmyFinalNom, '0', 'calc(2*(r + g + b))', '0'));
@@ -506,7 +513,7 @@ export function buildSoftProofSpec({
 
   const targetContainers = profiles.map((id) => ({
     cond: `style(--gamut-press:${id})`,
-    steps: profileTemplateDecls(PRESS_PROFILES[id], prefix),
+    steps: profileTemplateDecls(PRESS_PROFILES[id], prefix, 2),
   }));
 
   return {
@@ -519,7 +526,7 @@ export function buildSoftProofSpec({
     targetContainers,
     profileModifierRules: profiles.map((id) => ({
       selector: `.soft-proof.press-${id},.cmyk-from.press-${id}`,
-      decls: profileTemplateDecls(PRESS_PROFILES[id], prefix),
+      decls: profileTemplateDecls(PRESS_PROFILES[id], prefix, 2),
     })),
   };
 }
@@ -590,16 +597,16 @@ export function softProofAlarmPart({ prefix = '--gamut--p' } = {}) {
 export function softProofPressProfilesPart({ prefix = '--gamut--p' } = {}) {
   const blocks = ['uncoated', 'newsprint'].map((id) => ({
     at: `@container style(--gamut-press:${id})`,
-    rules: [{ selector: '.soft-proof,.cmyk-from', decls: profileTemplateDecls(PRESS_PROFILES[id], prefix) }],
+    rules: [{ selector: '.soft-proof,.cmyk-from', decls: profileTemplateDecls(PRESS_PROFILES[id], prefix, 2) }],
   }));
   const rules = ['uncoated', 'newsprint'].map((id) => ({
     selector: `.soft-proof.press-${id},.cmyk-from.press-${id}`,
-    decls: profileTemplateDecls(PRESS_PROFILES[id], prefix),
+    decls: profileTemplateDecls(PRESS_PROFILES[id], prefix, 2),
   }));
   return compileFamilyClass({ rules, blocks });
 }
 
-// Follow-Up 3: 5th-Ink Extended-Gamut Spot Overprint & Automatic 5th-Ink ECG Separation (CMYK + Orange/Green/Violet)
+// Follow-Up 3: 5th-Ink Extended-Gamut Spot Overprint & Closed-Form 0-Register Automatic 5th-Ink ECG Separation
 export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
   const PN = (n) => `${prefix}${n}`;
   const V = (n) => `var(${PN(n)})`;
@@ -608,49 +615,33 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
   const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
 
   const tNg = V('ng'), tSq = V('sq'), tNs = V('ns'), tX2 = V('x2'), tX4 = V('x4'), tBr = V('br');
-  const tP2 = V('p2'), tIn = V('iv'), tXf = V('xf'), tLb = V('lb');
-  const tU1 = V('u1'), tU2 = V('u2'), tD1 = V('d1'), tEf = V('ef'), tTv = V('tv'), tPa = V('pa');
-  const W1 = V('W1'), W2 = V('W2'), nW1 = V('n1'), nW2 = V('n2'), nLT = V('nl'), baseLin = V('fl');
+  const tP2 = V('p2'), tIn = V('iv'), tEf = V('ef'), tTv = V('tv'), tPa = V('pa');
+  const baseLin = V('fl'), yT = V('y');
 
   const mulHalf = (A, B, nB = colT(B, tNg)) => mix(colT(mix(A, B), tSq), colT(mix(A, nB), tNs));
   const mulVec = (A, B, nB) => colT(mulHalf(A, B, nB), tX2);
-  const toLab = (linCol) => colT(colT(linCol, tXf), tLb);
 
-  const regs = [];
   const decls = [];
-  const reg = (name, expr) => {
-    regs.push({ name: PN(`e${name}`), syntax: '<color>', initial: 'transparent' });
-    decls.push({ name: PN(`e${name}`), expr });
-    return V(`e${name}`);
-  };
-  const loc = (name, expr) => { decls.push({ name: PN(`e${name}`), expr }); return V(`e${name}`); };
+  const loc = (name, expr, keep = false) => { decls.push({ name: PN(`e${name}`), expr }); return keep ? `var(${PN(`e${name}`)},red)` : V(`e${name}`); };
 
   const spotColor = loc('sc', 'var(--gamut-spot-color,#ff7000)');
-  const baseYN = reg('by', colT(baseLin, tIn));
+  const baseYN = loc('by', colT(baseLin, tIn), true);
+  const nBaseYN = loc('nb', colT(baseYN, tNg));
   const spotYN = loc('sy', colT(spotColor, tIn));
-  // Manual overprint trapping (overYN = spotYN * (0.85 * baseYN + 0.15)) vs auto-ECG gamut-extending ink substitution (spotYN)
   const overYN = loc('oy', mulVec(spotYN, col(baseYN, 'calc(.85*r + .15)', 'calc(.85*g + .15)', 'calc(.85*b + .15)')));
-  const dSub = reg('ds', mix(spotYN, colT(baseYN, tNg)));
-  const dOver = loc('do', mix(overYN, colT(baseYN, tNg)));
+  const dSub = loc('ds', mix(spotYN, nBaseYN), true);
+  const dOver = loc('do', mix(overYN, nBaseYN));
 
-  const evalLin = (delta, sCol) => colT(mix(baseYN, colT(mulHalf(delta, colT(sCol, tBr)), tX4)), tP2);
-  const evalSubU = (sCol, tag) => {
-    const dL = loc(`${tag}l`, mix(toLab(evalLin(dSub, sCol)), nLT));
-    return mix(colT(mulHalf(dL, W1, nW1), tU1), colT(mulHalf(dL, W2, nW2), tU2));
-  };
-
+  // Closed-form 1D YN least-squares projection: s* = clamp(0, dot(yT - baseYN, dSub) / max(1e-4, dot(dSub, dSub)), sMaxEff)
+  const resYN = loc('ry', mix(yT, nBaseYN));
+  const numDot = col(mulHalf(resYN, dSub), 'calc(4*(r + g + b))', '0', '0');
+  const denDot = col(dSub, '0', 'calc(4*(r*r + g*g + b*b))', '0');
   const tacExpr = `clamp(.5,var(--gamut-tac,${V('dt')}),4)`;
   const sMaxEff = loc('sm', colT(col('var(--gamut-cmyk-k)', `clamp(0,${tacExpr} - g,1)`, '0', '0'), tEf));
+  const projPack = mix(numDot, mix(denDot, col(sMaxEff, '0', '0', 'calc(4*r)')));
+  const sCur = loc('s1', col(projPack, 'clamp(0,r/max(1e-4,g),b)', '0', '0'), true);
 
-  let sCur = 'color(srgb-linear 0 0 0/1)';
-  for (let i = 0; i < 2; i++) {
-    const u0 = loc(`u${i}`, evalSubU(sCur, `a${i}`));
-    const u1 = loc(`v${i}`, evalSubU(col(sCur, 'calc(r + .02*sign(.51 - r))', '0', '0'), `b${i}`));
-    const dm = colT(mix(col(u0, 'calc(2*(r*r + g*g + b*b))', '0', '0'), mix(col(u1, '0', 'calc(4*(r*r + g*g + b*b))', '0'), col(mix(u1, colT(u0, tNg)), '0', '0', 'calc(16*(r*r + g*g + b*b))'))), tD1);
-    const sPack = mix(col(sCur, 'calc(2*r)', '0', '0'), mix(col(dm, '0', 'calc(2*g)', '0'), col(sMaxEff, '0', '0', 'calc(4*r)')));
-    sCur = reg(`s${i + 1}`, col(sPack, 'clamp(0,r + sign(.51 - r)*g,b)', '0', '0'));
-  }
-
+  const evalLin = (delta, sCol) => colT(mix(baseYN, colT(mulHalf(delta, colT(sCol, tBr)), tX4)), tP2);
   const sManCol = loc('mf', colT(col(sCur, 'clamp(0,var(--gamut-spot,0),1)', '0', '0'), tEf));
   const sFlag = 'max(0,sign(var(--gamut-spot,-1) + .0001))';
   const autoLin = loc('al', evalLin(dSub, sCur));
@@ -666,7 +657,7 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
   }));
 
   return compileFamilyClass({
-    registers: regs,
+    registers: [],
     rules: [
       {
         selector: '.soft-proof-ecg',
@@ -704,9 +695,7 @@ export function softProofDirectFunctions(pool, { sweeps = 2 } = {}) {
       ? { name: s.name, expr: selectIf('--gamut-press', [['fogra39', s.expr], ...profMap.get(s.name)], 'fogra39') }
       : s
   ));
-  // Match demoteBarriers() on .soft-proof so @function and class share identical precision barriers
-  const DEMOTED_FN_REGS = new Set(['--gamut--pw0', '--gamut--pa1', '--gamut--pa2', '--gamut--pB', '--gamut--pc1y']);
-  const fnRegs = [...spec.registers, ...spec.publicRegisters].filter((r) => !DEMOTED_FN_REGS.has(r.name));
+  const fnRegs = [...spec.registers, ...spec.publicRegisters];
   const softProofFn = compilePartFunction({
     name: 'soft-proof',
     fallback: 'in',

@@ -1237,6 +1237,7 @@ export function promoteHotBarriers(css, {
   freeBankOnly = true,
   isPrivate = (n) => n.startsWith('--gamut--'),
   groups = null,
+  skip = null,
 } = {}) {
   const root = typeof css === 'string' ? postcss.parse(css) : css;
   const { reg, allDefs, stdDecls, readSites } = collectBarrierModel(root, { isPrivate, isPinnedByCaller: () => false });
@@ -1298,7 +1299,7 @@ export function promoteHotBarriers(css, {
   const dag = evalBarrierDag(allDefs, stdDecls, activeTyped, 52000, 50, 60);
   const cands = [];
   for (const [n, defs] of allDefs) {
-    if (reg.has(n) || !isPrivate(n) || defs.length !== 1) continue;
+    if (reg.has(n) || !isPrivate(n) || defs.length !== 1 || (skip && skip(n))) continue;
     const reads = readSites.get(n) ?? [];
     const totalReads = reads.reduce((s, x) => s + x.count, 0);
     if (totalReads < 2) continue;

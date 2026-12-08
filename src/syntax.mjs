@@ -28,8 +28,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { GUARD, IF_SUPPORTS, IN0, SEED } from './modules/common.mjs';
-import { A75, ADAPTIVE_TARGETS, CAP_SC, ES_ENC, FF_CAP, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, minde, rayTrace, secRows, secVals } from './modules/mapping.mjs';
-import { GRAD_CIRC_K, gradientMinde } from './modules/mix.mjs';
+import { A75, ADAPTIVE_TARGETS, ES_ENC, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, rayTrace, secRows, secVals } from './modules/mapping.mjs';
+import { gradientMinde } from './modules/mix.mjs';
+import { evalKelvinJs } from './modules/kelvin.mjs';
+import { evalAdaptJs } from './modules/adapt.mjs';
+import { evalCvdSimJs } from './modules/cvd-sim.mjs';
+
+const PAINT_DATA = JSON.parse(readFileSync(new URL('../src/paint.json', import.meta.url), 'utf8'));
 
 // Read dist/parts/*.css lazily on demand (works from dist/compiler/, scripts/, and src/).
 const PARTS_DIR = ['../parts/', '../dist/parts/', '../../dist/parts/']
@@ -553,10 +558,56 @@ function fitGradient(args) {
   const stops = Array.from({ length: 9 }, (_, k) => (k === 0 ? ga : k === 8 ? gb : `color-mix(in oklch ${hue} hue, ${ga}, ${gb} ${k * 12.5}%)`));
   return { gradient: { from, to, hue, target, stops } };
 }
+// Hardware-ALU Chord-7 OKLab MINDE emitter for dynamic --gamut-fit-screen() (matches modules/hw-alu.mjs
+// hwCoreMappersPart() bit-for-bit: 6 halvings + e + b1 secant + t2 Chord-Newton + inFlag directly in var(--_t),
+// 5 @property total, 0 CAP_SC, 0 ProPhoto split; ~4.2 KB raw / ~900 B gzipped vs 7,773 B legacy minde()).
+function hwFitMinde() {
+  const AIM = 0.019945, BAND = 0.0001, INV_U = 256, N = 7;
+  const w2 = +(1 / 2 ** N).toPrecision(9);
+  const T = 'var(--_t)';
+  const helperDecls = [
+    '--_a:l calc(a*alpha) calc(b*alpha)/alpha;',
+    `--_c:${T} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha;`,
+    `--_s:calc(l/alpha/${INV_U}) calc(a/(alpha*alpha)) calc(b/(alpha*alpha))/alpha;`,
+    `--_l:hypot(${2 * INV_U}*alpha*l - 1,(4*alpha - 2)*alpha*a,(4*alpha - 2)*alpha*b);`,
+    `--_d:sign(round(to-zero,${+(2 * AIM / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)}*var(--_l)));`,
+  ];
+  const atLab = (t) => `oklab(from color-mix(in oklab,var(--_r),${t}) var(--_a))`;
+  const testLab = (p) => `color-mix(in oklab,oklab(from color(from ${p} var(--_c)) var(--_s)),var(--_n))`;
+  let cur = 'oklab(from var(--_r) l calc(a*.5) calc(b*.5)/.5)';
+  for (let k = 0; k < N - 1; k++) {
+    const stepW = String(+(0.5 / 2 ** (k + 1)).toPrecision(9)).replace(/^0\./, '.');
+    cur = `oklab(from ${testLab(k ? atLab(cur) : cur)} none none none/calc(2*alpha - 1 + ${stepW}*var(--_d)))`;
+  }
+  const nDecl = `--_n:oklab(from var(--_r) calc((1 - l)/${INV_U}) calc(-1*a) calc(-1*b)/1);`;
+  const eDecl = `--_e:oklab(from ${testLab(atLab(cur))} calc(var(--_l)/2) calc(2*alpha - 1) none/1);`;
+  const other = atLab(`oklab(from var(--_e) none none none/clamp(.004,a + ${w2}*sign(${AIM / 2} - l),1))`);
+  const mixB1 = `color-mix(in oklab,var(--_e),oklab(from ${testLab(other)} none none calc(var(--_l)/2)/none))`;
+  const t1Expr = `round(clamp(.002,a + ${w2}*clamp(-1,(${AIM / 2} - l)/max(1e-6,abs(b - l)),1),1),.002)`;
+  const invSlope = `${w2}/max(1e-6,2*abs(b - l))`;
+  const b1Decl = `--_b:oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none/1);`;
+  const p1 = atLab('oklab(from var(--_b) none none none/l)');
+  const mixB2 = `color-mix(in oklab,var(--_b),oklab(from ${testLab(p1)} none none calc(var(--_l))/none))`;
+  const fitT2 = `oklab(from ${mixB2} none none clamp(.001,l + clamp(${-w2},(${AIM} - b)*a,${w2}),1)/none)`;
+  const inFlag = `oklab(from ${testLab('oklab(from var(--_r) l a b/1)')} none none none/calc(.5 + .5*max(0,sign(${AIM} - var(--_l)))))`;
+  const fitTFinal = `oklab(from color-mix(in oklab,${fitT2},${inFlag}) none 0 0/calc(.001/max(b,2*alpha - 1) - .001))`;
+  const mappedOpaque = `color(from oklab(from color-mix(in oklab,oklab(from var(--_r) l a b/.001),${fitTFinal}) l a b/1) ${T} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none)`;
+  const out = `color(from color-mix(in ${T},${mappedOpaque},color(from ${SEED} ${T} none none none/calc(.5 + alpha/2))) ${T} r g b/calc(2*alpha - 1))`;
+  const srcExpr = `oklab(from oklab(from color-mix(in oklab,oklab(from oklch(from ${SEED} l c calc(h)/clamp(0,sign(c - 1e-6),1)) l a b/alpha),oklab(from lch(from ${SEED} l min(c,400) calc(h)) l a b/1e-6)) l a b/calc(max(0,sign(round(l,1e-6)*(1 - round(l,1e-6))))*min(1,4/max(4,hypot(a,b))))) round(l,1e-6) calc(a*alpha) calc(b*alpha)/none)`;
+  return {
+    regs: ['--_r', '--_n', '--_e', '--_b'],
+    noIn0: true,
+    srcExpr,
+    helperDecls,
+    decls: [nDecl, eDecl, b1Decl],
+    out,
+  };
+}
+
 let fitCache;
 function fitData() {
   if (fitCache) return fitCache;
-  const m = minde(), gm = gradientMinde(), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
+  const m = hwFitMinde(), gm = gradientMinde(), gmFf = gradientMinde({ noInline: true, halvings: 5 }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
   const n9 = (x) => +x.toPrecision(9);
   const adHx0 = hexBody(0, 0.5, null), adHxA98 = hexBody(0, 0.5, ES_ENC['a98-rgb'].p);
   const esHx0 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, null), esHxA98 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, ES_ENC['a98-rgb'].p);
@@ -567,7 +618,7 @@ function fitData() {
     const prec = ['display-p3', 'rec2020', 'a98-rgb'].includes(g) ? 4 : 5;
     return `--gamut--ad-s: ${kc[kg].s}; --gamut--ad-h0: ${kc[kg].h0}; --gamut--ad-hx: ${g === 'a98-rgb' ? adHxA98 : adHx0}; --gamut--ad-p: ${kc[g].p}; ${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--gamut--oc${i}: ${+kc[g][`m${i}`].toPrecision(prec)};`).join(' ')}`;
   };
-  return (fitCache = { m, gm, ad, rt, es, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 });
+  return (fitCache = { m, gm, gmFf, ad, rt, es, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 });
 }
 const inTopScope = (decl) => {
   for (let p = decl.parent?.parent; p && p.type !== 'root'; p = p.parent) {
@@ -589,27 +640,26 @@ const canHoist = (inputs, decl, hoistedOuts, pendingOuts) => {
 const isRootRule = (rule) => rule.type === 'rule' && /^(:root|html)$/i.test(rule.selector.trim());
 const fitLinOf = (g) => (g === 'srgb' ? 'srgb-linear' : g === 'display-p3' ? 'display-p3-linear' : g);
 
-function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Decls }) {
-  const { m, gm, ad, rt, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 } = data;
-  const renT = (t) => t.replace(/--gamut-[a-zA-Z0-9_-]+/g, (n) => `${n}_${tag}`);
+function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Decls, ffDecls }) {
+  const { m, gm, gmFf, ad, rt, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 } = data;
+  const renT = (t) => t.replace(/--(?:gamut-[a-zA-Z0-9_-]+|_[a-z0-9]+)/g, (n) => `${n}_${tag}`);
   const g = target === 'screen' ? 'srgb' : target;
   if (method === 'grad') {
-    mainDecls.push(renT(`--gamut--glin: ${fitLinOf(g)}; --gamut--ck: ${GRAD_CIRC_K[g]};`));
+    mainDecls.push(renT(`--gamut--tgt: ${g};`));
     for (const d of gm.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'prophoto-rgb') for (const d of gm.prophotoHelperDecls ?? []) mainDecls.push(renT(d));
+    for (const d of (gmFf.helperDecls ?? []).filter((x) => /^--gamut--m-(s4|o|t1):/.test(x))) ffDecls.push(renT(d));
     if (target === 'screen') {
-      p3Decls.push(renT(`--gamut--glin: display-p3-linear; --gamut--ck: ${GRAD_CIRC_K['display-p3']};`));
-      r20Decls.push(renT(`--gamut--glin: rec2020; --gamut--ck: ${GRAD_CIRC_K.rec2020};`));
+      p3Decls.push(renT('--gamut--tgt: display-p3;'));
+      r20Decls.push(renT('--gamut--tgt: rec2020;'));
     }
     return;
   }
   if (method === 'css') {
-    mainDecls.push(renT(`--gamut--lin: ${fitLinOf(g)}; --gamut--cap-sc: ${CAP_SC[g]};${target === 'prophoto-rgb' && m.prophotoParams ? ` ${m.prophotoParams}` : ''}`));
+    mainDecls.push(renT(`--_t:${g};`));
     for (const d of m.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'prophoto-rgb') for (const d of m.prophotoHelperDecls ?? []) mainDecls.push(renT(d));
     if (target === 'screen') {
-      p3Decls.push(renT(`--gamut--lin: display-p3-linear; --gamut--cap-sc: ${CAP_SC['display-p3']};`));
-      r20Decls.push(renT(`--gamut--lin: rec2020; --gamut--cap-sc: ${CAP_SC.rec2020};`));
+      p3Decls.push(renT('--_t:display-p3;'));
+      r20Decls.push(renT('--_t:rec2020;'));
     }
     return;
   }
@@ -643,27 +693,19 @@ function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Dec
   }
 }
 
-function emitFitItem(method, { k, input, target }, ren, { m, gm, ad, rt, es }, { mainDecls, r20Decls, ffDecls }) {
-  mainDecls.push(`--gamut-in_${k}: ${input};`, `--gamut--in0_${k}: ${ren(IN0)};`);
-  if (method === 'grad') {
-    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, var(--gamut--ck)) * max(0, sign(l * (1 - l)))) h / none);'));
-    for (const d of gm.decls) mainDecls.push(ren(d));
-    mainDecls.push(ren(`--gamut--t2: ${gm.t2Color};`));
-    const out = target === 'prophoto-rgb'
-      ? gm.outVar.replace('var(--gamut--cs, var(--gamut--t2))', gm.prophotoCs)
-      : gm.outVar.replace('var(--gamut--cs, var(--gamut--t2))', 'var(--gamut--t2)');
-    mainDecls.push(`--gamut-out_${k}: ${ren(out)};`);
+function emitFitItem(method, { k, input, target }, ren, { m, gm, gmFf, ad, rt, es }, { mainDecls, r20Decls, ffDecls }) {
+  if (method === 'css') {
+    mainDecls.push(`--_i_${k}:${input};`, ren(`--_r:${m.srcExpr};`));
+    for (const d of m.decls) mainDecls.push(ren(d));
+    mainDecls.push(`--gamut-out_${k}:${ren(m.out)};`);
     return;
   }
-  if (method === 'css') {
-    mainDecls.push(ren('--gamut--src: oklab(from oklab(from var(--gamut--in0) l a b / calc(var(--gamut--cap-sc) * max(0, sign(l * (1 - l))))) round(l, 0.000001) calc(a * alpha) calc(b * alpha) / none);'));
-    const ppDecls = m.prophotoFnDecls ?? m.prophotoDecls;
-    const cssDecls = target === 'prophoto-rgb' && ppDecls ? ppDecls : m.decls;
-    const cssOut = target === 'prophoto-rgb' && m.prophotoCs
-      ? (m.prophotoOut ? m.prophotoOut.replace('var(--gamut--cs)', m.prophotoCs.replace('var(--gamut--t2)', m.prophotoT2 ?? m.t2Color)) : m.outVar.replace('var(--gamut--cs, var(--gamut--t2))', m.prophotoCs.replace('var(--gamut--t2)', m.prophotoT2 ?? m.t2Color)))
-      : m.out;
-    for (const d of cssDecls) mainDecls.push(ren(d));
-    mainDecls.push(`--gamut-out_${k}: ${ren(cssOut)};`);
+  mainDecls.push(`--gamut-in_${k}: ${input};`, `--gamut--in0_${k}: ${ren(IN0)};`);
+  if (method === 'grad') {
+    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none);'));
+    for (const d of gm.decls) mainDecls.push(ren(d));
+    if (gmFf.eDecl) ffDecls.push(ren(gmFf.eDecl));
+    mainDecls.push(`--gamut-out_${k}: ${ren(gm.out)};`);
     return;
   }
   if (method === 'adaptive') {
@@ -693,10 +735,10 @@ function emitFitItem(method, { k, input, target }, ren, { m, gm, ad, rt, es }, {
 function emitFitGroup(sel, items, propsOut) {
   const data = fitData();
   const objs = { css: data.m, grad: { ...data.gm, regs: ['--gamut--e'] }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
-  const regColor = (name, inh = false) => `@property ${name} { syntax: '<color>'; inherits: ${inh}; initial-value: ${inh ? 'transparent' : 'black'}; }`;
-  const rename = (text, k, regSet, tag) => text
-    .replaceAll(SEED, 'var(--gamut-in)')
-    .replace(/--gamut-[a-zA-Z0-9_-]+/g, (name) => (regSet.has(name) ? `${name}_${k}` : `${name}_${tag}`));
+  const regColor = (name, inh = false) => `@property ${name}{syntax:'<color>';inherits:${inh};initial-value:${inh ? 'transparent' : 'black'}}`;
+  const rename = (text, k, regSet, tag, seedVar = 'var(--gamut-in)') => text
+    .replaceAll(SEED, seedVar)
+    .replace(/--(?:gamut-[a-zA-Z0-9_-]+|_[a-z0-9]+)/g, (name) => (regSet.has(name) ? `${name}_${k}` : `${name}_${tag}`));
   const byMethod = new Map();
   for (const it of items) {
     if (!byMethod.has(it.method)) byMethod.set(it.method, []);
@@ -707,19 +749,21 @@ function emitFitGroup(sel, items, propsOut) {
   for (const [method, list] of byMethod) {
     const obj = objs[method];
     const declVars = [...(obj.decls ?? []), ...(obj.ff ?? [])].map((d) => d.match(/^(--[\w-]+):/)?.[1]).filter(Boolean);
-    const regSet = new Set(['--gamut-in', '--gamut-out', '--gamut--in0', '--gamut--src', '--gamut--t2', '--gamut--ad-ex', '--gamut--ad-lpf', '--gamut--ad-pf', '--gamut--es-sf', ...declVars, ...obj.regs]);
+    const regSet = new Set(['--gamut-in', '--gamut-out', '--gamut--in0', '--gamut--src', '--gamut--t2', '--gamut--ad-ex', '--gamut--ad-lpf', '--gamut--ad-pf', '--gamut--es-sf', '--_i', '--_r', '--_m', ...declVars, ...obj.regs]);
     const buckets = { mainDecls: [], p3Decls: [], r20Decls: [], ffDecls: [] };
     const seenTags = new Set();
     for (const item of list) {
       propsOut.push(regColor(`--gamut-out_${item.k}`, true));
-      for (const r of ['--gamut--in0', '--gamut--src', ...obj.regs]) propsOut.push(regColor(`${r}_${item.k}`, false));
-      const tag = `${FIT_MCH[method]}_${FIT_TAG[item.target]}`;
+      const baseRegs = obj.noIn0 ? obj.regs : ['--gamut--in0', '--gamut--src', ...obj.regs];
+      for (const r of baseRegs) propsOut.push(regColor(`${r}_${item.k}`, false));
+      const tag = method === 'css' ? FIT_TAG[item.target].slice(0, 2) : `${FIT_MCH[method]}_${FIT_TAG[item.target]}`;
       if (!seenTags.has(tag)) { seenTags.add(tag); emitFitTagSetup(method, item.target, tag, data, buckets); }
-      emitFitItem(method, item, (t) => rename(t, item.k, regSet, tag), data, buckets);
+      const seedVar = method === 'css' ? 'var(--_i)' : 'var(--gamut-in)';
+      emitFitItem(method, item, (t) => rename(t, item.k, regSet, tag, seedVar), data, buckets);
     }
     const parts = [`${sel} { ${buckets.mainDecls.join(' ')} }`];
-    if (buckets.p3Decls.length) parts.push(`${P3_SUP} { @media (color-gamut: p3) { ${sel} { ${buckets.p3Decls.join(' ')} } } }`);
-    if (buckets.r20Decls.length) parts.push(`${P3_SUP} { @media (color-gamut: rec2020) { ${sel} { ${buckets.r20Decls.join(' ')} } } }`);
+    if (buckets.p3Decls.length) parts.push(method === 'css' || method === 'grad' ? `@media (color-gamut: p3) { ${sel} { ${buckets.p3Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: p3) { ${sel} { ${buckets.p3Decls.join(' ')} } } }`);
+    if (buckets.r20Decls.length) parts.push(method === 'css' || method === 'grad' ? `@media (color-gamut: rec2020) { ${sel} { ${buckets.r20Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: rec2020) { ${sel} { ${buckets.r20Decls.join(' ')} } } }`);
     if (buckets.ffDecls.length) parts.push(`@supports (-moz-orient: inline) { ${sel} { ${buckets.ffDecls.join(' ')} } }`);
     blocks.push(`@supports ${GUARD} {\n${parts.join('\n')}\n}`);
   }
@@ -1177,10 +1221,857 @@ function commitDeclState(ctx, d, st) {
   for (const [name, c] of Object.entries(st.count)) ctx.by[name] = (ctx.by[name] ?? 0) + c;
 }
 
-export function compile(css, { from, all = false } = {}) {
+// --- Zero-Runtime Pure-JS Static Constant Folder (CSS Color 4/5/6, Kubelka-Munk, Okhsl/Okhsv, Material 3 HCT) ---
+// Evaluates 100% static literal calls at compile time with ZERO node_modules and ZERO runtime CSS custom properties.
+// Falls back seamlessly to the reactive pure-CSS emitter whenever ANY argument is dynamic (var(), currentColor,
+// light-dark(), system color, relative unit, screen target, sibling-index palette, or translucent contrast-color bg).
+const inv3 = ([[a, b, c], [d, e, f], [g, h, i]]) => {
+  const A = e * i - f * h, B = f * g - d * i, C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [
+    [A / det, (c * h - b * i) / det, (b * f - c * e) / det],
+    [B / det, (a * i - c * g) / det, (c * d - a * f) / det],
+    [C / det, (b * g - a * h) / det, (a * e - b * d) / det],
+  ];
+};
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const linToSrgb = (v) => {
+  const a = Math.abs(v);
+  return Math.sign(v) * (a <= 0.0031308 ? 12.92 * a : 1.055 * (a ** (1 / 2.4)) - 0.055);
+};
+const M_SRGB_XYZ65 = inv3(M_XYZ65_SRGB);
+const M_D65_D50 = inv3(M_D50_D65);
+const M_XYZ_SPACE = {
+  srgb: M_XYZ65_SRGB,
+  'srgb-linear': M_XYZ65_SRGB,
+  'display-p3': inv3(M_SPACE_XYZ['display-p3']),
+  'display-p3-linear': inv3(M_SPACE_XYZ['display-p3']),
+  'a98-rgb': inv3(M_SPACE_XYZ['a98-rgb']),
+  rec2020: inv3(M_SPACE_XYZ.rec2020),
+  'prophoto-rgb': inv3(M_SPACE_XYZ['prophoto-rgb']),
+};
+const M_XYZ65_LMS = [
+  [0.8190224379967030, 0.3619062600528904, -0.1288737815209879],
+  [0.0329836539323885, 0.9292868615863434, 0.0361446663506424],
+  [0.0481771893596242, 0.2642395317527308, 0.6335478284694309],
+];
+const M_LMS_OKLAB = [
+  [0.2104542683093140, 0.7936177747023054, -0.0040720430116193],
+  [1.9779985324311684, -2.4285922420485799, 0.4505937096174110],
+  [0.0259040424655478, 0.7827717124575296, -0.8086757549230774],
+];
+const M_OKLAB_LMS = inv3(M_LMS_OKLAB);
+const M_LMS_XYZ65 = inv3(M_XYZ65_LMS);
+const D50_WP = [0.3457 / 0.3585, 1, (1 - 0.3457 - 0.3585) / 0.3585];
+
+const REC2020_A = 1.09929682680944, REC2020_B = 0.018053968510807;
+const TRANSFER = {
+  srgb: { toLin: srgbToLin, fromLin: linToSrgb },
+  'srgb-linear': { toLin: (v) => v, fromLin: (v) => v },
+  'display-p3': { toLin: srgbToLin, fromLin: linToSrgb },
+  'display-p3-linear': { toLin: (v) => v, fromLin: (v) => v },
+  'a98-rgb': {
+    toLin: (v) => Math.sign(v) * (Math.abs(v) ** (563 / 256)),
+    fromLin: (v) => Math.sign(v) * (Math.abs(v) ** (256 / 563)),
+  },
+  rec2020: {
+    toLin: (v) => { const a = Math.abs(v); return Math.sign(v) * (a < 4.5 * REC2020_B ? a / 4.5 : ((a + REC2020_A - 1) / REC2020_A) ** (1 / 0.45)); },
+    fromLin: (v) => { const a = Math.abs(v); return Math.sign(v) * (a < REC2020_B ? 4.5 * a : REC2020_A * (a ** 0.45) - (REC2020_A - 1)); },
+  },
+  'prophoto-rgb': {
+    toLin: (v) => { const a = Math.abs(v); return Math.sign(v) * (a <= 16 / 512 ? a / 16 : a ** 1.8); },
+    fromLin: (v) => { const a = Math.abs(v); return Math.sign(v) * (a < 1 / 512 ? 16 * a : a ** (1 / 1.8)); },
+  },
+};
+
+const xyz65ToOklab = (xyz) => mv3(M_LMS_OKLAB, mv3(M_XYZ65_LMS, xyz).map(Math.cbrt));
+const oklabToXyz65 = (lab) => mv3(M_LMS_XYZ65, mv3(M_OKLAB_LMS, lab).map((x) => x * x * x));
+const xyz65ToLab = (xyz) => {
+  const d50 = mv3(M_D65_D50, xyz);
+  const k = 24389 / 27, e = 216 / 24389;
+  const f = d50.map((v, i) => { const r = v / D50_WP[i]; return r > e ? Math.cbrt(r) : (k * r + 16) / 116; });
+  return [116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])];
+};
+const labToXyz65 = ([L, a, b]) => {
+  const k = 24389 / 27, e = 216 / 24389;
+  const f1 = (L + 16) / 116, f0 = a / 500 + f1, f2 = f1 - b / 200;
+  const xr = f0 ** 3 > e ? f0 ** 3 : (116 * f0 - 16) / k;
+  const yr = L > k * e ? ((L + 16) / 116) ** 3 : L / k;
+  const zr = f2 ** 3 > e ? f2 ** 3 : (116 * f2 - 16) / k;
+  return mv3(M_D50_D65, [xr * D50_WP[0], yr * D50_WP[1], zr * D50_WP[2]]);
+};
+const xyz65ToTarget = (xyz, target) => {
+  const src = target === 'prophoto-rgb' ? mv3(M_D65_D50, xyz) : xyz;
+  const lin = mv3(M_XYZ_SPACE[target], src);
+  return lin.map(TRANSFER[target].fromLin);
+};
+const targetToXyz65 = (rgb, target) => {
+  const lin = rgb.map(TRANSFER[target].toLin);
+  if (target === 'srgb' || target === 'srgb-linear') return mv3(M_SRGB_XYZ65, lin);
+  const xyz = mv3(M_SPACE_XYZ[target === 'display-p3-linear' ? 'display-p3' : target], lin);
+  return target === 'prophoto-rgb' ? mv3(M_D50_D65, xyz) : xyz;
+};
+const srgbToHsl = ([r, g, b]) => {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, l = (mx + mn) / 2;
+  if (d < 1e-7) return [0, 0, l * 100, true];
+  const s = l === 0 || l === 1 ? 0 : (mx - l) / Math.min(l, 1 - l);
+  let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [((h * 60) % 360 + 360) % 360, s * 100, l * 100, s < 1e-6];
+};
+const hslToSrgb = ([h, sPct, lPct]) => {
+  const s = sPct / 100, l = lPct / 100, a = s * Math.min(l, 1 - l);
+  const f = (n) => { const k = (n + (((h % 360) + 360) % 360) / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0), f(8), f(4)];
+};
+const srgbToHwb = ([r, g, b]) => {
+  const [h, , , pwr] = srgbToHsl([r, g, b]);
+  const w = Math.min(r, g, b) * 100, bl = (1 - Math.max(r, g, b)) * 100;
+  return [h, w, bl, pwr || w + bl >= 100 - 1e-6];
+};
+const hwbToSrgb = ([h, wPct, bPct]) => {
+  const w = wPct / 100, bl = bPct / 100;
+  if (w + bl >= 1) { const g = w / (w + bl); return [g, g, g]; }
+  const rgb = hslToSrgb([h, 100, 50]);
+  return rgb.map((v) => v * (1 - w - bl) + w);
+};
+
+const fmtNum = (x) => {
+  if (!Number.isFinite(x) || Math.abs(x) < 5e-7) return '0';
+  return String(+x.toFixed(6));
+};
+const fmtColor = (space, coords, alpha = 1) => {
+  const a = clamp01(alpha);
+  const aStr = a >= 1 - 5e-7 ? '' : ` / ${fmtNum(a)}`;
+  if (space === 'oklab' || space === 'oklch' || space === 'lab' || space === 'lch') {
+    return `${space}(${coords.map(fmtNum).join(' ')}${aStr})`;
+  }
+  return `color(${space} ${coords.map(fmtNum).join(' ')}${aStr})`;
+};
+
+const HAS_DYNAMIC = /\b(?:var|calc|min|max|clamp|env|light-dark|color-mix|currentcolor)\b|\bfrom\s|--gamut-/i;
+const parseStaticAlpha = (tok) => {
+  if (tok === undefined) return { v: 1, none: false };
+  const s = tok.trim().toLowerCase();
+  if (s === 'none') return { v: 0, none: true };
+  if (PERCENT.test(s)) return { v: clamp01(parseFloat(s) / 100), none: false };
+  if (NUMBER.test(s)) return { v: clamp01(parseFloat(s)), none: false };
+  return null;
+};
+
+function parseStaticColor(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s0 = raw.trim();
+  if (!s0 || HAS_DYNAMIC.test(s0) || SCHEME_COLOR.test(s0) || REL_UNIT.test(s0)) return null;
+  let s = s0.toLowerCase();
+  if (s === 'transparent') return { space: 'srgb', coords: [0, 0, 0], alpha: 0, none: [false, false, false, false], xyz65: [0, 0, 0] };
+  if (Object.prototype.hasOwnProperty.call(CSS4_NAMED, s)) s = `#${CSS4_NAMED[s]}`;
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) {
+    const h = s.slice(1), sh = h.length <= 4;
+    const g = (i) => parseInt(sh ? h[i] + h[i] : h.slice(2 * i, 2 * i + 2), 16) / 255;
+    const coords = [g(0), g(1), g(2)];
+    const alpha = h.length === 4 || h.length === 8 ? g(3) : 1;
+    return { space: 'srgb', coords, alpha, none: [false, false, false, false], xyz65: targetToXyz65(coords, 'srgb') };
+  }
+  const fnM = /^([a-z]+)\((.*)\)$/.exec(s);
+  if (!fnM) return null;
+  const fn = fnM[1], inner = fnM[2].trim();
+  const splitBodyAlpha = () => {
+    const sl = cut(inner, '/');
+    if (sl.length > 2) return null;
+    const a = parseStaticAlpha(sl[1]);
+    if (!a) return null;
+    const parts = sl.length === 1 && cut(sl[0], ',').length > 1 ? cut(sl[0], ',') : cut(sl[0], ' ');
+    return { parts, a };
+  };
+  if (fn === 'rgb' || fn === 'rgba') {
+    const sp = splitBodyAlpha();
+    if (!sp) return null;
+    let parts = sp.parts, a = sp.a;
+    if (parts.length === 4 && inner.includes(',')) { a = parseStaticAlpha(parts[3]); if (!a) return null; parts = parts.slice(0, 3); }
+    if (parts.length !== 3) return null;
+    const none = [false, false, false, a.none];
+    const coords = parts.map((t, i) => {
+      if (t === 'none') { none[i] = true; return 0; }
+      return clamp01(t.endsWith('%') ? parseFloat(t) / 100 : parseFloat(t) / 255);
+    });
+    if (!coords.every(Number.isFinite)) return null;
+    return { space: 'srgb', coords, alpha: a.v, none, xyz65: targetToXyz65(coords, 'srgb') };
+  }
+  if (fn === 'hsl' || fn === 'hsla') {
+    const sp = splitBodyAlpha();
+    if (!sp) return null;
+    let parts = sp.parts, a = sp.a;
+    if (parts.length === 4 && inner.includes(',')) { a = parseStaticAlpha(parts[3]); if (!a) return null; parts = parts.slice(0, 3); }
+    if (parts.length !== 3) return null;
+    const none = [parts[0] === 'none', parts[1] === 'none', parts[2] === 'none', a.none];
+    const h = none[0] ? 0 : ((parseAngleDeg(parts[0]) % 360) + 360) % 360;
+    const sat = none[1] ? 0 : clamp01(parseFloat(parts[1]) / 100) * 100;
+    const lig = none[2] ? 0 : clamp01(parseFloat(parts[2]) / 100) * 100;
+    if (![h, sat, lig].every(Number.isFinite)) return null;
+    const rgb = hslToSrgb([h, sat, lig]);
+    return { space: 'hsl', coords: [h, sat, lig], alpha: a.v, none, xyz65: targetToXyz65(rgb, 'srgb') };
+  }
+  if (fn === 'hwb') {
+    const sp = splitBodyAlpha();
+    if (!sp || sp.parts.length !== 3) return null;
+    const parts = sp.parts, a = sp.a;
+    const none = [parts[0] === 'none', parts[1] === 'none', parts[2] === 'none', a.none];
+    const h = none[0] ? 0 : ((parseAngleDeg(parts[0]) % 360) + 360) % 360;
+    const w = none[1] ? 0 : parseFloat(parts[1]);
+    const bl = none[2] ? 0 : parseFloat(parts[2]);
+    if (![h, w, bl].every(Number.isFinite)) return null;
+    const rgb = hwbToSrgb([h, w, bl]);
+    return { space: 'hwb', coords: [h, w, bl], alpha: a.v, none, xyz65: targetToXyz65(rgb, 'srgb') };
+  }
+  if (fn === 'oklab' || fn === 'oklch') {
+    const sp = splitBodyAlpha();
+    if (!sp || sp.parts.length !== 3) return null;
+    const parts = sp.parts, a = sp.a;
+    const none = [parts[0] === 'none', parts[1] === 'none', parts[2] === 'none', a.none];
+    const L = none[0] ? 0 : clamp01(parseLabVal(parts[0], 0.01));
+    if (fn === 'oklab') {
+      const ca = none[1] ? 0 : parseLabVal(parts[1], 0.004);
+      const cb = none[2] ? 0 : parseLabVal(parts[2], 0.004);
+      if (![L, ca, cb].every(Number.isFinite)) return null;
+      return { space: 'oklab', coords: [L, ca, cb], alpha: a.v, none, xyz65: oklabToXyz65([L, ca, cb]) };
+    }
+    const C = none[1] ? 0 : Math.max(0, parseLabVal(parts[1], 0.004));
+    const H = none[2] ? 0 : ((parseAngleDeg(parts[2]) % 360) + 360) % 360;
+    if (![L, C, H].every(Number.isFinite)) return null;
+    const rad = (H * Math.PI) / 180;
+    return { space: 'oklch', coords: [L, C, H], alpha: a.v, none, xyz65: oklabToXyz65([L, C * Math.cos(rad), C * Math.sin(rad)]) };
+  }
+  if (fn === 'lab' || fn === 'lch') {
+    const sp = splitBodyAlpha();
+    if (!sp || sp.parts.length !== 3) return null;
+    const parts = sp.parts, a = sp.a;
+    const none = [parts[0] === 'none', parts[1] === 'none', parts[2] === 'none', a.none];
+    const L = none[0] ? 0 : Math.max(0, Math.min(100, parseFloat(parts[0])));
+    if (fn === 'lab') {
+      const ca = none[1] ? 0 : parseLabVal(parts[1], 1.25);
+      const cb = none[2] ? 0 : parseLabVal(parts[2], 1.25);
+      if (![L, ca, cb].every(Number.isFinite)) return null;
+      return { space: 'lab', coords: [L, ca, cb], alpha: a.v, none, xyz65: labToXyz65([L, ca, cb]) };
+    }
+    const C = none[1] ? 0 : Math.max(0, parseLabVal(parts[1], 1.5));
+    const H = none[2] ? 0 : ((parseAngleDeg(parts[2]) % 360) + 360) % 360;
+    if (![L, C, H].every(Number.isFinite)) return null;
+    const rad = (H * Math.PI) / 180;
+    return { space: 'lch', coords: [L, C, H], alpha: a.v, none, xyz65: labToXyz65([L, C * Math.cos(rad), C * Math.sin(rad)]) };
+  }
+  if (fn === 'color') {
+    const sp = splitBodyAlpha();
+    if (!sp || sp.parts.length !== 4) return null;
+    const space = sp.parts[0], chRaw = sp.parts.slice(1), a = sp.a;
+    if (!(space in COLOR_FN_TO_SRGB_LIN)) return null;
+    const none = [false, false, false, a.none];
+    const coords = chRaw.map((t, i) => {
+      if (t === 'none') { none[i] = true; return 0; }
+      return t.endsWith('%') ? parseFloat(t) / 100 : parseFloat(t);
+    });
+    if (!coords.every(Number.isFinite)) return null;
+    const xyz65 = space === 'xyz' || space === 'xyz-d65' ? coords
+      : space === 'xyz-d50' ? mv3(M_D50_D65, coords)
+      : targetToXyz65(coords, space);
+    return { space: space === 'xyz' ? 'xyz-d65' : space, coords, alpha: a.v, none, xyz65 };
+  }
+  return null;
+}
+
+function colorToSpace(col, space) {
+  const s = space === 'xyz' ? 'xyz-d65' : space;
+  const xyz = col.xyz65;
+  const same = col.space === s;
+  const n = same ? [...col.none] : [false, false, false, col.none[3]];
+  if (same) {
+    const c = [...col.coords];
+    if ((s === 'oklch' || s === 'lch') && c[1] < 1e-6) n[2] = true;
+    if (s === 'hsl' && (c[1] < 1e-6 || c[2] <= 0 || c[2] >= 100)) n[0] = true;
+    if (s === 'hwb' && c[1] + c[2] >= 100 - 1e-6) n[0] = true;
+    return { coords: c, alpha: col.alpha, none: n };
+  }
+  if (s === 'xyz-d65') return { coords: [...xyz], alpha: col.alpha, none: n };
+  if (s === 'xyz-d50') return { coords: mv3(M_D65_D50, xyz), alpha: col.alpha, none: n };
+  if (s === 'oklab') return { coords: xyz65ToOklab(xyz), alpha: col.alpha, none: n };
+  if (s === 'oklch') {
+    const [L, a, b] = xyz65ToOklab(xyz), C = Math.hypot(a, b);
+    const pwr = C < 1e-6;
+    return { coords: [L, C, pwr ? 0 : ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360], alpha: col.alpha, none: [false, false, pwr, n[3]] };
+  }
+  if (s === 'lab') return { coords: xyz65ToLab(xyz), alpha: col.alpha, none: n };
+  if (s === 'lch') {
+    const [L, a, b] = xyz65ToLab(xyz), C = Math.hypot(a, b);
+    const pwr = C < 1e-6;
+    return { coords: [L, C, pwr ? 0 : ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360], alpha: col.alpha, none: [false, false, pwr, n[3]] };
+  }
+  if (s === 'hsl') {
+    const [h, sat, lig, pwr] = srgbToHsl(xyz65ToTarget(xyz, 'srgb'));
+    return { coords: [h, sat, lig], alpha: col.alpha, none: [pwr, false, false, n[3]] };
+  }
+  if (s === 'hwb') {
+    const [h, w, bl, pwr] = srgbToHwb(xyz65ToTarget(xyz, 'srgb'));
+    return { coords: [h, w, bl], alpha: col.alpha, none: [pwr, false, false, n[3]] };
+  }
+  return { coords: xyz65ToTarget(xyz, s), alpha: col.alpha, none: n };
+}
+
+function spaceToXyz65(space, coords) {
+  const s = space === 'xyz' ? 'xyz-d65' : space;
+  if (s === 'xyz-d65') return coords;
+  if (s === 'xyz-d50') return mv3(M_D50_D65, coords);
+  if (s === 'oklab') return oklabToXyz65(coords);
+  if (s === 'oklch') { const r = (coords[2] * Math.PI) / 180; return oklabToXyz65([coords[0], coords[1] * Math.cos(r), coords[1] * Math.sin(r)]); }
+  if (s === 'lab') return labToXyz65(coords);
+  if (s === 'lch') { const r = (coords[2] * Math.PI) / 180; return labToXyz65([coords[0], coords[1] * Math.cos(r), coords[1] * Math.sin(r)]); }
+  if (s === 'hsl') return targetToXyz65(hslToSrgb(coords), 'srgb');
+  if (s === 'hwb') return targetToXyz65(hwbToSrgb(coords), 'srgb');
+  return targetToXyz65(coords, s);
+}
+
+// Exact CSS Color 4 §14.2.1 OKLCh binary-search gamut mapping into target (`srgb | display-p3 | rec2020 | a98-rgb | prophoto-rgb`).
+function staticFitGamut(xyz65, alpha, target) {
+  const rawRgb = xyz65ToTarget(xyz65, target);
+  if (rawRgb.every((v) => v >= -1e-6 && v <= 1 + 1e-6)) {
+    return fmtColor(target, rawRgb.map(clamp01), alpha);
+  }
+  const [L, a, b] = xyz65ToOklab(xyz65);
+  if (L >= 1) return fmtColor(target, [1, 1, 1], alpha);
+  if (L <= 0) return fmtColor(target, [0, 0, 0], alpha);
+  const C = Math.hypot(a, b);
+  if (C < 1e-7) return fmtColor(target, xyz65ToTarget(oklabToXyz65([L, 0, 0]), target).map(clamp01), alpha);
+  const ua = a / C, ub = b / C;
+  const clipAt = (cVal) => {
+    const pXyz = oklabToXyz65([L, cVal * ua, cVal * ub]);
+    const rgb = xyz65ToTarget(pXyz, target);
+    const inG = rgb.every((v) => v >= 0 && v <= 1);
+    const cl = rgb.map(clamp01);
+    const back = xyz65ToOklab(targetToXyz65(cl, target));
+    const dE = Math.hypot(back[0] - L, back[1] - cVal * ua, back[2] - cVal * ub);
+    return { inG, cl, dE };
+  };
+  const JND = 0.02, EPS = 0.0001;
+  let lo = 0, hi = C, loIn = true, clipped = clipAt(C).cl;
+  while (hi - lo > EPS) {
+    const mid = (lo + hi) / 2;
+    const res = clipAt(mid);
+    if (loIn && res.inG) { lo = mid; continue; }
+    if (res.dE < JND) {
+      if (JND - res.dE < EPS) { clipped = res.cl; break; }
+      loIn = false; lo = mid; clipped = res.cl;
+    } else {
+      hi = mid;
+    }
+  }
+  return fmtColor(target, clipped, alpha);
+}
+
+// Exact CSS Color 4 §12.4 polar hue interpolation + premultiplied pairwise mix
+const POLAR_HUE_IDX = { oklch: 2, lch: 2, hsl: 0, hwb: 0 };
+function interpHue(h1, h2, method, t) {
+  let a = ((h1 % 360) + 360) % 360, b = ((h2 % 360) + 360) % 360;
+  if (method === 'shorter') { if (b - a > 180) a += 360; else if (b - a < -180) b += 360; }
+  else if (method === 'longer') { if (b - a > 0 && b - a < 180) a += 360; else if (b - a > -180 && b - a <= 0) b += 360; }
+  else if (method === 'increasing') { if (b < a) b += 360; }
+  else if (method === 'decreasing') { if (a < b) a += 360; }
+  return (((a + t * (b - a)) % 360) + 360) % 360;
+}
+function mixTwoInSpace(c1, c2, t2, space, hueMethod = 'shorter') {
+  const t1 = 1 - t2;
+  const n1 = c1.none, n2 = c2.none;
+  const a1 = n1[3] ? (n2[3] ? 1 : c2.alpha) : c1.alpha;
+  const a2 = n2[3] ? (n1[3] ? 1 : c1.alpha) : c2.alpha;
+  const aOut = t1 * a1 + t2 * a2;
+  const hIdx = POLAR_HUE_IDX[space] ?? -1;
+  const out = [0, 0, 0], outNone = [false, false, false, n1[3] && n2[3]];
+  for (let i = 0; i < 3; i++) {
+    if (n1[i] && n2[i]) { out[i] = 0; outNone[i] = true; continue; }
+    const v1 = n1[i] ? c2.coords[i] : c1.coords[i];
+    const v2 = n2[i] ? c1.coords[i] : c2.coords[i];
+    if (i === hIdx) {
+      out[i] = interpHue(v1, v2, hueMethod, t2);
+    } else if (aOut > 1e-12) {
+      out[i] = (t1 * a1 * v1 + t2 * a2 * v2) / aOut;
+    } else {
+      out[i] = t1 * v1 + t2 * v2;
+    }
+  }
+  return { coords: out, alpha: aOut, none: outNone };
+}
+
+function staticFitGradient(fromStr, toStr, hue, target) {
+  const cA = parseStaticColor(fromStr), cB = parseStaticColor(toStr);
+  if (!cA || !cB) return null;
+  const a = colorToSpace(cA, 'oklch'), b = colorToSpace(cB, 'oklch');
+  // Fill missing/powerless hue from the other end (CSS Color 4 §12.4)
+  if (a.none[2] && !b.none[2]) { a.coords[2] = b.coords[2]; a.none[2] = false; }
+  if (b.none[2] && !a.none[2]) { b.coords[2] = a.coords[2]; b.none[2] = false; }
+  const stops = [];
+  for (let k = 0; k < 9; k++) {
+    const m = mixTwoInSpace(a, b, k / 8, 'oklch', hue);
+    stops.push(staticFitGamut(spaceToXyz65('oklch', m.coords), m.alpha, target));
+  }
+  return stops.join(', ');
+}
+
+// Exact Kubelka-Munk 18-wavelength paint mix (matching modules/mix.mjs paintIr() & src/paint.json)
+const PAINT_B = (() => {
+  const { A } = PAINT_DATA;
+  return [
+    A[0].map((v, q) => v + A[4][q] + A[5][q] + A[6][q]),
+    A[1].map((v, q) => v - A[5][q] - A[6][q]),
+    A[2].map((v, q) => v - A[4][q] - A[6][q]),
+    A[3].map((v, q) => v - A[4][q] - A[5][q]),
+    A[4], A[5], A[6],
+  ];
+})();
+function staticPaintMix(items) {
+  const { W } = PAINT_DATA, S = PAINT_B[0].length;
+  const parsed = items.map(([cStr, p]) => [parseStaticColor(cStr), p]);
+  if (parsed.some(([c]) => !c)) return null;
+  const n = parsed.length;
+  let sumGiven = 0, omitted = 0;
+  for (const [, p] of parsed) { if (p === undefined) omitted++; else sumGiven += p; }
+  const eachOmit = omitted ? Math.max(0, 100 - sumGiven) / omitted : 0;
+  const rawP = parsed.map(([, p]) => (p === undefined ? eachOmit : p));
+  const total = rawP.reduce((s, v) => s + v, 0);
+  if (total <= 0) return null;
+  const normP = total > 100 ? rawP.map((p) => (p * 100) / total) : rawP;
+  const alphaMult = Math.min(100, total) / 100;
+  const ksNum = new Array(S).fill(0);
+  let cSum = 0;
+  for (let i = 0; i < n; i++) {
+    const [r, g, b] = mv3(M_XYZ65_SRGB, parsed[i][0].xyz65);
+    const y = Math.max(1e-16, 0.212639 * r + 0.715169 * g + 0.0721923 * b);
+    const conc = y * normP[i] * normP[i] * 1e-4;
+    cSum += conc;
+    const mn = Math.min(r, g, b), mgb = Math.min(g, b), mrb = Math.min(r, b), mrg = Math.min(r, g);
+    for (let q = 0; q < S; q++) {
+      const rq = Math.max(1e-16, mn * PAINT_B[0][q] + mgb * PAINT_B[1][q] + mrb * PAINT_B[2][q] + mrg * PAINT_B[3][q] + r * PAINT_B[4][q] + g * PAINT_B[5][q] + b * PAINT_B[6][q]);
+      ksNum[q] += conc * ((1 - rq) * (1 - rq)) / (2 * rq);
+    }
+  }
+  const outLin = [0, 0, 0];
+  for (let q = 0; q < S; q++) {
+    const num = ksNum[q], d = cSum;
+    const rq = d / Math.max(1e-30, d + num + Math.sqrt(num * (num + 2 * d)));
+    outLin[0] += W[0][q] * rq; outLin[1] += W[1][q] * rq; outLin[2] += W[2][q] * rq;
+  }
+  return fmtColor('srgb-linear', outLin, alphaMult);
+}
+
+const LIGHT_SPACES = new Set(['srgb', 'srgb-linear', 'display-p3', 'display-p3-linear', 'a98-rgb', 'prophoto-rgb', 'rec2020', 'xyz', 'xyz-d65', 'xyz-d50', 'lab', 'lch', 'oklab', 'oklch', 'hsl', 'hwb']);
+function staticLightMix(spaceStr, items) {
+  const words = (spaceStr ? spaceStr.trim().toLowerCase() : 'oklab').split(/\s+/);
+  const space = words[0] === 'xyz' ? 'xyz-d65' : words[0];
+  if (!LIGHT_SPACES.has(space)) return null;
+  let hue = 'shorter';
+  if (words.length > 1) {
+    if (words[words.length - 1] !== 'hue' || words.length !== 3 || !GRAD_HUES.has(words[1])) return null;
+    hue = words[1];
+  }
+  const parsed = items.map(([cStr, p]) => [parseStaticColor(cStr), p]);
+  if (parsed.some(([c]) => !c)) return null;
+  let sumGiven = 0, omitted = 0;
+  for (const [, p] of parsed) { if (p === undefined) omitted++; else sumGiven += p; }
+  const eachOmit = omitted ? Math.max(0, 100 - sumGiven) / omitted : 0;
+  const rawP = parsed.map(([, p]) => (p === undefined ? eachOmit : p));
+  const total = rawP.reduce((s, v) => s + v, 0);
+  if (total <= 0) return null;
+  const alphaMult = Math.min(1, total / 100);
+  const weights = rawP.map((p) => p / total);
+  // Pairwise mix down the list matching .gamut-color-mix (CSS Color 5 §3)
+  let acc = null, accW = 0;
+  for (let i = 0; i < parsed.length; i++) {
+    const w = weights[i];
+    if (w <= 0) continue;
+    const sp = colorToSpace(parsed[i][0], space);
+    if (!acc) { acc = sp; accW = w; continue; }
+    acc = mixTwoInSpace(acc, sp, w / (accW + w), space, hue);
+    accW += w;
+  }
+  if (!acc) return null;
+  const finalAlpha = acc.alpha * alphaMult;
+  if (space === 'hsl') return fmtColor('srgb', hslToSrgb(acc.coords), finalAlpha);
+  if (space === 'hwb') return fmtColor('srgb', hwbToSrgb(acc.coords), finalAlpha);
+  return fmtColor(space, acc.coords, finalAlpha);
+}
+
+// Exact WCAG 2.1 luminance + readable-text & contrast-color evaluators (zero node_modules)
+const Y_COEFFS = M_SRGB_XYZ65[1];
+const relLumLin = (lin) => Math.max(0, Y_COEFFS[0] * lin[0] + Y_COEFFS[1] * lin[1] + Y_COEFFS[2] * lin[2]);
+const wcagRatio = (y1, y2) => (Math.max(y1, y2) + 0.05) / (Math.min(y1, y2) + 0.05);
+const srgbOver = (top, topA, under) => [0, 1, 2].map((i) => topA * top[i] + (1 - topA) * under[i]);
+
+function staticContrastColor(bgStr, ratioVal, tryStrs) {
+  const bg = parseStaticColor(bgStr);
+  if (!bg || bg.alpha < 1 - 1e-6) return null; // translucent bg depends on runtime Canvas
+  let target = null;
+  if (ratioVal !== undefined && ratioVal !== null) {
+    if (!NUMBER.test(String(ratioVal))) return null;
+    target = parseFloat(ratioVal);
+    if (!(target > 0)) target = null;
+  }
+  const bgSrgb = xyz65ToTarget(bg.xyz65, 'srgb');
+  const Yb = relLumLin(bgSrgb.map(srgbToLin));
+  const list = tryStrs.length ? tryStrs : ['white', 'black'];
+  const parsedTries = list.map((s) => [s, parseStaticColor(s)]);
+  if (parsedTries.some(([, c]) => !c)) return null;
+  const score = (c) => {
+    const rgb = xyz65ToTarget(c.xyz65, 'srgb');
+    return wcagRatio(Yb, relLumLin(srgbOver(rgb, c.alpha, bgSrgb).map(srgbToLin)));
+  };
+  if (target !== null) {
+    const white = parseStaticColor('white'), black = parseStaticColor('black');
+    for (const [s, c] of [...parsedTries, ['white', white], ['black', black]]) {
+      if (score(c) >= target) return s.trim();
+    }
+    return score(white) >= score(black) ? 'white' : 'black';
+  }
+  let bestS = parsedTries[0][0], bestR = score(parsedTries[0][1]);
+  for (let i = 1; i < parsedTries.length; i++) {
+    const r = score(parsedTries[i][1]);
+    if (r > bestR) { bestR = r; bestS = parsedTries[i][0]; }
+  }
+  return bestS.trim();
+}
+
+function staticReadableText(bgStr, ratioStr, fromStr, toStr) {
+  const bg = parseStaticColor(bgStr);
+  if (!bg || bg.alpha < 1 - 1e-6) return null;
+  const R = ratioStr === undefined ? 4.5 : NUMBER.test(ratioStr) ? Math.max(1, parseFloat(ratioStr)) : NaN;
+  if (!Number.isFinite(R)) return null;
+  const fromC = fromStr === undefined ? bg : parseStaticColor(fromStr);
+  if (!fromC || fromC.alpha < 1 - 1e-6) return null;
+  const toC = toStr === undefined ? null : parseStaticColor(toStr);
+  if (toStr !== undefined && (!toC || toC.alpha < 1 - 1e-6)) return null;
+  // Quantize to 8-bit sRGB channels matching .gamut-readable-text (modules/contrast.mjs)
+  const q8 = (col) => xyz65ToTarget(col.xyz65, 'srgb').map((v) => Math.round(clamp01(v) * 255));
+  const lin8 = (b) => b.map((v) => srgbToLin(v / 255));
+  const bg8 = q8(bg), s8 = q8(fromC);
+  const Yb = relLumLin(lin8(bg8)), Ys = relLumLin(lin8(s8));
+  const reaches = (Y) => wcagRatio(Y, Yb) >= R;
+  if (reaches(Ys)) return fmtColor('srgb', s8.map((v) => v / 255));
+  let e8;
+  if (toC) {
+    e8 = q8(toC);
+  } else {
+    const up = R * (Yb + 0.05) - 0.05 <= 1, down = (Yb + 0.05) / R - 0.05 >= 0;
+    e8 = up && down && Ys !== Yb ? (Ys > Yb ? [255, 255, 255] : [0, 0, 0]) : (Yb < 0.179129 ? [255, 255, 255] : [0, 0, 0]);
+  }
+  const ls = lin8(s8), le = lin8(e8), Ye = relLumLin(le);
+  if (!reaches(Ye)) {
+    const win = wcagRatio(Ye, Yb) > wcagRatio(Ys, Yb) ? e8 : s8;
+    return fmtColor('srgb', win.map((v) => v / 255));
+  }
+  let lo = 0, hi = 1;
+  for (let k = 0; k < 60; k++) {
+    const m = (lo + hi) / 2;
+    if (reaches(relLumLin(ls.map((v, i) => v + m * (le[i] - v))))) hi = m; else lo = m;
+  }
+  if (hi === 1) return fmtColor('srgb', e8.map((v) => v / 255));
+  const upward = Ye > Ys;
+  const out8 = ls.map((v, i) => {
+    const enc = linToSrgb(v + hi * (le[i] - v)) * 255;
+    return clamp01((upward ? Math.ceil(enc - 1e-9) : Math.floor(enc + 1e-9)) / 255);
+  });
+  return fmtColor('srgb', out8);
+}
+
+// Exact Ottosson Okhsl / Okhsv in sRGB (matching modules/spaces.mjs & test/ref/okhsl.mjs)
+const OK_K1 = 0.206, OK_K2 = 0.03, OK_K3 = (1 + OK_K1) / (1 + OK_K2);
+const okToeInv = (x) => (x * x + OK_K1 * x) / (OK_K3 * (x + OK_K2));
+const OK_RGB = [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.7076147010]];
+const OK_RT = [[-1.88170328, -0.80936493], [1.81444104, -1.19445276]];
+const OK_K = [
+  [1.19086277, 1.76576728, 0.59662641, 0.75515197, 0.56771245],
+  [0.73956515, -0.45954404, 0.08285427, 0.12541070, 0.14503204],
+  [1.35733652, -0.00915799, -1.15130210, -0.50559606, 0.00692167],
+];
+const okLabToLinSrgb = (L, a, b) => {
+  const c = [L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b, L - 0.0894841775 * a - 1.2914855480 * b].map((x) => x * x * x);
+  return OK_RGB.map((w) => w[0] * c[0] + w[1] * c[1] + w[2] * c[2]);
+};
+function okCusp(a, b) {
+  const Rt = OK_RT[0][0] * a + OK_RT[0][1] * b, Gt = OK_RT[1][0] * a + OK_RT[1][1] * b;
+  const idx = Rt > 1 ? 0 : Gt > 1 ? 1 : 2;
+  const k = OK_K[idx], w = OK_RGB[idx];
+  const S0 = k[0] + k[1] * a + k[2] * b + k[3] * a * a + k[4] * a * b;
+  const kl = 0.3963377774 * a + 0.2158037573 * b, km = -0.1055613458 * a - 0.0638541728 * b, ks = -0.0894841775 * a - 1.2914855480 * b;
+  const l_ = 1 + S0 * kl, m_ = 1 + S0 * km, s_ = 1 + S0 * ks;
+  const f = w[0] * l_ ** 3 + w[1] * m_ ** 3 + w[2] * s_ ** 3;
+  const f1 = w[0] * 3 * kl * l_ * l_ + w[1] * 3 * km * m_ * m_ + w[2] * 3 * ks * s_ * s_;
+  const f2 = w[0] * 6 * kl * kl * l_ + w[1] * 6 * km * km * m_ + w[2] * 6 * ks * ks * s_;
+  const S = S0 - (f * f1) / (f1 * f1 - 0.5 * f * f2);
+  const rgb = okLabToLinSrgb(1, S * a, S * b);
+  const L = Math.cbrt(1 / Math.max(...rgb));
+  return [L, L * S];
+}
+function staticOkhsl(hDeg, s, l) {
+  if (l >= 1) return fmtColor('srgb', [1, 1, 1]);
+  if (l <= 0) return fmtColor('srgb', [0, 0, 0]);
+  const a = Math.cos((hDeg * Math.PI) / 180), b = Math.sin((hDeg * Math.PI) / 180), L = okToeInv(clamp01(l));
+  const [Lc, Cc] = okCusp(a, b);
+  let Cmax;
+  if (-(Lc - L) <= 0) Cmax = (Cc * L) / Lc;
+  else {
+    const t = (Cc * (L - 1)) / (Lc - 1);
+    const kl = 0.3963377774 * a + 0.2158037573 * b, km = -0.1055613458 * a - 0.0638541728 * b, ks = -0.0894841775 * a - 1.2914855480 * b;
+    const [l_, m_, s_] = [L + t * kl, L + t * km, L + t * ks], c = [l_ ** 3, m_ ** 3, s_ ** 3];
+    const d1 = [3 * kl * l_ * l_, 3 * km * m_ * m_, 3 * ks * s_ * s_], d2 = [6 * kl * kl * l_, 6 * km * km * m_, 6 * ks * ks * s_];
+    const steps = OK_RGB.map((w) => {
+      const r = w[0] * c[0] + w[1] * c[1] + w[2] * c[2] - 1, r1 = w[0] * d1[0] + w[1] * d1[1] + w[2] * d1[2], r2 = w[0] * d2[0] + w[1] * d2[1] + w[2] * d2[2];
+      const u = r1 / (r1 * r1 - 0.5 * r * r2); return u >= 0 ? -r * u : Number.MAX_VALUE;
+    });
+    Cmax = t + Math.min(...steps);
+  }
+  const Smax = Cc / Lc, Tmax = Cc / (1 - Lc), k = Cmax / Math.min(L * Smax, (1 - L) * Tmax);
+  const Sm = 0.11516993 + 1 / (7.44778970 + 4.15901240 * b + a * (-2.19557347 + 1.75198401 * b + a * (-2.13704948 - 10.02301043 * b + a * (-4.24894561 + 5.38770819 * b + 4.69891013 * a))));
+  const Tm = 0.11239642 + 1 / (1.61320320 - 0.68124379 * b + a * (0.40370612 + 0.90148123 * b + a * (-0.27087943 + 0.61223990 * b + a * (0.00299215 - 0.45399568 * b - 0.14661872 * a))));
+  const Ca = L * Sm, Cb = (1 - L) * Tm;
+  const Cmid = 0.9 * k * Math.sqrt(Math.sqrt(1 / (1 / Ca ** 4 + 1 / Cb ** 4)));
+  const C0 = Math.sqrt(1 / (1 / (L * 0.4) ** 2 + 1 / ((1 - L) * 0.8) ** 2));
+  const sc = clamp01(s);
+  let C;
+  if (sc < 0.8) { const t = 1.25 * sc, k1 = 0.8 * C0, k2 = 1 - k1 / Cmid; C = (t * k1) / (1 - k2 * t); }
+  else { const t = (sc - 0.8) / 0.2, k0 = Cmid, k1 = (0.2 * Cmid * Cmid * 1.25 * 1.25) / C0, k2 = 1 - k1 / (Cmax - Cmid); C = k0 + (t * k1) / (1 - k2 * t); }
+  return fmtColor('srgb', okLabToLinSrgb(L, C * a, C * b).map((v) => clamp01(linToSrgb(v))));
+}
+function staticOkhsv(hDeg, s, v) {
+  const vc = clamp01(v), sc = clamp01(s);
+  if (vc <= 0) return fmtColor('srgb', [0, 0, 0]);
+  const a = Math.cos((hDeg * Math.PI) / 180), b = Math.sin((hDeg * Math.PI) / 180);
+  const [Lc, Cc] = okCusp(a, b), Smax = Cc / Lc, Tmax = Cc / (1 - Lc), S0 = 0.5, k = 1 - S0 / Smax;
+  const Lv = 1 - (sc * S0) / (S0 + Tmax - Tmax * k * sc), Cv = (sc * Tmax * S0) / (S0 + Tmax - Tmax * k * sc);
+  let L = vc * Lv, C = vc * Cv;
+  const Lvt = okToeInv(Lv), Cvt = (Cv * Lvt) / Lv, Lnew = okToeInv(L);
+  C = (C * Lnew) / L; L = Lnew;
+  const scaleL = Math.cbrt(1 / Math.max(...okLabToLinSrgb(Lvt, a * Cvt, b * Cvt), 1e-12));
+  return fmtColor('srgb', okLabToLinSrgb(L * scaleL, C * scaleL * a, C * scaleL * b).map((x) => clamp01(linToSrgb(x))));
+}
+
+// Exact Material 3 HCT / TonalPalette solver (matching modules/palette.mjs & test/ref/hct.mjs)
+const HCT_ENV = (() => {
+  const M16 = [[0.401288, 0.650173, -0.051461], [-0.250268, 1.204414, 0.045854], [-0.002079, 0.048952, 0.953127]];
+  const S2X = [[0.41233895, 0.35762064, 0.18051042], [0.2126, 0.7152, 0.0722], [0.01932141, 0.11916382, 0.95034478]];
+  const WP = [95.047, 100, 108.883];
+  const yFromL = (l) => { const ft = (l + 16) / 116; return 100 * (ft ** 3 > 216 / 24389 ? ft ** 3 : (116 * ft - 16) / (24389 / 27)); };
+  const La = ((200 / Math.PI) * yFromL(50)) / 100, W = M16.map((r) => r[0] * WP[0] + r[1] * WP[1] + r[2] * WP[2]);
+  const d = Math.min(1, Math.max(0, 1 - Math.exp((-La - 42) / 92) / 3.6)), rgbD = W.map((w) => d * (100 / w) + 1 - d);
+  const k4 = (1 / (5 * La + 1)) ** 4, fl = k4 * La + 0.1 * (1 - k4) ** 2 * Math.cbrt(5 * La);
+  const n = yFromL(50) / 100, z = 1.48 + Math.sqrt(n), c = 0.69, nbb = 0.725 / n ** 0.2;
+  const rgbA = W.map((w, i) => { const f = ((fl * rgbD[i] * w) / 100) ** 0.42; return (400 * f) / (f + 27.13); });
+  const aw = (2 * rgbA[0] + rgbA[1] + 0.05 * rgbA[2]) * nbb;
+  const SD = M16.map((r, i) => [0, 1, 2].map((j) => r.reduce((s, x, k) => s + ((x * rgbD[i] * fl) / 100) * S2X[k][j], 0)));
+  const LIN = inv3(SD);
+  const PLANES = Array.from({ length: 255 }, (_, i) => { const v = (i + 0.5) / 255; return 100 * (v <= 0.040449936 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); });
+  return { K: S2X[1], yFromL, n, z, c, nbb, aw, SD, LIN, PLANES };
+})();
+function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
+  if (stepStr === undefined && toneStr === undefined) return null; // sibling-index() is DOM-dependent
+  const col = parseStaticColor(colorStr);
+  if (!col) return null;
+  const sc = scaleStr === undefined ? 1 : NUMBER.test(scaleStr) ? parseFloat(scaleStr) : NaN;
+  const tVal = toneStr !== undefined
+    ? (NUMBER.test(toneStr) ? parseFloat(toneStr) : NaN)
+    : (NUMBER.test(stepStr) ? 95 - 85 * clamp01(parseFloat(stepStr)) : NaN);
+  if (!Number.isFinite(sc) || !Number.isFinite(tVal)) return null;
+  const { K, yFromL, n, z, c, nbb, aw, SD, LIN, PLANES } = HCT_ENV;
+  const adapt = (x) => { const af = Math.abs(x) ** 0.42; return (Math.sign(x) * 400 * af) / (af + 27.13); };
+  const unadapt = (x) => Math.sign(x) * Math.max(0, (27.13 * Math.abs(x)) / (400 - Math.abs(x))) ** (1 / 0.42);
+  const delin = (x) => { const v = x / 100; return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055); };
+  const toInt = (lin) => lin.map((x) => Math.min(255, Math.max(0, Math.round(delin(x)))));
+  const rgbLin = mv3(M_XYZ65_SRGB, col.xyz65);
+  const [rA, gA, bA] = mv3(SD, rgbLin.map((x) => x * 100)).map(adapt);
+  const ca = (11 * rA - 12 * gA + bA) / 11, cb = (rA + gA - 2 * bA) / 9, u = (20 * rA + 20 * gA + 21 * bA) / 20, p2 = (40 * rA + 20 * gA + bA) / 20;
+  const deg = (Math.atan2(cb, ca) * 180) / Math.PI, hue = deg < 0 ? deg + 360 : deg >= 360 ? deg - 360 : deg;
+  const J = 100 * ((p2 * nbb) / aw) ** (c * z), hp = hue < 20.14 ? hue + 360 : hue;
+  const ct = ((50000 / 13) * 0.25 * (Math.cos((hp * Math.PI) / 180 + 2) + 3.8) * nbb * Math.hypot(ca, cb)) / (u + 0.305);
+  const chroma = Math.max(0, ct ** 0.9 * (1.64 - 0.29 ** n) ** 0.73 * Math.sqrt(Math.max(0, J) / 100) * sc);
+  const hueOf = (lin) => { const [x, y, w] = mv3(SD, lin).map(adapt); return Math.atan2((x + y - 2 * w) / 9, (11 * x - 12 * y + w) / 11); };
+  const sanitize = (x) => (x + Math.PI * 8) % (Math.PI * 2);
+  const cyclic = (a, b, q) => sanitize(b - a) < sanitize(q - a);
+  const nthVertex = (y, i) => {
+    const A = i % 4 <= 1 ? 0 : 100, B = i % 2 === 0 ? 0 : 100, ok = (x) => x >= 0 && x <= 100;
+    if (i < 4) { const r = (y - A * K[1] - B * K[2]) / K[0]; return ok(r) ? [r, A, B] : null; }
+    if (i < 8) { const g = (y - B * K[0] - A * K[2]) / K[1]; return ok(g) ? [B, g, A] : null; }
+    const b = (y - A * K[0] - B * K[1]) / K[2]; return ok(b) ? [A, B, b] : null;
+  };
+  const bisectToLimit = (y, target) => {
+    let left = null, right = null, lh = 0, rh = 0, uncut = true;
+    for (let i = 0; i < 12; i++) {
+      const mid = nthVertex(y, i); if (!mid) continue; const mh = hueOf(mid);
+      if (!left) { left = right = mid; lh = rh = mh; continue; }
+      if (uncut || cyclic(lh, mh, rh)) { uncut = false; if (cyclic(lh, target, mh)) { right = mid; rh = mh; } else { left = mid; lh = mh; } }
+    }
+    lh = hueOf(left);
+    for (let axis = 0; axis < 3; axis++) {
+      if (left[axis] === right[axis]) continue;
+      let lp, rp;
+      if (left[axis] < right[axis]) { lp = Math.floor(delin(left[axis]) - 0.5); rp = Math.ceil(delin(right[axis]) - 0.5); }
+      else { lp = Math.ceil(delin(left[axis]) - 0.5); rp = Math.floor(delin(right[axis]) - 0.5); }
+      for (let i = 0; i < 8 && Math.abs(rp - lp) > 1; i++) {
+        const mp = Math.floor((lp + rp) / 2), tt = (PLANES[mp] - left[axis]) / (right[axis] - left[axis]);
+        const mid = left.map((v, k) => v + (right[k] - v) * tt), mh = hueOf(mid);
+        if (cyclic(lh, target, mh)) { right = mid; rp = mp; } else { left = mid; lh = mh; lp = mp; }
+      }
+    }
+    return left.map((v, k) => (v + right[k]) / 2);
+  };
+  const solveTone = (lstar) => {
+    const y = yFromL(lstar);
+    if (chroma < 0.0001 || lstar < 0.0001 || lstar > 99.9999) return toInt([y, y, y]);
+    const h = ((((hue % 360) + 360) % 360) * Math.PI) / 180;
+    let j = Math.sqrt(y) * 11;
+    const tInner = 1 / (1.64 - 0.29 ** n) ** 0.73, p1 = 0.25 * (Math.cos(h + 2) + 3.8) * (50000 / 13) * nbb, hs = Math.sin(h), hc = Math.cos(h);
+    for (let round = 0; round < 5; round++) {
+      const jn = j / 100, alpha = chroma === 0 || j === 0 ? 0 : chroma / Math.sqrt(jn), t = (alpha * tInner) ** (1 / 0.9), jp2 = (aw * jn ** (1 / c / z)) / nbb;
+      const gamma = (23 * (jp2 + 0.305) * t) / (23 * p1 + 11 * t * hc + 108 * t * hs), ga = gamma * hc, gb = gamma * hs;
+      const lin = mv3(LIN, [460 * jp2 + 451 * ga + 288 * gb, 460 * jp2 - 891 * ga - 261 * gb, 460 * jp2 - 220 * ga - 6300 * gb].map((x) => unadapt(x / 1403)));
+      if (lin.some((x) => x < 0)) return toInt(bisectToLimit(y, h));
+      const fnj = K[0] * lin[0] + K[1] * lin[1] + K[2] * lin[2];
+      if (fnj <= 0) return toInt(bisectToLimit(y, h));
+      if (round === 4 || Math.abs(fnj - y) < 0.002) return lin.some((x) => x > 100.01) ? toInt(bisectToLimit(y, h)) : toInt(lin);
+      j -= ((fnj - y) * j) / (2 * fnj);
+    }
+    return toInt(bisectToLimit(y, h));
+  };
+  const tc = Math.max(0, Math.min(100, tVal));
+  const out8 = Math.abs(tc - 99) < 1e-4 && hue >= 105 && hue < 125
+    ? (() => { const a = solveTone(98), b = solveTone(100); return a.map((v, k) => Math.round((v + b[k]) / 2)); })()
+    : solveTone(tc);
+  return fmtColor('srgb', out8.map((v) => v / 255));
+}
+
+function tryStaticFold(name, got) {
+  if (got.fit) {
+    const { input, target, method } = got.fit;
+    if (target === 'screen' || method !== 'css') return null;
+    const c = parseStaticColor(input);
+    return c ? staticFitGamut(c.xyz65, c.alpha, target) : null;
+  }
+  if (got.gradient) {
+    const { from, to, hue, target } = got.gradient;
+    if (target === 'screen') return null;
+    return staticFitGradient(from, to, hue, target);
+  }
+  if (got.palette) {
+    const { color, scale, step, tone } = got.palette;
+    return staticPaletteStep(color, scale, step, tone);
+  }
+  const map = new Map(got.set ?? []);
+  if (name === 'device-cmyk' || name === '--gamut-device-cmyk') {
+    const vals = ['c', 'm', 'y', 'k'].map((k) => {
+      const s = map.get(`--gamut-cmyk-${k}`);
+      if (s === undefined) return 0;
+      if (PERCENT.test(s)) return clamp01(parseFloat(s) / 100);
+      return NUMBER.test(s) ? clamp01(parseFloat(s)) : NaN;
+    });
+    const aRaw = map.get('--gamut-cmyk-alpha');
+    const a = aRaw === undefined ? 1 : PERCENT.test(aRaw) ? clamp01(parseFloat(aRaw) / 100) : NUMBER.test(aRaw) ? clamp01(parseFloat(aRaw)) : NaN;
+    if (!vals.every(Number.isFinite) || !Number.isFinite(a)) return null;
+    const [c, m, y, k] = vals;
+    return fmtColor('srgb', [c, m, y].map((v) => 1 - Math.min(1, v * (1 - k) + k)), a);
+  }
+  if (name === 'color-mix' || name === '--gamut-color-mix') {
+    const count = parseInt(map.get('--gamut-mix-count'), 10);
+    if (!Number.isFinite(count) || count < 1) return null;
+    const items = [];
+    for (let i = 1; i <= count; i++) {
+      const cStr = map.get(`--gamut-mix-${i}`), pStr = map.get(`--gamut-mix-pct-${i}`);
+      if (!cStr) return null;
+      let p;
+      if (pStr !== undefined) {
+        if (PERCENT.test(pStr)) p = parseFloat(pStr);
+        else if (NUMBER.test(pStr)) p = parseFloat(pStr);
+        else return null;
+      }
+      items.push([cStr, p]);
+    }
+    return got.variant === 'paint' ? staticPaintMix(items) : staticLightMix(map.get('--gamut-space'), items);
+  }
+  if (name === '--gamut-readable-text') {
+    return staticReadableText(map.get('--gamut-bg'), map.get('--gamut-ratio'), map.get('--gamut-readable-from'), map.get('--gamut-readable-to'));
+  }
+  if (name === 'contrast-color' || name === '--gamut-contrast-color') {
+    const tries = [];
+    for (let i = 1; i <= 6; i++) { const t = map.get(`--gamut-try-${i}`); if (t !== undefined) tries.push(t); }
+    return staticContrastColor(map.get('--gamut-bg'), map.get('--gamut-ratio'), tries);
+  }
+  if (name === '--gamut-okhsl') {
+    const hS = map.get('--gamut-okhsl-h'), sS = map.get('--gamut-okhsl-s'), lS = map.get('--gamut-okhsl-l');
+    const h = hS === undefined ? 0 : parseAngleDeg(hS);
+    const s = sS === undefined ? 0 : PERCENT.test(sS) ? parseFloat(sS) / 100 : NUMBER.test(sS) ? parseFloat(sS) : NaN;
+    const l = lS === undefined ? 0.5 : PERCENT.test(lS) ? parseFloat(lS) / 100 : NUMBER.test(lS) ? parseFloat(lS) : NaN;
+    return [h, s, l].every(Number.isFinite) ? staticOkhsl(h, s, l) : null;
+  }
+  if (name === '--gamut-okhsv') {
+    const hS = map.get('--gamut-okhsv-h'), sS = map.get('--gamut-okhsv-s'), vS = map.get('--gamut-okhsv-v');
+    const h = hS === undefined ? 0 : parseAngleDeg(hS);
+    const s = sS === undefined ? 0 : PERCENT.test(sS) ? parseFloat(sS) / 100 : NUMBER.test(sS) ? parseFloat(sS) : NaN;
+    const v = vS === undefined ? 1 : PERCENT.test(vS) ? parseFloat(vS) / 100 : NUMBER.test(vS) ? parseFloat(vS) : NaN;
+    return [h, s, v].every(Number.isFinite) ? staticOkhsv(h, s, v) : null;
+  }
+  if (name === '--gamut-kelvin') {
+    const tS = map.get('--gamut-temp'), dS = map.get('--gamut-duv');
+    const T = tS === undefined ? 6500 : NUMBER.test(tS) ? parseFloat(tS) : NaN;
+    const duv = dS === undefined ? 0 : NUMBER.test(dS) ? parseFloat(dS) : NaN;
+    return [T, duv].every(Number.isFinite) ? fmtColor('xyz-d65', evalKelvinJs(T, duv).xyz) : null;
+  }
+  if (name === '--gamut-adapt') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    if (!col) return null;
+    const [fTag, tTag] = got.variants ?? ['from-d65', 'to-d50'];
+    return fmtColor('xyz-d65', evalAdaptJs(col.xyz65, fTag.slice(5), tTag.slice(3)), col.alpha);
+  }
+  if (name === '--gamut-cvd-sim') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    if (!col) return null;
+    const sevS = map.get('--gamut-severity');
+    const sev = sevS === undefined ? 1 : NUMBER.test(sevS) ? parseFloat(sevS) : NaN;
+    if (!Number.isFinite(sev)) return null;
+    return fmtColor('srgb-linear', evalCvdSimJs(mv3(M_XYZ65_SRGB, col.xyz65), got.variant ?? 'deutan', sev), col.alpha);
+  }
+  if (name === '--gamut-alpha') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    if (!col) return null;
+    const aS = map.get('--gamut-alpha-value');
+    const a = aS === undefined ? col.alpha : parseStaticAlpha(aS)?.v;
+    if (!Number.isFinite(a)) return null;
+    if (col.space === 'hsl') return fmtColor('srgb', hslToSrgb(col.coords), a);
+    if (col.space === 'hwb') return fmtColor('srgb', hwbToSrgb(col.coords), a);
+    return fmtColor(col.space, col.coords, a);
+  }
+  if (name === '--gamut-color-layers') {
+    const layers = [];
+    for (let i = 1; i <= 6; i++) {
+      const s = map.get(`--gamut-layer-${i}`);
+      if (s === undefined) continue;
+      const c = parseStaticColor(s);
+      if (!c) return null;
+      layers.push([xyz65ToTarget(c.xyz65, 'srgb'), c.alpha]);
+    }
+    if (!layers.length) return null;
+    // Composite bottom-to-top (layer 1 on top of layer 2 ... on top of layer N)
+    let [r, g, b] = layers[layers.length - 1][0], a = layers[layers.length - 1][1];
+    for (let i = layers.length - 2; i >= 0; i--) {
+      const [[sr, sg, sb], sa] = layers[i];
+      const ao = sa + a * (1 - sa);
+      if (ao > 1e-12) {
+        r = (sa * sr + (1 - sa) * a * r) / ao;
+        g = (sa * sg + (1 - sa) * a * g) / ao;
+        b = (sa * sb + (1 - sa) * a * b) / ao;
+      } else { r = g = b = 0; }
+      a = ao;
+    }
+    return fmtColor('srgb', [r, g, b], a);
+  }
+  return null;
+}
+
+export function compile(css, { from, all = false, staticFold = false } = {}) {
   const root = postcss.parse(css, { from });
   const ctx = {
-    refused: [], head: [], by: {}, calls: 0, slotId: 0, hoisted: 0, deduped: 0,
+    refused: [], head: [], by: {}, calls: 0, folded: 0, slotId: 0, hoisted: 0, deduped: 0,
     usedHoistIds: new Set(), hoistFitMap: new Map(), hoistFitList: [],
     hoistGradMap: new Map(), hoistPalMap: new Map(), hoistPalList: [],
     hoistPartMap: new Map(), hoistPartDecls: [], hoistPartAt: new Map(),
@@ -1194,7 +2085,7 @@ export function compile(css, { from, all = false } = {}) {
     if (!starts.length) return;
     const where = `${d.source?.input.file ? d.source.input.file + ':' : ''}${d.source?.start?.line ?? '?'}`;
     const st = {
-      value: d.value, sid: ctx.slotId, dCalls: 0, dDeduped: 0,
+      value: d.value, sid: ctx.slotId, dCalls: 0, dFolded: 0, dDeduped: 0,
       add: [], props: [], count: {}, pendingOuts: new Set(), pendingIds: new Set(),
       pendingHoistFits: [], pendingHoistGrads: [], pendingHoistPals: [], pendingHoistParts: [],
       pendingLocalFits: [], pendingLocalPals: [], pendingLocalAt: [],
@@ -1207,23 +2098,30 @@ export function compile(css, { from, all = false } = {}) {
       if (got === null) continue;
       if (got.refuse) { ctx.refused.push(`${where}: ${name}(${c.args}): ${got.refuse}`); return; }
       if (d.parent.type !== 'rule') { ctx.refused.push(`${where}: ${name}() outside a style rule`); return; }
-      const onRoot = isRootRule(d.parent) && inTopScope(d);
-      let rep;
-      if (got.fit || got.gradient) rep = rewriteFitOrGradientCall(ctx, d, st, got, onRoot);
-      else if (got.palette) rep = rewritePaletteCall(ctx, d, st, got, onRoot);
-      else {
-        const res = rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where);
-        if (res.refuse) { ctx.refused.push(res.refuse); return; }
-        rep = res.rep;
+      let rep = staticFold ? tryStaticFold(name, got) : null;
+      if (rep !== null) {
+        st.dFolded++;
+      } else {
+        const onRoot = isRootRule(d.parent) && inTopScope(d);
+        if (got.fit || got.gradient) rep = rewriteFitOrGradientCall(ctx, d, st, got, onRoot);
+        else if (got.palette) rep = rewritePaletteCall(ctx, d, st, got, onRoot);
+        else {
+          const res = rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where);
+          if (res.refuse) { ctx.refused.push(res.refuse); return; }
+          rep = res.rep;
+        }
       }
       st.dCalls++;
       st.count[name] = (st.count[name] ?? 0) + 1;
       st.value = `${st.value.slice(0, at)}${rep}${st.value.slice(c.end)}`;
     }
-    if (st.dCalls) commitDeclState(ctx, d, st);
+    if (st.dCalls) {
+      ctx.folded += st.dFolded;
+      commitDeclState(ctx, d, st);
+    }
   });
 
-  const { refused, head, by, calls, hoisted, deduped, hoistFitList, hoistPalList, hoistPartDecls, hoistPartAt, hoistBodyDecls, hoistBodyAllDecls, hoistBodyAt, localFit, localPal, localAt } = ctx;
+  const { refused, head, by, calls, folded, hoisted, deduped, hoistFitList, hoistPalList, hoistPartDecls, hoistPartAt, hoistBodyDecls, hoistBodyAllDecls, hoistBodyAt, localFit, localPal, localAt } = ctx;
 
   const wrapChain = (chain, sel, decls) => chain.reduceRight((inner, [n, p]) => `@${n} ${p} { ${inner} }`, `${sel} { ${decls.join(' ')} }`);
   // Local follow-up blocks (in reverse insertion order via rule.after so source order matches)
@@ -1234,11 +2132,18 @@ export function compile(css, { from, all = false } = {}) {
   for (const [rule, list] of localPal) {
     const fullSel = resolveFullSelector(rule);
     const { local: blocks, outer } = emitPaletteGroup(rule.selector, list, head, false, fullSel);
-    for (const b of blocks.reverse()) rule.after(postcss.parse(b));
+    let after = rule;
+    for (const b of blocks) {
+      const parsed = postcss.parse(b);
+      const last = parsed.last;
+      after.after(parsed);
+      if (last) after = last;
+    }
     if (outer.length) {
       let anchor = rule;
       while (anchor.parent && anchor.parent.type === 'rule') anchor = anchor.parent;
-      for (const b of outer.reverse()) anchor.after(postcss.parse(b));
+      const target = anchor === rule ? after : anchor;
+      for (const b of outer.reverse()) target.after(postcss.parse(b));
     }
   }
   for (const [rule, list] of localFit) {
@@ -1263,14 +2168,17 @@ export function compile(css, { from, all = false } = {}) {
 
   const uniqueHead = [...new Set(head)];
   const out = (uniqueHead.length ? uniqueHead.join('\n') + '\n' : '') + (hoistBlocks.length ? hoistBlocks.join('\n') + '\n' : '') + root.toString();
-  return { css: out, calls, hoisted, deduped, by, refused, bytes: { in: css.length, out: out.length } };
+  return { css: out, calls, folded, hoisted, deduped, by, refused, bytes: { in: css.length, out: out.length } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const file = process.argv[2]; if (!file) { console.error('usage: node syntax.mjs in.css > out.css'); process.exit(2); }
-  const r = compile(readFileSync(file, 'utf8'), { from: file });
+  const args = process.argv.slice(2);
+  const staticFold = args.includes('--fold') || !args.includes('--no-fold') && args.includes('--static-fold');
+  const file = args.find((a) => !a.startsWith('-'));
+  if (!file) { console.error('usage: node syntax.mjs [--fold] in.css > out.css'); process.exit(2); }
+  const r = compile(readFileSync(file, 'utf8'), { from: file, staticFold });
   for (const line of r.refused) console.error(`refused ${line}`);
   process.stdout.write(r.css);
-  console.error(`${r.calls} call(s) (${Object.entries(r.by).map(([k, v]) => `${k} ${v}`).join(', ')})${r.hoisted ? `, ${r.hoisted} hoisted` : ''}${r.deduped ? `, ${r.deduped} deduped` : ''}: ${r.bytes.in} bytes in, ${r.bytes.out} out`);
+  console.error(`${r.calls} call(s) (${Object.entries(r.by).map(([k, v]) => `${k} ${v}`).join(', ')})${r.folded ? `, ${r.folded} folded` : ''}${r.hoisted ? `, ${r.hoisted} hoisted` : ''}${r.deduped ? `, ${r.deduped} deduped` : ''}: ${r.bytes.in} bytes in, ${r.bytes.out} out`);
   process.exit(r.refused.length ? 1 : 0);
 }

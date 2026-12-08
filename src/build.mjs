@@ -19,6 +19,8 @@ import { pipeV2Part } from './modules/stage-mux.mjs';
 import { hwTargetFitPart, hwGamutCheckPart, hwChromaBoostPart } from './modules/hw-alu.mjs';
 import { designSystemPart } from './modules/design-system.mjs';
 import { paletteSolvePart } from './modules/palette-solve.mjs';
+import { rampPart } from './modules/ramp.mjs';
+import { daltonizePart, crispPart } from './modules/daltonize.mjs';
 import { spectral31Part, spectral31PresetsPart, spectralThinFilmPart, spectralFluorescePart } from './modules/spectral-31.mjs';
 import { minde } from './modules/mapping.mjs';
 import { colorInterpolatePart, layersPart, mixPart, paintPart, stopsPart } from './modules/mix.mjs';
@@ -29,7 +31,7 @@ import { kelvinPart } from './modules/kelvin.mjs';
 import { cvdSimPart } from './modules/cvd-sim.mjs';
 import { adaptPart } from './modules/adapt.mjs';
 import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
-import { sharedActiveSetPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
+import { hctGamutTransformPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
 import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
 import { pipePart } from './modules/pipe.mjs';
@@ -48,9 +50,9 @@ const postcss = createRequire(import.meta.url)('postcss');
 // The function forms, in the sheet's order: registry.mjs's fn, one a part
 export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ cls: part, ...fn }));
 
-const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'check', 'system', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
+const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
 
-const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt']);
+const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt']);
 const PINNED_BARRIER_EXACT = new Set([
   '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
   '--gamut--mt-yt',
@@ -152,6 +154,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['ly', layersPart()],
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
+        hctGamutTransformPart(),
         ['uc', cam16FitPart()],
       ],
       afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
@@ -162,9 +165,8 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
       entries: [
         head('analysis', '.minde-3d, .ciede2000-fit, .color-extract, .extract-24 and .delta-e'),
         PROP_OUT,
-        ['as', sharedActiveSetPart()],
-        ['m3', minde3dPart({ shared: true })],
-        ['c2', ciede2000FitPart({ shared: true })],
+        ['m3', minde3dPart({ shared: false })],
+        ['c2', ciede2000FitPart()],
         ['pu', paintUnmixPart()],
         ['de', deltaEPart()],
         extract24Part(),
@@ -177,17 +179,20 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
     const apcaSolved = apcaSolveParts({ includeCvd: false });
     return {
       entries: [
-        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim, .palette-solve and .system'),
+        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim, .daltonize, .crisp, .palette-solve, .system and .ramp'),
         PROP_OUT,
         ['rt', readableTextPart()],
         ['cc', contrastColor()],
         readableTextBgPart(),
         cvdSimPart({ shared: false }),
+        daltonizePart(),
+        crispPart(),
         ['cs', contrastScorePart()],
         apcaSolved.sharedCss,
         ['sv', [apcaSolved.ap, apcaSolved.wc, apcaSolved.br, apcaSolved.th].join('\n')],
         ['ps', paletteSolvePart()],
         ['ds', designSystemPart()],
+        ['rm', rampPart()],
       ],
       afterBank: null,
     };
@@ -231,11 +236,12 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
       || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
       || /^--gamut--wc-(b[01]|off)$/.test(n)
       || /^--gamut--br-pole$/.test(n)
-      || /^--gamut--th-pole$/.test(n);
+      || /^--gamut--th-pole$/.test(n)
+      || /^--gamut--(c|uc-)(p1|e\d|t\d)$/.test(n);
     if (barriers) {
       const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
       const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });
-      const prom = promoteHotBarriers(dem.css, { minWastedUs: 25, maxPromote: 16, freeBankOnly: true, groups: OUT_GROUP });
+      const prom = promoteHotBarriers(dem.css, { minWastedUs: 25, maxPromote: 16, freeBankOnly: true, groups: OUT_GROUP, skip: (n) => /^--gamut--c(?!p1$|e[1-4]$|t[2-4]$)/.test(n) });
       const partsAfter = prom.css.split(SEP);
       if (partsAfter.length === flat.length) for (let i = 0; i < flat.length; i++) flat[i] = partsAfter[i];
     }

@@ -62,6 +62,8 @@ const CASES = [
   ['icc-cmyk', '--gamut-cmyk-c: foo; --gamut-cmyk-m: 0.2; --gamut-cmyk-y: 0.2; --gamut-cmyk-k: 0.2', '--gamut-cmyk-c: 0; --gamut-cmyk-m: 0.2; --gamut-cmyk-y: 0.2; --gamut-cmyk-k: 0.2'],
   ['relight', '--gamut-in: foo; --gamut-illuminant: a', P],
   ['cvd-sim', '--gamut-in: foo; --gamut-cvd: deutan', P],
+  ['daltonize', '--gamut-in: foo', P],
+  ['crisp', '--gamut-in: foo', P],
   ['adapt', '--gamut-in: foo; --gamut-from: d65; --gamut-to: d50', P],
   ['hct', '--gamut-hct-h: foo; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 0; --gamut-hct-c: 0; --gamut-hct-t: 50'],
   ['theme-solve', '--gamut-fg: foo; --gamut-bg: #0f172a', P],
@@ -92,6 +94,7 @@ const KW_EXTRA = [
   ['hct-vc', '--gamut-hct-h: foo; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-out'],
   ['check', '--gamut-in: foo', '--gamut-in-gamut'],
   ['system', '--gamut-brand: foo', '--gamut-sys-primary'],
+  ['ramp', '--gamut-seed: foo', '--gamut-500'],
   ['palette-solve', '--gamut-c1: foo; --gamut-bg: #ffffff', '--gamut-out-1'],
 ];
 const covered = new Set([...CASES.map(([p]) => p), ...KW_EXTRA.map(([p]) => p)]);

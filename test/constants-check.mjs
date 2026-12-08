@@ -17,7 +17,8 @@ import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
 import { LINEAR_TO_XYZ } from '../src/modules/active-set-gma.mjs';
 import { AGX_IN, AGX_OUT, ACES_IN, ACES_OUT } from '../src/modules/hdr-tone.mjs';
 import { PRESS_PROFILES } from '../src/modules/soft-proof.mjs';
-import { SPECTRAL_31_CMF, SPECTRAL_31_BASIS } from '../src/modules/spectral-31.mjs';
+import { SPECTRAL_31_CMF, SPECTRAL_31_BASIS, SPECTRAL_31_METAMERS } from '../src/modules/spectral-31.mjs';
+import { DALTONIZE_DELTA } from '../src/modules/daltonize.mjs';
 const polynomial = inv([610, 550, 452].map((nm) => { const t = (nm - 550) / 150; return [t * t, t, 1]; }));
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -78,6 +79,8 @@ const W16 = M16.map((r) => r[0] * wp16[0] + r[1] * wp16[1] + r[2] * wp16[2]);
 const dAd16 = Math.min(1, Math.max(0, 1 - Math.exp((-La16 - 42) / 92) / 3.6));
 const rgbD16 = W16.map((w) => dAd16 * (100 / w) + 1 - dAd16);
 const k4_16 = (1 / (5 * La16 + 1)) ** 4, fl16 = k4_16 * La16 + 0.1 * (1 - k4_16) ** 2 * Math.cbrt(5 * La16);
+// Direct xyz-d65 -> CAM16 adapted cone matrix (M16 * diag(rgbD16 * fl16) * 100) for hardware-ALU .gamut-cam16-fit
+M16.map((r, i) => r.map((x) => x * rgbD16[i] * fl16 * 100)).forEach((r, i) => REF.push([`CAM16 xyz-d65->cone, row ${i + 1}`, r]));
 for (const sp of ['srgb', 'display-p3', 'rec2020']) {
   const L2X = LINEAR_TO_XYZ[sp];
   const M = M16.map((r, i) => [0, 1, 2].map((j) => r.reduce((s, x, k) => s + x * rgbD16[i] * fl16 * L2X[k][j], 0) * 100));
@@ -113,8 +116,16 @@ for (const [name, m] of [
   ['ZCAM M16 * CONE^-1', camMmul(CAM_M16, inv(ZCAM_CONE))],
 ]) m.forEach((r, i) => REF.push([`${name}, row ${i + 1}`, r]));
 // Multi-substrate FOGRA39 / Uncoated / Newsprint Yule-Nielsen Neugebauer Jacobian warm-start inverses (.gamut-soft-proof)
-for (const [id, prof] of Object.entries(PRESS_PROFILES))
-  prof.Minv.forEach((r, i) => REF.push([`Press ${id} YN Minv, row ${i + 1}`, r]));
+for (const [id, prof] of Object.entries(PRESS_PROFILES)) {
+  prof.Minv.forEach((r, i) => {
+    REF.push([`Press ${id} YN Minv, row ${i + 1}`, r]);
+    REF.push([`Press ${id} YN Minv (2-sig), row ${i + 1}`, r.map((x) => +x.toPrecision(2))]);
+  });
+}
+// Machado 2009 opponent-channel Daltonization error projection matrices E_proj * (I - M_cvd) (.gamut-daltonize)
+for (const [kind, mat] of Object.entries(DALTONIZE_DELTA)) {
+  mat.forEach((r, i) => REF.push([`Daltonize ${kind} delta, row ${i + 1}`, r]));
+}
 // Fitted 6-band Kubelka-Munk quadrature weights (2 groups, exact 3-way mix average -> scaled by 3).
 const cieRows = [];
 for (const [light, rows] of Object.entries(NEURAL_LIGHTS)) {
@@ -191,6 +202,7 @@ for (let k = 0; k < 10; k++) {
 }
 for (let i = 0; i < 31; i++) {
   cieRows.push([`CIE 31-band D65 sRGB basis at ${400 + 10 * i} nm`, [SPECTRAL_31_BASIS[0][i], SPECTRAL_31_BASIS[1][i], SPECTRAL_31_BASIS[2][i]]]);
+  cieRows.push([`CIE 31-band D65 metamer null-space at ${400 + 10 * i} nm`, [SPECTRAL_31_METAMERS[0][i], SPECTRAL_31_METAMERS[1][i], SPECTRAL_31_METAMERS[2][i]]]);
 }
 for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) REF.push([`Bradford LMS->sRGB-linear, row ${i + 1}`, r]);
 // the rows: three products, each a number times a variable (a channel name or a var()), not a call

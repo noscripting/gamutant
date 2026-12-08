@@ -78,7 +78,7 @@ const normRowSafe=(row,target,dp)=>{
   return q;
 };
 const inverse=c=>'calc(('+c+' - .5) / sqrt('+c+' * (1 - '+c+')))';
-const scaledClamp=(s)=>channels.map((c)=>'clamp(.00001,'+(s===1?c:s+' * '+c)+',.99999)').join(' ')+' / 1';
+const scaledClamp=(s)=>channels.map((c)=>'clamp(min(.009,max(.00001,'+(s===1?'.08':+(0.08*s).toFixed(4))+' * max(r,g,b))),'+(s===1?c:s+' * '+c)+',.99999)').join(' ')+' / 1';
 const sig=c=>'calc(.5 + .5 * '+c+' / hypot(1,'+c+'))';
 // Three known wavelengths determine the quadratic through their sigmoid inverses.
 const tR=.4,tB=-98/150;

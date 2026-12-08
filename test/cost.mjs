@@ -1,8 +1,7 @@
 // The time a part takes a distinct input, for two sheets side by side: N
 // elements whose inputs all change at once, style forced by reading the output, trimmed mean over 20 frames, per element.
 // Usage: node test/cost.mjs <a.css> <b.css> <part>   (part: okhsl-from, okhsl-from-l, fit-screen,
-// fit-screen-ray-trace, fit-screen-edge-seeker, fit-screen-ray-trace-rec2020, fit-screen-ray-trace-prophoto,
-// fit-screen-edge-seeker-a98, screen-edge, palette-step, screen-edge-rec2020, screen-edge-prophoto, okhsl, okhsv,
+// screen-edge, palette-step, screen-edge-rec2020, screen-edge-prophoto, okhsl, okhsv,
 // jzczhz, hdr-color, color-mix, color-mix-paint (the elements with .gamut-mix-paint),
 // color-interpolate, fit-gradient, device-cmyk, readable-text, readable-text-from, readable-text-range, contrast-color,
 // color-layers, color-layers-multiply, fit-gradient-ease (one easing), fit-gradient-eases (a cubic-bezier() each), both with .gamut-gradient-ease,
@@ -21,13 +20,7 @@ const PARTS = {
   // a palette step (Material's tonal palette): each element its own seed and --gamut-step
   'palette-step': ['palette-step', (r) => `--gamut-in: oklch(${(0.3 + r() * 0.6).toFixed(4)} ${(r() * 0.3).toFixed(4)} ${(r() * 360).toFixed(2)}); --gamut-step: ${r().toFixed(4)}`, '--gamut-out'],
   'screen-edge': ['screen-edge', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.4).toFixed(4)} ${(r() * 360).toFixed(2)}); --gamut-rel: 0.8`, '--gamut-out'],
-  // the elements in a wrapper whose style the part reads from its parent (--gamut-method, --gamut-target)
-  'fit-screen-ray-trace': ['fit-screen', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.4).toFixed(4)} ${(r() * 360).toFixed(2)})`, '--gamut-out', '--gamut-method: ray-trace'],
-  'fit-screen-edge-seeker': ['fit-screen', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.4).toFixed(4)} ${(r() * 360).toFixed(2)})`, '--gamut-out', '--gamut-method: edge-seeker'],
-  // the two methods to the wider targets (before 2026-10-27, the css method ran there)
-  'fit-screen-ray-trace-rec2020': ['fit-screen', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.6).toFixed(4)} ${(r() * 360).toFixed(2)})`, '--gamut-out', '--gamut-method: ray-trace; --gamut-target: rec2020'],
-  'fit-screen-ray-trace-prophoto': ['fit-screen', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 1.2).toFixed(4)} ${(r() * 360).toFixed(2)})`, '--gamut-out', '--gamut-method: ray-trace; --gamut-target: prophoto-rgb'],
-  'fit-screen-edge-seeker-a98': ['fit-screen', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.6).toFixed(4)} ${(r() * 360).toFixed(2)})`, '--gamut-out', '--gamut-method: edge-seeker; --gamut-target: a98-rgb'],
+  // the elements in a wrapper whose style the part reads from its parent (--gamut-target)
   'screen-edge-rec2020': ['screen-edge', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.4).toFixed(4)} ${(r() * 360).toFixed(2)}); --gamut-rel: 0.8`, '--gamut-out', '--gamut-target: rec2020'],
   'screen-edge-prophoto': ['screen-edge', (r) => `--gamut-in: oklch(${(0.1 + r() * 0.8).toFixed(4)} ${(r() * 0.4).toFixed(4)} ${(r() * 360).toFixed(2)}); --gamut-rel: 0.8`, '--gamut-out', '--gamut-target: prophoto-rgb'],
   okhsl: ['okhsl', (r) => `--gamut-okhsl-h: ${(r() * 360).toFixed(2)}; --gamut-okhsl-s: ${r().toFixed(4)}; --gamut-okhsl-l: ${r().toFixed(4)}`, '--gamut-out'],

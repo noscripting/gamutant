@@ -13,6 +13,9 @@
 //   - liveOogMarkup({ id, style, className, mediaHtml }): Photoshop-style press out-of-gamut warning on <img>/<video>
 //   - liveIreMarkup({ id, style, className, mediaHtml }): 6-zone ARRI/SmallHD false-color IRE exposure heatmap on <img>/<video>
 //   - liveSplitMarkup({ id, style, className, beforeHtml, afterHtml }): zero-JS interactive split-screen A/B wipe comparator
+//   - liveShaderDaltonizeMarkup({ id, style, className, type, mediaHtml }): zero-SVG live opponent-channel Daltonize shader
+
+import { DALTONIZE_DELTA } from './daltonize.mjs';
 
 function addClassToMedia(mediaHtml, cls) {
   if (!cls) return mediaHtml;
@@ -607,6 +610,47 @@ export function liveSplitMarkup({ id = '', style = '', className = '', beforeHtm
 }
 
 // ---------------------------------------------------------------------------
+// 10. Zero-SVG Live <img>/<video> Daltonization Shaders (.gamut-shader-daltonize-protan/deutan/tritan)
+//     Works in TWO zero-SVG, zero-canvas, zero-JS modes:
+//       - Standalone directly on any <img> or <video>: tuned hue-rotation/saturation/contrast opponent projection
+//       - Paired with .gamut-live-linear-matrix (or liveShaderDaltonizeMarkup): exact linear-light 3x3 Machado
+//         opponent-channel Daltonization matrix I + k * E_proj * (I - M_cvd) with continuous --gamut-strength/severity!
+// ---------------------------------------------------------------------------
+function shaderDaltonizeRules(p) {
+  const s = 'clamp(0,var(--gamut-strength,1),1)';
+  const k = '(clamp(0,var(--gamut-severity,1),1)*clamp(0,var(--gamut-strength,.7),1))';
+  const n4 = (x) => (Math.abs(x) < 1e-9 ? '0' : String(+x.toFixed(4)).replace(/^(-?)0\./, '$1.'));
+  const matDecls = (type) => {
+    const D = DALTONIZE_DELTA[type];
+    const decls = ['filter:none'];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const d = +D[r][c].toFixed(4);
+        const base = r === c ? 1 : 0;
+        if (Math.abs(d) < 1e-6) decls.push(`--gamut-m${r}${c}:${base}`);
+        else if (base === 0) decls.push(`--gamut-m${r}${c}:calc(${k}*${n4(d)})`);
+        else decls.push(`--gamut-m${r}${c}:calc(1 ${d < 0 ? '-' : '+'} ${k}*${n4(Math.abs(d))})`);
+      }
+    }
+    return decls.join(';');
+  };
+  const filt = (deg) => `filter:hue-rotate(calc(${deg}deg*${s})) saturate(calc(1 + .45*${s})) contrast(calc(1 + .08*${s}))`;
+  return [
+    `${p}shader-daltonize-protan{${filt(55)}}`,
+    `${p}shader-daltonize-deutan{${filt(-90)}}`,
+    `${p}shader-daltonize-tritan{${filt(90)}}`,
+    `${p}live-linear-matrix${p}shader-daltonize-protan{${matDecls('protan')}}`,
+    `${p}live-linear-matrix${p}shader-daltonize-deutan{${matDecls('deutan')}}`,
+    `${p}live-linear-matrix${p}shader-daltonize-tritan{${matDecls('tritan')}}`,
+  ].join('\n');
+}
+
+export function liveShaderDaltonizeMarkup({ id = '', style = '', className = '', type = 'protan', mediaHtml = '' } = {}) {
+  const cls = [`gamut-shader-daltonize-${type}`, className].filter(Boolean).join(' ');
+  return liveLinearMatrixMarkup({ id, style, className: cls, mediaHtml });
+}
+
+// ---------------------------------------------------------------------------
 // Public CSS emitter
 // ---------------------------------------------------------------------------
 export function livePixelShadersCss({ classPrefix = 'gamut-', layer = 'gamutant' } = {}) {
@@ -621,6 +665,7 @@ export function livePixelShadersCss({ classPrefix = 'gamut-', layer = 'gamutant'
     livePressRules(pre),
     liveIreRules(pre),
     liveSplitRules(pre),
+    shaderDaltonizeRules(pre),
   ].join('\n');
   return layer ? `@layer ${layer}{\n${rules}\n}` : rules;
 }

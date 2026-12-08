@@ -103,6 +103,9 @@ const CASES = {
   relight: '--gamut-in: #c86432; background: var(--gamut-out)',
   kelvin: '--gamut-temp: 3200; --gamut-duv: 0.005; background: var(--gamut-out)',
   'cvd-sim': '--gamut-in: #dc2626; --gamut-severity: 1; background: var(--gamut-out)',
+  daltonize: '--gamut-in: #dc2626; --gamut-severity: 1; --gamut-strength: 0.7; background: var(--gamut-out)',
+  crisp: '--gamut-in: #3b82f6; --gamut-bg: #0f172a; background: var(--gamut-out)',
+  ramp: '--gamut-seed: #3b82f6; background: var(--gamut-500)',
   adapt: '--gamut-in: #3b82f6; background: var(--gamut-out)',
   hct: '--gamut-hct-h: 260; --gamut-hct-c: 55; --gamut-hct-t: 45; background: var(--gamut-out)',
   'delta-e': '--gamut-de-a: #dc2626; --gamut-de-b: #2563eb',
@@ -147,8 +150,8 @@ const settle = (p) => p.evaluate(async () => {
   await document.fonts.ready;
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 });
-const body = [...['css', 'adaptive', 'ray-trace', 'edge-seeker'].flatMap((m) => ['srgb', 'display-p3', 'rec2020'].map((t) =>
-  `<div style="--gamut-method: ${m}; --gamut-target: ${t}">${element('fit-screen')}</div>`)), ...Object.keys(PARTS).map(element)].join('');
+const body = [...['srgb', 'display-p3', 'rec2020'].map((t) =>
+  `<div style="--gamut-target: ${t}">${element('fit-screen')}</div>`), ...Object.keys(PARTS).map(element)].join('');
 const read = () => [...document.querySelectorAll('body *:not(svg,svg *)')].map((e) => { const s = getComputedStyle(e); return `${s.backgroundColor} ${s.backgroundImage} ${s.color} ${s.opacity}`; });
 if (!want || want === 'order') {
   const list = Object.keys(PARTS).map((p) => files[p]);
@@ -195,7 +198,7 @@ if (want === 'bundles') {
   const placed = keys.flatMap((k) => BUNDLES[k].parts);
   say(placed.length === Object.keys(PARTS).length && new Set(placed).size === placed.length, `${placed.length} parts, each in one of the ${keys.length} sheets; ${ALL} holds all ${Object.keys(PARTS).length}`);
   // in the engines: a page of the parts the loaded sheets hold, against the whole sheet
-  const matrix = ['css', 'adaptive', 'ray-trace', 'edge-seeker'].flatMap((m) => ['srgb', 'display-p3', 'rec2020'].map((g) => `<div style="--gamut-method: ${m}; --gamut-target: ${g}">${element('fit-screen')}</div>`)).join('');
+  const matrix = ['srgb', 'display-p3', 'rec2020'].map((g) => `<div style="--gamut-target: ${g}">${element('fit-screen')}</div>`).join('');
   // Each group has its own parent so :nth-child() sees the same siblings when
   // another bundle is removed. Compare to a single fully linked reference page.
   const pageOf = groups => groups.map(group=>'<section data-bundle="'+group+'">'+

@@ -19,9 +19,9 @@ const color = () => { const k = rnd(), a = rnd() < 0.2 ? ` / ${pickOne(['0', '0.
   if (k < 0.85) return `hsl(${rnd() < 0.1 ? 'none' : f(rnd() * 360, 1)} ${f(rnd() * 100, 1)}% ${f(rnd() * 100, 1)}%${a})`;
   if (k < 0.92) return `color(rec2020 ${f(rnd())} ${f(rnd())} ${f(rnd())}${a})`;
   return pickOne(['white', 'black', 'transparent', 'red', 'lime', 'blue', 'yellow', 'magenta', 'cyan', 'grey', 'rebeccapurple']); };
-const targets = ['srgb', 'display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'], methods = ['css', 'ray-trace', 'edge-seeker', 'adaptive'];
+const targets = ['srgb', 'display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'];
 const PARTS = {
-  'fit-screen': () => ({ parent: `--gamut-target: ${pickOne(targets)}; --gamut-method: ${pickOne(methods)}`, own: `--gamut-in: ${color()}` }),
+  'fit-screen': () => ({ parent: `--gamut-target: ${pickOne(targets)}`, own: `--gamut-in: ${color()}` }),
   'screen-edge': () => ({ parent: `--gamut-target: ${pickOne(targets)}`, own: `--gamut-in: ${color()}; --gamut-rel: ${pickOne(['1', '0.5', '0.8', '0', '1.2', f(rnd(), 3)])}` }),
   'palette-step': () => ({ parent: `--gamut-in: ${color()}`, own: `--gamut-tone: ${pickOne([f(rnd() * 100, 1), 99, 50, 2, 98])}; --gamut-chroma-scale: ${pickOne(['1', '0.5', '2'])}` }),
   'readable-text': () => ({ own: `--gamut-bg: ${color()}; --gamut-ratio: ${pickOne(['4.5', '3', '7', '1.5', '21'])}${rnd() < 0.3 ? `; --gamut-readable-from: ${color()}` : ''}${rnd() < 0.2 ? `; --gamut-readable-to: ${color()}` : ''}`, prop: '--gamut-text' }),

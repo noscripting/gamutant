@@ -2,8 +2,7 @@
 // class (within 1e-4 a channel: the same 11 halvings, each step its own function) for 200 oklch() colors and 100 rgb()
 // colors with fractional channels to each of the five gamuts given as the argument, and to the gamut --gamut-target
 // gives when there is no argument, alpha included; where @function doesn't parse, the rule is dropped and a
-// declaration written before the call keeps its color. And every --gamut-method to every gamut it takes, from the
-// element, at 72 hues (every 5 degrees), 4 lightnesses and 2 chromas, the same within 1e-4. Chrome, WebKit and Firefox.
+// declaration written before the call keeps its color. Chrome, WebKit and Firefox.
 // Usage: node test/function-check.mjs   (SHEET= for another sheet)
 // Optional: GATE_BATCH=1 GATE_RSS_MIB=512 GATE_REPORT=memory.json (RSS requires Chrome).
 import { readFileSync } from 'node:fs';

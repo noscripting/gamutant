@@ -174,7 +174,7 @@ await eachEngine(async ({ name, p, log, note }) => {
   log(near(many.nest, 'navy') && near(many.won, 'rgb(204 204 204)'), `${name}: calls in a call's arguments: a color-mix() base and a device-cmyk() candidate give ${many.nest} (navy); the device-cmyk() candidate winning gives ${many.won} (rgb(204 204 204))`);
 });
 
-// --- --gamut-fit-screen(): hoisted & deduplicated :root tokens, all 5 targets x 4 methods, live var(), local isolation ---
+// --- --gamut-fit-screen(): hoisted & deduplicated :root tokens, all 5 targets, live var(), local isolation ---
 const FIT_TARGETS = ['srgb', 'display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'];
 const FIT_COLORS = ['oklch(0.7 0.35 150)', 'oklch(0.6 0.32 30)', 'oklch(0.8897 0.9149 87.53)', 'oklch(0.55 0.05 220)'];
 const fitCases = [];
@@ -204,7 +204,7 @@ const oneFit = compile('.a { color: --gamut-fit-screen(oklch(0.7 0.35 150)); }')
 console.log(`     bytes for one --gamut-fit-screen() call: ${oneFit.length} (${gzipSync(oneFit).length} gzipped)`);
 
 const fitPartCss = readFileSync(new URL('../dist/parts/fit-screen.css', import.meta.url), 'utf8');
-const fitBody = `${fitCases.map((c, i) => `<div style="--gamut-target:${c.target};--gamut-method:${c.method}"><i class="f${i}"></i><s class="gamut-fit-screen" style="--gamut-in:${c.col};color:var(--gamut-out)"></s></div>`).join('')}
+const fitBody = `${fitCases.map((c, i) => `<div style="--gamut-target:${c.target}"><i class="f${i}"></i><s class="gamut-fit-screen" style="--gamut-in:${c.col};color:var(--gamut-out)"></s></div>`).join('')}
 <i class="f-dup-a" id="fda"></i><i class="f-dup-b" id="fdb"></i><i class="f-scr" id="fscr"></i>
 <i class="f-brand" id="fbr"></i><i class="f-local" id="floc"></i><i class="f-cc" id="fcc"></i>
 <i class="f-nest-out" id="fno"></i><i class="f-nest-in" id="fni"></i>`;

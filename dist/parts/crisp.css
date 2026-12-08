@@ -1,0 +1,6 @@
+/*! gamutant.css 0.0.7, crisp.css: the crisp part alone
+   SPDX-License-Identifier: MIT */
+@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@layer gamutant{
+.gamut-crisp{--gamut-out:color-mix(oklab(from oklab(from color-mix(oklab(from var(--gamut-in,#ef4444) l a b/none),oklab(from var(--gamut-bg,transparent) none none none/calc(.01 + alpha*(.01 + .97*l)))) clamp(0,l - .22*clamp(0,var(--gamut-amount,1),2)*pow(hypot(a,b),1.25)*clamp(.12,.48 + .34*abs(a/max(1e-5,hypot(a,b))) - .36*b/max(1e-5,hypot(a,b)),1) + (2*max(0,sign(l - progress(alpha,.02,.99) + 1e-6)) - 1)*.45*clamp(0,var(--gamut-amount,1),2)*hypot(a,b)*max(0,sign(alpha - .015))*max(0,.35 - abs(l - progress(alpha,.02,.99))),1) calc(a*(1 + .08*clamp(0,var(--gamut-amount,1),2)*max(0,sign(alpha - .015))*max(0,.35 - abs(l - progress(alpha,.02,.99))))) calc(b*(1 + .08*clamp(0,var(--gamut-amount,1),2)*max(0,sign(alpha - .015))*max(0,.35 - abs(l - progress(alpha,.02,.99)))))/1) l a b/none),oklab(from var(--gamut-in,#ef4444) none none none/alpha))}}

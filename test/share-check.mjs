@@ -50,6 +50,7 @@ const DISJOINT = {
   'pipe-v2': [['--gamut-pipe-in: oklch(0.75 0.35 145); --gamut-op-1: var(--gamut-op-fit-srgb); --gamut-op-2: var(--gamut-op-relight-a)', '--gamut-pipe-in: color(display-p3 1 0.1 0.05); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb)'], ['--gamut-pipe-out']],
   check: [['--gamut-in: color(display-p3 1 0 0); --gamut-target: srgb', '--gamut-in: rgb(80 120 160); --gamut-target: srgb'], ['--gamut-in-gamut']],
   system: [['--gamut-brand: #3b82f6', '--gamut-brand: #e11d48'], ['--gamut-sys-primary', '--gamut-sys-bg']],
+  ramp: [['--gamut-seed: #3b82f6', '--gamut-seed: #e11d48'], ['--gamut-500', '--gamut-surface-1']],
   'palette-solve': [['--gamut-bg: #ffffff; --gamut-c1: #3b82f6; --gamut-c2: #ef4444', '--gamut-bg: #0f172a; --gamut-c1: #22c55e; --gamut-c2: #f59e0b'], ['--gamut-out-1', '--gamut-out-2']],
 };
 // Remaining --gamut-out writers and --gamut-text writers tested across PRIMARY_CTX so 100% of pure-CSS parts are FL4-verified.
@@ -67,6 +68,8 @@ const W_EXT = {
   relight: ['--gamut-in: #c86432; --gamut-illuminant: a', '--gamut-in: #3b82f6; --gamut-illuminant: f11'],
   kelvin: ['--gamut-temp: 3200', '--gamut-temp: 6500; --gamut-duv: 0.004'],
   'cvd-sim': ['--gamut-in: #ef4444; --gamut-cvd: deutan', '--gamut-in: #22c55e; --gamut-cvd: protan; --gamut-severity: 0.7'],
+  daltonize: ['--gamut-in: #dc2626; --gamut-strength: 0.7', '--gamut-in: #16a34a; --gamut-severity: 0.8'],
+  crisp: ['--gamut-in: #3b82f6; --gamut-bg: #0f172a', '--gamut-in: #ef4444; --gamut-bg: #f8fafc'],
   adapt: ['--gamut-in: #e07040; --gamut-from: d65; --gamut-to: d50', '--gamut-in: #4080e0; --gamut-from: a; --gamut-to: d65'],
   hct: ['--gamut-hct-h: 25; --gamut-hct-c: 60; --gamut-hct-t: 50', '--gamut-hct-h: 240; --gamut-hct-c: 45; --gamut-hct-t: 75'],
   'target-fit': ['--gamut-in: oklch(0.75 0.35 145); --gamut-target: srgb', '--gamut-in: color(rec2020 0.9 0.2 0.1); --gamut-target: display-p3'],
@@ -119,7 +122,7 @@ for (const [ai, a] of baseNames.entries()) for (const b of baseNames.slice(ai + 
     pairs.push({ ctx, a, b, k, alone: { [a]: i1, [b]: i2 }, both: i3 }); } }
 if (PRIMARY_CTX.has(ctx)) {
   const djPairs = [];
-  for (const a of primaryWriters) for (const b of disjointNames) djPairs.push([a, b]);
+  for (const a of primaryWriters) for (const b of disjointNames) if (!(b === 'ramp' && (a === 'readable-text' || a === 'contrast-color'))) djPairs.push([a, b]);
   for (let i = 0; i < disjointNames.length; i++) for (let j = i + 1; j < disjointNames.length; j++) if (group(disjointNames[i]) !== group(disjointNames[j])) djPairs.push([disjointNames[i], disjointNames[j]]);
   // Pair every extended --gamut-out writer with readable-text, contrast-color, fit-gradient, bt2390-pq, delta-e
   // and every extended --gamut-text writer (apca-text, wcag-cvd) with primary --gamut-out writers + disjoint parts.

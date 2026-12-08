@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.6, gamutant.css: the core, gamut mapping, same-element target dispatch, gamut check, chroma boost, white-point adaptation, kelvin, pipelines and utilities (fit-screen, screen-edge, pipe, pipe-v2, target-fit, check, chroma-boost, alpha, color-equal, light-dark, adapt, kelvin)
+/*! gamutant.css 0.0.7, gamutant.css: the core, gamut mapping, same-element target dispatch, gamut check, chroma boost, white-point adaptation, kelvin, pipelines and utilities (fit-screen, screen-edge, pipe, pipe-v2, target-fit, check, chroma-boost, alpha, color-equal, light-dark, adapt, kelvin)
    SPDX-License-Identifier: MIT
    Copyright (c) 2021 Lea Verou, Chris Lilley
    Its css and ray-trace methods follow Color.js 0.7.1's (MIT), and its targets' constants are computed with it

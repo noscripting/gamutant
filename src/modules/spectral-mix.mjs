@@ -148,7 +148,7 @@ export function spectralMixPart() {
         { selector: '.spectral-mix-lookup', decls: [{ name: '--gamut-out', expr: 'var(--gamut--rb-o)' }] },
       ],
     });
-    const nh1 = noneHueGuardCss('.spectral-mix', { prop: '--gamut--sm-in1', src: 'var(--gamut-pigment-1,var(--gamut-pigment,var(--gamut-in,currentColor)))', prefix: '--gamut--smq1-' });
+    const nh1 = noneHueGuardCss(['.spectral-mix-lookup', '.spectral-mix'], { prop: '--gamut--sm-in1', src: 'var(--gamut-pigment-1,var(--gamut-pigment,var(--gamut-in,currentColor)))', prefix: '--gamut--smq1-' });
     const nh2 = noneHueGuardCss('.spectral-mix', { prop: '--gamut--sm-in2', src: 'var(--gamut-pigment-2,var(--gamut-pigment-1,var(--gamut-in,currentColor)))', prefix: '--gamut--smq2-' });
     spectralCache = [nh1, nh2, k.p1Css, k.p2Css, classCss].join('\n');
   }

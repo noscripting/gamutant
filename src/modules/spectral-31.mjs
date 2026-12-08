@@ -359,58 +359,179 @@ const dotExpr = (coeffs, vars, p = 4) => {
   return parts.length ? `calc(${parts.join('')})` : '0';
 };
 
-// Format 11 illuminant channel-multiplier templates for a 31-band SPD
-function illDecls(spd, uvPower) {
+// Format 11 illuminant channel-multiplier templates for a 31-band SPD (shares identical banks via optional constBank)
+function illDecls(spd, uvPower, lmsW) {
   const decls = [];
-  for (let k = 0; k < 11; k++) {
-    const i0 = 3 * k;
-    const lanes = k < 10
-      ? [`calc(r*${fmt(spd[i0], 4)})`, `calc(g*${fmt(spd[i0 + 1], 4)})`, `calc(b*${fmt(spd[i0 + 2], 4)})`]
-      : [`calc(r*${fmt(spd[30], 4)})`, '0', '0'];
-    decls.push({ name: PN(`i${k}`), expr: lanes.join(' ') });
-  }
-  if (uvPower !== undefined) decls.push({ name: PN('uv'), expr: fmt(uvPower, 4) });
-  return decls;
-}
-
-// Continuous Planckian blackbody illuminant templates from --gamut-kelvin (1500..25000 K)
-function planckDecls() {
-  const T = 'clamp(1500,var(--gamut-kelvin,6500),25000)';
-  const m560 = `(1 - exp(-${fmt(C560, 5)}/${T}))`;
-  const lane = (ch, nm) => {
-    const s = fmt((560 / nm) ** 5, 4);
-    const c = fmt(C2 / nm, 5);
-    const dc = fmt(C560 - C2 / nm, 5);
-    return `calc(${ch}*${s}*exp(${dc}/${T})*${m560}/(1 - exp(-${c}/${T})))`;
-  };
-  const decls = [];
+  const counts = new Map();
+  const bankExprs = [];
   for (let k = 0; k < 11; k++) {
     const i0 = 3 * k;
     const expr = k < 10
-      ? [lane('r', SPECTRAL_31_WL[i0]), lane('g', SPECTRAL_31_WL[i0 + 1]), lane('b', SPECTRAL_31_WL[i0 + 2])].join(' ')
-      : `${lane('r', 700)} 0 0`;
-    decls.push({ name: PN(`i${k}`), expr });
+      ? `calc(r*${fmt(spd[i0], 3)}) calc(g*${fmt(spd[i0 + 1], 3)}) calc(b*${fmt(spd[i0 + 2], 3)})`
+      : `calc(r*${fmt(spd[30], 3)}) 0 0`;
+    bankExprs.push(expr);
+    counts.set(expr, (counts.get(expr) || 0) + 1);
   }
-  decls.push({ name: PN('uv'), expr: `calc(${fmt((560 / 365) ** 5, 4)}*exp(${fmt(C560 - C2 / 365, 5)}/${T})*${m560}/(1 - exp(-${fmt(C2 / 365, 5)}/${T})))` });
+  const shared = [...counts.entries()].find(([, n]) => n >= 4)?.[0];
+  if (shared) decls.push({ name: PN('ic'), expr: shared });
+  for (let k = 0; k < 11; k++) {
+    decls.push({ name: PN(`i${k}`), expr: bankExprs[k] === shared ? `var(${PN('ic')},0)` : bankExprs[k] });
+  }
+  if (uvPower !== undefined) decls.push({ name: PN('uv'), expr: fmt(uvPower, 3) });
+  if (lmsW) decls.push({ name: PN('lw'), expr: `color(srgb-linear ${fmt(lmsW[0], 4)} ${fmt(lmsW[1], 4)} ${fmt(lmsW[2], 4)}/1)` });
   return decls;
 }
 
-// Build 11-bank upsampled + metameric reflectance expression for a source color var
+// 1-pow zero-exp/zero-log Planckian blackbody SPD:
+//   E = pow(1 + 1000/(1024*T), 1024) ≈ exp(1000/T), e5 = pow(E, -25.693) ≈ exp(-C560/T),
+//   S(nm) = (560/nm)^5 / (pow(E, (C2/nm - C560)/1000) - e5)  (f32 max err 0.33/255 across 1500..25000 K!)
+function planckBandExpr(nm, eVar, e5Var) {
+  if (nm === 560) return `(1/(1 - ${e5Var}))`;
+  const s5 = fmt((560 / nm) ** 5, 4);
+  const d = fmt((C2 / nm - C560) / 1000, 4);
+  return `(${s5}/(pow(${eVar},${d}) - ${e5Var}))`;
+}
+
+// Exact 5-knot quadrature weights for Planck white-point LMS_w(T) (max rel err 0.025% across 1500..25000 K)
+const PLANCK_LW_KNOTS = [430, 480, 540, 590, 640];
+const PLANCK_LW_WEIGHTS = (() => {
+  const Ts = [1500, 1800, 2200, 2856, 3500, 4500, 6500, 9000, 12000, 18000, 25000];
+  const bv = (nm, T) => {
+    const E = (1 + 1000 / (1024 * T)) ** 1024, e5 = E ** -25.693;
+    return nm === 560 ? 1 / (1 - e5) : ((560 / nm) ** 5) / (E ** ((C2 / nm - C560) / 1000) - e5);
+  };
+  const solve = (A, y) => {
+    const n = A[0].length;
+    const M = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
+    const rhs = Array.from({ length: n }, (_, i) => A.reduce((s, r, k) => s + r[i] * y[k], 0));
+    for (let i = 0; i < n; i++) {
+      let p = i; for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+      [M[i], M[p]] = [M[p], M[i]]; [rhs[i], rhs[p]] = [rhs[p], rhs[i]];
+      const d = M[i][i];
+      for (let j = i; j < n; j++) M[i][j] /= d; rhs[i] /= d;
+      for (let r = 0; r < n; r++) if (r !== i) { const f = M[r][i]; for (let j = i; j < n; j++) M[r][j] -= f * M[i][j]; rhs[r] -= f * rhs[i]; }
+    }
+    return rhs;
+  };
+  const A = Ts.map((T) => PLANCK_LW_KNOTS.map((nm) => bv(nm, T)));
+  return [0, 1, 2].map((c) => {
+    const y = Ts.map((T) => SPECTRAL_31_WL.reduce((s, nm, i) => s + bv(nm, T) * CMF_B[i][c], 0));
+    return solve(A.map((r, k) => r.map((v) => v / y[k])), y.map(() => 1));
+  });
+})();
+
+const STATIC_ILL_LMS = SPECTRAL_31_ILLUMINANT_IDS.map((id) => {
+  const spd = SPECTRAL_31_ILLUMINANTS[id];
+  return [0, 1, 2].map((c) => SPECTRAL_31_WL.reduce((s, _, i) => s + spd[i] * CMF_B[i][c], 0));
+});
+
+// Unified 8-illuminant (7 CIE + continuous Kelvin) SPD table + analytic LMS_w driven by binary weights w0..w7
+function unifiedIllDecls() {
+  const eVar = `var(${PN('e')},1)`, e5Var = `var(${PN('e5')},0)`;
+  const spds = SPECTRAL_31_ILLUMINANT_IDS.map((id) => SPECTRAL_31_ILLUMINANTS[id]);
+  const uvs = SPECTRAL_31_ILLUMINANT_IDS.map((id) => SPECTRAL_31_UV[id]);
+  const W = (j) => `var(${PN(`w${j}`)},0)`;
+  const bandExpr = (idx) => {
+    const terms = spds.map((s, j) => `${W(j)}*${fmt(s[idx], 3)}`);
+    terms.push(`${W(7)}*${planckBandExpr(SPECTRAL_31_WL[idx], eVar, e5Var)}`);
+    return `(${terms.join(' + ')})`;
+  };
+  const kpDecls = PLANCK_LW_KNOTS.map((nm, j) => ({ name: PN(`k${j}`), expr: `calc(${planckBandExpr(nm, eVar, e5Var)})` }));
+  const lwChan = (c) => {
+    const staticTerms = STATIC_ILL_LMS.map((l, j) => `${W(j)}*${fmt(l[c], 4)}`);
+    const kSum = dotExpr(PLANCK_LW_WEIGHTS[c], PLANCK_LW_KNOTS.map((_, j) => `var(${PN(`k${j}`)},0)`), 4).replace(/^calc\(/, '(');
+    return `calc(${staticTerms.join(' + ')} + ${W(7)}*${kSum})`;
+  };
+  const decls = [
+    { name: PN('e'), expr: 'pow(1 + 1000/(1024*clamp(1500,var(--gamut-kelvin,6500),25000)),1024)' },
+    { name: PN('e5'), expr: `pow(${eVar},-25.693)` },
+    ...kpDecls,
+    { name: PN('id'), expr: `calc(var(${PN('b0')},0) + var(${PN('b1')},0) + var(${PN('b2')},0))` },
+    { name: PN('w0'), expr: `max(0,1 - ${V('id')})` },
+    ...Array.from({ length: 7 }, (_, j) => ({
+      name: PN(`w${j + 1}`),
+      expr: `max(0,1 - abs(${V('id')} - ${j + 1}))`,
+    })),
+  ];
+  for (let k = 0; k < 11; k++) {
+    const i0 = 3 * k;
+    const lanes = k < 10
+      ? [`calc(r*${bandExpr(i0)})`, `calc(g*${bandExpr(i0 + 1)})`, `calc(b*${bandExpr(i0 + 2)})`]
+      : [`calc(r*${bandExpr(30)})`, '0', '0'];
+    decls.push({ name: PN(`i${k}`), expr: lanes.join(' ') });
+  }
+  const uvTerms = uvs.map((v, j) => `${W(j)}*${fmt(v, 3)}`);
+  uvTerms.push(`${W(7)}*(1 - ${e5Var})*${planckBandExpr(365, eVar, e5Var)}`);
+  decls.push({ name: PN('uv'), expr: `calc(${uvTerms.join(' + ')})` });
+  decls.push({ name: PN('lw'), expr: `color(srgb-linear ${lwChan(0)} ${lwChan(1)} ${lwChan(2)}/1)` });
+  return decls;
+}
+
+// Shared basis template for bank k (emitted ONCE, shared by primary u0..u10 and secondary v0..v10!)
+function basisBankTpl(k) {
+  const i0 = 3 * k;
+  const nLanes = k < 10 ? 3 : 1;
+  const chans = ['r', 'g', 'b'];
+  const lanes = [];
+  for (let j = 0; j < nLanes; j++) {
+    const idx = i0 + j;
+    const terms = [];
+    for (let c = 0; c < 3; c++) {
+      const v = BASIS_31[c][idx];
+      if (Math.abs(v) < 1e-4) continue;
+      const s = fmt(Math.abs(v), 3);
+      terms.push(terms.length === 0 ? `${v < 0 ? '-' : ''}${s}*${chans[c]}` : `${v < 0 ? ' - ' : ' + '}${s}*${chans[c]}`);
+    }
+    lanes.push(`calc(${terms.join('') || '0'})`);
+  }
+  while (lanes.length < 3) lanes.push('0');
+  return lanes.join(' ');
+}
+
+// Packed 3-mode metamer shift bank k (reads r=m1, g=m2, b=m3 from transient color --gamut--s31-m!)
+function metamerColorExpr(k) {
+  const i0 = 3 * k;
+  const nLanes = k < 10 ? 3 : 1;
+  const chans = ['r', 'g', 'b'];
+  const lanes = [];
+  for (let j = 0; j < nLanes; j++) {
+    const idx = i0 + j;
+    const terms = [];
+    for (let m = 0; m < 3; m++) {
+      const v = METAMER_MODES[m][idx];
+      if (Math.abs(v) < 5e-4) continue;
+      const s = fmt(Math.abs(v), 3);
+      terms.push(terms.length === 0 ? `${v < 0 ? '-' : ''}${s}*${chans[m]}` : `${v < 0 ? ' - ' : ' + '}${s}*${chans[m]}`);
+    }
+    lanes.push(terms.length ? `calc(${terms.join('')})` : '0');
+  }
+  while (lanes.length < 3) lanes.push('0');
+  return col(`var(${PN('m')},red)`, lanes[0], lanes[1], lanes[2]);
+}
+
+// Build 11-bank upsampled + metameric reflectance expression (used by direct @function forms)
 function upsampleBankExpr(srcVar, k, withMetamer = true) {
   const i0 = 3 * k;
   const nLanes = k < 10 ? 3 : 1;
   const lanes = [];
   for (let j = 0; j < nLanes; j++) {
     const idx = i0 + j;
-    const br = fmt(BASIS_31[0][idx], 4), bg = fmt(BASIS_31[1][idx], 4), bb = fmt(BASIS_31[2][idx], 4);
-    let body = `${br}*r + ${bg}*g + ${bb}*b`;
-    if (withMetamer) {
-      const m1 = METAMER_MODES[0][idx], m2 = METAMER_MODES[1][idx], m3 = METAMER_MODES[2][idx];
-      body += `${m1 < 0 ? ' - ' : ' + '}${fmt(Math.abs(m1), 4)}*${V('m1')}`;
-      body += `${m2 < 0 ? ' - ' : ' + '}${fmt(Math.abs(m2), 4)}*${V('m2')}`;
-      body += `${m3 < 0 ? ' - ' : ' + '}${fmt(Math.abs(m3), 4)}*${V('m3')}`;
+    const terms = [];
+    const chans = ['r', 'g', 'b'];
+    for (let c = 0; c < 3; c++) {
+      const v = BASIS_31[c][idx];
+      if (Math.abs(v) < 1e-4) continue;
+      const s = fmt(Math.abs(v), 3);
+      terms.push(terms.length === 0 ? `${v < 0 ? '-' : ''}${s}*${chans[c]}` : `${v < 0 ? ' - ' : ' + '}${s}*${chans[c]}`);
     }
-    lanes.push(`clamp(0,${body},1)`);
+    if (withMetamer) {
+      for (let m = 0; m < 3; m++) {
+        const v = METAMER_MODES[m][idx];
+        if (Math.abs(v) < 5e-4) continue;
+        terms.push(`${v < 0 ? ' - ' : ' + '}${fmt(Math.abs(v), 3)}*${V(`m${m + 1}`)}`);
+      }
+    }
+    lanes.push(`clamp(0,${terms.join('') || '0'},1)`);
   }
   while (lanes.length < 3) lanes.push('0');
   return col(srcVar, lanes[0], lanes[1], lanes[2]);
@@ -425,7 +546,8 @@ function sum11(leaves) {
 }
 
 // 3-lane SIMD multiplication via polarization identity: (A+B)^2/2 - (A-B)^2/2 = 2 * ((A+B)/2)^2 - 2 * ((A-B)/2)^2 = A*B
-const mulVec = (A, B, tNg = V('ng'), tSq = V('sq'), tNs = V('ns'), tX2 = V('x2')) =>
+const VF = (n, fb = '0') => `var(${PN(n)},${fb})`;
+const mulVec = (A, B, tNg = VF('ng'), tSq = VF('sq'), tNs = VF('ns'), tX2 = VF('x2')) =>
   colT(mix(colT(mix(A, B), tSq), colT(mix(A, colT(B, tNg)), tNs)), tX2);
 
 // ---------------------------------------------------------------------------
@@ -442,7 +564,6 @@ export function spectral31Part() {
     { name: PN('in'), syntax: '<color>', initial: 'transparent' },
     { name: PN('in2'), syntax: '<color>', initial: 'transparent' },
     { name: PN('lms'), syntax: '<color>', initial: 'transparent' },
-    { name: PN('lw'), syntax: '<color>', initial: 'transparent' },
     { name: PN('gn'), syntax: '<color>', initial: 'transparent' },
   ];
 
@@ -453,47 +574,52 @@ export function spectral31Part() {
     const vars = k < 10 ? ['r', 'g', 'b'] : ['r'];
     const rows = [0, 1, 2].map((c) => {
       const coeffs = vars.map((_, j) => CMF_B[i0 + j][c] * mult);
-      return dotExpr(coeffs, vars, 4);
+      return dotExpr(coeffs, vars, 3);
     });
     cmfDecls.push({ name: PN(`c${k}`), expr: rows.join(' ') });
   }
 
-  // Shared arithmetic & Kubelka-Munk / hyperbolic glazing templates (all unregistered!)
+  // Shared arithmetic & Kubelka-Munk / algebraic glazing templates (all unregistered!)
   const helperDecls = [
     { name: PN('ng'), expr: 'calc(-1*r) calc(-1*g) calc(-1*b)' },
     { name: PN('sq'), expr: 'calc(r*r) calc(g*g) calc(b*b)' },
     { name: PN('ns'), expr: 'calc(-1*r*r) calc(-1*g*g) calc(-1*b*b)' },
     { name: PN('x2'), expr: 'calc(2*r) calc(2*g) calc(2*b)' },
-    { name: PN('m1'), expr: 'var(--gamut-metamer-1,var(--gamut-metamer,0))' },
-    { name: PN('m2'), expr: 'var(--gamut-metamer-2,0)' },
-    { name: PN('m3'), expr: 'var(--gamut-metamer-3,0)' },
+    { name: PN('cl'), expr: 'clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)' },
+    { name: PN('cl2'), expr: 'clamp(0,2*r,1) clamp(0,2*g,1) clamp(0,2*b,1)' },
+    { name: PN('m'), expr: 'color(srgb-linear var(--gamut-metamer-1,var(--gamut-metamer,0)) var(--gamut-metamer-2,0) var(--gamut-metamer-3,0)/1)' },
     { name: PN('in'), expr: col('var(--gamut--s3-in)', 'r', 'g', 'b') },
     { name: PN('in2'), expr: col('var(--gamut-glaze,var(--gamut-pigment-2,#2f42c5))', 'r', 'g', 'b') },
-    // Default illuminant: D65
-    ...illDecls(SPECTRAL_31_ILLUMINANTS.d65, SPECTRAL_31_UV.d65),
+    // Unified 8-illuminant SPD + analytic LMS_w (d65, a, d50, fl2, fl11, led-b1, sodium-hps, continuous kelvin)
+    ...unifiedIllDecls(),
     ...cmfDecls,
-    // Factored RGB-upsampled (+ metameric) banks u0..u10 so .spectral-31 / .spectral-km / .spectral-glaze emit them ONCE
+    // Shared basis templates bk0..bk10 (emitted ONCE, reused by u0..u10 and v0..v10!)
+    ...Array.from({ length: 11 }, (_, k) => ({
+      name: PN(`bk${k}`),
+      expr: basisBankTpl(k),
+    })),
+    // Factored RGB-upsampled (+ metameric) banks u0..u10
     ...Array.from({ length: 11 }, (_, k) => ({
       name: PN(`u${k}`),
-      expr: upsampleBankExpr(V('in'), k, true),
+      expr: colT(mix(colT(V('in'), VF(`bk${k}`)), metamerColorExpr(k)), VF('cl2')),
     })),
     // Reflectance banks r0..r10 (direct --gamut-s0..s10 override OR live RGB-upsampled + metameric null-space)
     ...Array.from({ length: 11 }, (_, k) => ({
       name: PN(`r${k}`),
       expr: `var(--gamut-s${k},${V(`u${k}`)})`,
     })),
-    // Reflected radiant flux f0..f10 = R_k * I_k (hook point for fluorescence emission!)
+    // Reflected radiant flux f0..f10 = R_k * I_k
     ...Array.from({ length: 11 }, (_, k) => ({
       name: PN(`f${k}`),
-      expr: colT(V(`r${k}`), V(`i${k}`)),
+      expr: colT(V(`r${k}`), VF(`i${k}`)),
     })),
-    // 31-band CIE 1931 Bradford-fused LMS sample integral & illuminant white integral
-    { name: PN('lms'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(V(`f${k}`), V(`c${k}`)))) },
-    { name: PN('lw'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(colT('color(srgb-linear 1 1 1)', V(`i${k}`)), V(`c${k}`)))) },
+    // 31-band CIE 1931 Bradford-fused LMS sample integral
+    { name: PN('lr'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(V(`f${k}`), VF(`c${k}`)))) },
+    { name: PN('lms'), expr: VF('lr', 'red') },
     // Bradford cone gain: (L_D65 / L_w, M_D65 / M_w, S_D65 / S_w)
     {
       name: PN('gn'),
-      expr: col(V('lw'),
+      expr: col(VF('lw', 'red'),
         `calc(${fmt(LMS_D65[0], 5)}/max(1e-9,r))`,
         `calc(${fmt(LMS_D65[1], 5)}/max(1e-9,g))`,
         `calc(${fmt(LMS_D65[2], 5)}/max(1e-9,b))`,
@@ -511,10 +637,10 @@ export function spectral31Part() {
     },
   ];
 
-  // Shared secondary-input upsampled banks v0..v10 for .spectral-km & .spectral-glaze (emitted ONCE!)
+  // Shared secondary-input upsampled banks v0..v10 reuse bk0..bk10 (emitted ONCE!)
   const bank2Decls = Array.from({ length: 11 }, (_, k) => ({
     name: PN(`v${k}`),
-    expr: upsampleBankExpr(V('in2'), k, false),
+    expr: colT(colT(V('in2'), VF(`bk${k}`)), VF('cl')),
   }));
 
   // 31-Band Opaque Kubelka-Munk Mixing (.spectral-km)
@@ -525,77 +651,92 @@ export function spectral31Part() {
     { name: PN('rf'), expr: `${kmRfLane('r')} ${kmRfLane('g')} ${kmRfLane('b')}` },
     { name: PN('t'), expr: 'clamp(0,var(--gamut-mix,calc(max(0,var(--gamut-weight-2,1))/max(1e-9,max(0,var(--gamut-weight-1,1)) + max(0,var(--gamut-weight-2,1))))),1)' },
     ...Array.from({ length: 11 }, (_, k) => {
-      const r1 = `var(--gamut-s${k},${V(`u${k}`)})`;
-      const r2 = `var(--gamut-p2-s${k},${V(`v${k}`)})`;
-      const kmMix = `color-mix(in srgb-linear,${colT(r1, V('ks'))} calc(100%*(1 - ${V('t')})),${colT(r2, V('ks'))} calc(100%*${V('t')}))`;
-      return { name: PN(`r${k}`), expr: colT(kmMix, V('rf')) };
+      const r1 = `var(--gamut-s${k},${VF(`u${k}`, 'red')})`;
+      const r2 = `var(--gamut-p2-s${k},${VF(`v${k}`, 'red')})`;
+      const kmMix = `color-mix(in srgb-linear,${colT(r1, VF('ks'))} calc(100%*(1 - ${VF('t')})),${colT(r2, VF('ks'))} calc(100%*${VF('t')}))`;
+      return { name: PN(`r${k}`), expr: colT(kmMix, VF('rf')) };
     }),
   ];
 
-  // 31-Band Exact Hyperbolic Cayley Kubelka (1948) Two-Flux Translucent Glazing (.spectral-glaze)
-  // R_glaze(G, M, X) = tanh(atanh(M) + atanh(tanh(atanh(G) - atanh(M)) * exp(-2*b(M)*X)))
-  const atanhLane = (c, s = '') => `calc(${s}.5*log((1 + clamp(.0005,${c},.9995))/(1 - clamp(.0005,${c},.9995))))`;
-  const atanhSigned = (c) => `calc(.5*log((1 + clamp(-.9995,${c},.9995))/(1 - clamp(-.9995,${c},.9995))))`;
-  const tanh2Lane = (c) => `calc(sign(${c})*(1 - exp(-4*abs(${c})))/(1 + exp(-4*abs(${c}))))`;
-  const attenLane = (c) => `calc(exp(-1*max(0,var(--gamut-thickness,.5))*(1 - clamp(.0005,${c},.9995)*clamp(.0005,${c},.9995))/clamp(.0005,${c},.9995)))`;
+  // 31-Band Zero-exp/Zero-log Algebraic Kubelka (1948) Two-Flux Translucent Glazing (.spectral-glaze)
+  // Exact Möbius identity: R_glaze(g, m, X) = p + T^2 / (1/g - p),
+  // where u = exp(-t) ≈ pow(1 + min(25, X*(1/m - m))/512, -512) (f32 max err 0.086/255!).
+  const glazeU = (c) => `pow(1 + min(25,${VF('tx')}*(1/${c} - ${c}))/512,-512)`;
+  const glazePLane = (c) => `calc(1/${c} - (1/${c} - ${c})/(1 - ${c}*${c}*${glazeU(c)}))`;
+  const glazeT2Lane = (c) => {
+    const u = glazeU(c);
+    const den = `(1 - ${c}*${c}*${u})`;
+    return `calc(${u}*(1 - ${c}*${c})*(1 - ${c}*${c})/(${den}*${den}))`;
+  };
+  const invGLane = (c) => `calc(1/clamp(.0005,${c},.9995))`;
+  const cmLane = (c) => `clamp(.0005,${c},.9995)`;
+  const mulHalf = (A, B, tNg = VF('ng'), tSq = VF('sq'), tNs = VF('ns')) =>
+    mix(colT(mix(A, B), tSq), colT(mix(A, colT(B, tNg)), tNs));
   const glazeDecls = [
-    { name: PN('ah'), expr: `${atanhLane('r')} ${atanhLane('g')} ${atanhLane('b')}` },
-    { name: PN('na'), expr: `${atanhLane('r', '-')} ${atanhLane('g', '-')} ${atanhLane('b', '-')}` },
-    { name: PN('as'), expr: `${atanhSigned('r')} ${atanhSigned('g')} ${atanhSigned('b')}` },
-    { name: PN('th'), expr: `${tanh2Lane('r')} ${tanh2Lane('g')} ${tanh2Lane('b')}` },
-    { name: PN('at'), expr: `${attenLane('r')} ${attenLane('g')} ${attenLane('b')}` },
+    { name: PN('tx'), expr: 'max(0,var(--gamut-thickness,.5))' },
+    { name: PN('cm'), expr: `${cmLane('r')} ${cmLane('g')} ${cmLane('b')}` },
+    { name: PN('gp'), expr: `${glazePLane('r')} ${glazePLane('g')} ${glazePLane('b')}` },
+    { name: PN('gt'), expr: `${glazeT2Lane('r')} ${glazeT2Lane('g')} ${glazeT2Lane('b')}` },
+    { name: PN('ig'), expr: `${invGLane('r')} ${invGLane('g')} ${invGLane('b')}` },
+    // h2 = 1/r (2x scaled so mulHalf(t_k, q_k) = 0.5 * T^2 * (2 / (1/g - p)) = T^2 / (1/g - p) directly, dropping 11 colT(...,x2)!)
+    { name: PN('h2'), expr: 'calc(1/r) calc(1/g) calc(1/b)' },
     ...Array.from({ length: 11 }, (_, k) => ({
       name: PN(`g${k}`),
-      expr: `var(--gamut-g${k},var(--gamut-p2-s${k},${V(`v${k}`)}))`,
+      expr: colT(`var(--gamut-g${k},var(--gamut-p2-s${k},${VF(`v${k}`, 'red')}))`, VF('cm')),
+    })),
+    ...Array.from({ length: 11 }, (_, k) => ({
+      name: PN(`p${k}`),
+      expr: colT(VF(`g${k}`, 'red'), VF('gp')),
+    })),
+    ...Array.from({ length: 11 }, (_, k) => ({
+      name: PN(`t${k}`),
+      expr: colT(VF(`g${k}`, 'red'), VF('gt')),
     })),
     ...Array.from({ length: 11 }, (_, k) => {
-      const gBank = `var(--gamut-s${k},${V(`u${k}`)})`;
-      const mBank = V(`g${k}`);
-      const alpha = colT(mBank, V('ah'));
-      const beta = colT(gBank, V('ah'));
-      const negAlpha = colT(mBank, V('na'));
-      const w0 = colT(mix(beta, negAlpha), V('th'));
-      const u = colT(mBank, V('at'));
-      const w1 = mulVec(w0, u);
-      return { name: PN(`r${k}`), expr: colT(mix(alpha, colT(w1, V('as'))), V('th')) };
+      const gBank = `var(--gamut-s${k},${VF(`u${k}`, 'red')})`;
+      const p = VF(`p${k}`, 'red');
+      return { name: PN(`q${k}`), expr: colT(mix(colT(gBank, VF('ig')), colT(p, VF('ng'))), VF('h2')) };
     }),
+    ...Array.from({ length: 11 }, (_, k) => ({
+      name: PN(`r${k}`),
+      expr: colT(mix(VF(`p${k}`, 'red'), mulHalf(VF(`t${k}`, 'red'), VF(`q${k}`, 'red'))), VF('x2')),
+    })),
   ];
 
   // Camera-unadapted mode (.spectral-camera): uniform gain 1 / Y_w instead of Bradford diagonal cone gain
   const ywExpr = dotExpr(BRAD_INV_Y, ['r', 'g', 'b'], 5);
   const cameraDecls = [
-    { name: PN('gn'), expr: col(V('lw'), `calc(1/max(1e-9,${ywExpr}))`, `calc(1/max(1e-9,${ywExpr}))`, `calc(1/max(1e-9,${ywExpr}))`) },
+    { name: PN('gn'), expr: col(VF('lw', 'red'), `calc(1/max(1e-9,${ywExpr}))`, `calc(1/max(1e-9,${ywExpr}))`, `calc(1/max(1e-9,${ywExpr}))`) },
   ];
 
   const baseSel = '.spectral-31,.metamer,.spectral-km,.spectral-glaze,.spectral-thin-film,.spectral-fluoresce';
 
-  // Illuminant container queries + modifier classes (put @container before .illuminant-* so element modifier wins!)
+  // Binary 3-bit @container illuminant dispatch (3 @container rules cover all 8 core illuminants: d65..kelvin!)
+  //   0=d65, 1=a, 2=d50, 3=fl2, 4=fl11, 5=led-b1/ledb1, 6=sodium-hps/hps, 7=kelvin
   const illContainerBlocks = [
-    ...SPECTRAL_31_ILLUMINANT_IDS.filter((id) => id !== 'd65').map((id) => {
-      const cond = id === 'led-b1'
-        ? 'style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1)'
-        : id === 'sodium-hps'
-          ? 'style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps)'
-          : `style(--gamut-illuminant:${id})`;
-      return {
-        at: `@container ${cond}`,
-        rules: [{ selector: baseSel, decls: illDecls(SPECTRAL_31_ILLUMINANTS[id], SPECTRAL_31_UV[id]) }],
-      };
-    }),
     {
-      at: '@container style(--gamut-illuminant:kelvin)',
-      rules: [{ selector: baseSel, decls: planckDecls() }],
+      at: '@container style(--gamut-illuminant:a) or style(--gamut-illuminant:fl2) or style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1) or style(--gamut-illuminant:kelvin)',
+      rules: [{ selector: baseSel, decls: [{ name: PN('b0'), expr: '1' }] }],
+    },
+    {
+      at: '@container style(--gamut-illuminant:d50) or style(--gamut-illuminant:fl2) or style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps) or style(--gamut-illuminant:kelvin)',
+      rules: [{ selector: baseSel, decls: [{ name: PN('b1'), expr: '2' }] }],
+    },
+    {
+      at: '@container style(--gamut-illuminant:fl11) or style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1) or style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps) or style(--gamut-illuminant:kelvin)',
+      rules: [{ selector: baseSel, decls: [{ name: PN('b2'), expr: '4' }] }],
     },
   ];
 
+  // Element modifier classes (placed after @container so element modifier overrides ancestor --gamut-illuminant)
   const illClassRules = [
-    ...SPECTRAL_31_ILLUMINANT_IDS.map((id) => {
+    ...SPECTRAL_31_ILLUMINANT_IDS.map((id, idx) => {
       const sel = id === 'led-b1' ? '.illuminant-led-b1,.illuminant-ledb1'
         : id === 'sodium-hps' ? '.illuminant-sodium-hps,.illuminant-hps'
           : `.illuminant-${id}`;
-      return { selector: sel, decls: [{ name: '--gamut-illuminant', expr: id }, ...illDecls(SPECTRAL_31_ILLUMINANTS[id], SPECTRAL_31_UV[id])] };
+      return { selector: sel, decls: [{ name: '--gamut-illuminant', expr: id }, { name: PN('id'), expr: String(idx) }] };
     }),
-    { selector: '.illuminant-kelvin,.spectral-kelvin', decls: [{ name: '--gamut-illuminant', expr: 'kelvin' }, ...planckDecls()] },
+    { selector: '.illuminant-kelvin,.spectral-kelvin', decls: [{ name: '--gamut-illuminant', expr: 'kelvin' }, { name: PN('id'), expr: '7' }] },
   ];
 
   coreCache = `${noneHueGuardCss(baseSel, { prop: '--gamut--s3-in', src: 'var(--gamut-substrate,var(--gamut-pigment-1,var(--gamut-in,#808080)))', prefix: '--gamut--s3q-' })}\n${compileFamilyClass({
@@ -620,14 +761,22 @@ export function spectral31Part() {
 // 7. Presets Part: Measured 31-Band Artist Pigments & Classic Metameric Pair
 //    (.pigment-*, .pigment2-*, .metamer-olive-a, .metamer-olive-b)
 // ---------------------------------------------------------------------------
-function spectrumBankDecls(R31, prefix = '--gamut-s') {
-  return Array.from({ length: 11 }, (_, k) => {
+function spectrumBankDecls(R31, prefix = '--gamut-s', sharedTag = null) {
+  const exprs = Array.from({ length: 11 }, (_, k) => {
     const i0 = 3 * k;
-    const expr = k < 10
+    return k < 10
       ? `color(srgb-linear ${fmt(R31[i0], 3)} ${fmt(R31[i0 + 1], 3)} ${fmt(R31[i0 + 2], 3)})`
       : `color(srgb-linear ${fmt(R31[30], 3)} 0 0)`;
-    return { name: `${prefix}${k}`, expr };
   });
+  const counts = new Map();
+  for (const e of exprs) counts.set(e, (counts.get(e) || 0) + 1);
+  const shared = sharedTag && [...counts.entries()].find(([, n]) => n >= 5)?.[0];
+  const decls = [];
+  if (shared) decls.push({ name: PN(sharedTag), expr: shared });
+  for (let k = 0; k < 11; k++) {
+    decls.push({ name: `${prefix}${k}`, expr: exprs[k] === shared ? `var(${PN(sharedTag)},red)` : exprs[k] });
+  }
+  return decls;
 }
 
 let presetsCache;
@@ -635,12 +784,33 @@ export function spectral31PresetsPart() {
   if (presetsCache) return presetsCache;
   const rules = [];
   for (const [id, curve] of Object.entries(SPECTRAL_31_PIGMENTS)) {
-    rules.push({ selector: `.pigment-${id}`, decls: spectrumBankDecls(curve, '--gamut-s') });
-    rules.push({ selector: `.pigment2-${id}`, decls: spectrumBankDecls(curve, '--gamut-p2-s') });
+    if (id === 'mars-black') {
+      // BASIS_31 sums identically to 1.0 across all 31 bands -> constant 0.035 equals exact neutral upsampling!
+      rules.push({ selector: '.pigment-mars-black', decls: [{ name: '--gamut-in', expr: 'color(srgb-linear .035 .035 .035)' }, { name: '--gamut-pigment-1', expr: 'color(srgb-linear .035 .035 .035)' }, { name: '--gamut-substrate', expr: 'color(srgb-linear .035 .035 .035)' }] });
+      rules.push({ selector: '.pigment2-mars-black', decls: [{ name: '--gamut-pigment-2', expr: 'color(srgb-linear .035 .035 .035)' }, { name: '--gamut-glaze', expr: 'color(srgb-linear .035 .035 .035)' }] });
+      continue;
+    }
+    const tag = id === 'titanium-white' ? 'tw' : null;
+    rules.push({ selector: `.pigment-${id}`, decls: spectrumBankDecls(curve, '--gamut-s', tag ? `${tag}1` : null) });
+    rules.push({ selector: `.pigment2-${id}`, decls: spectrumBankDecls(curve, '--gamut-p2-s', tag ? `${tag}2` : null) });
   }
-  for (const [id, curve] of Object.entries(SPECTRAL_31_METAMER_PAIRS)) {
-    rules.push({ selector: `.metamer-${id}`, decls: spectrumBankDecls(curve, '--gamut-s') });
-  }
+  // Classic olive metamer pair: exact 0.000e+0 match to upsampleSpectral31([.22,.26,.14], +-0.64 M0 +-0.47 M1)!
+  rules.push({
+    selector: '.metamer-olive-a',
+    decls: [
+      { name: '--gamut-in', expr: 'color(srgb-linear .22 .26 .14)' },
+      { name: '--gamut-metamer-1', expr: '-.64' },
+      { name: '--gamut-metamer-2', expr: '-.47' },
+    ],
+  });
+  rules.push({
+    selector: '.metamer-olive-b',
+    decls: [
+      { name: '--gamut-in', expr: 'color(srgb-linear .22 .26 .14)' },
+      { name: '--gamut-metamer-1', expr: '.64' },
+      { name: '--gamut-metamer-2', expr: '.47' },
+    ],
+  });
   presetsCache = compileFamilyClass({
     doc: '/* 31-band measured artist pigments (.pigment-*, .pigment2-*) & classic metameric pair (.metamer-olive-a/b). */',
     rules,
@@ -656,28 +826,32 @@ export function spectral31PresetsPart() {
 let thinFilmCache;
 export function spectralThinFilmPart() {
   if (thinFilmCache) return thinFilmCache;
-  const n1 = 'clamp(1.01,var(--gamut-film-ior,1.333),4)';
-  const n2 = 'clamp(1,var(--gamut-substrate-ior,1),4)';
+  const n1 = 'var(--gamut--tf-n1,1.333)';
+  const n2 = 'var(--gamut--tf-n2,1)';
   const th = '(clamp(0,var(--gamut-angle,0),85)*pi/180)';
-  const c0 = `cos(${th})`, s0 = `sin(${th})`;
-  const c1 = `sqrt(max(1e-6,1 - (${s0}/${n1})*(${s0}/${n1})))`;
-  const c2 = `sqrt(max(1e-6,1 - (${s0}/${n2})*(${s0}/${n2})))`;
-  const rs01 = `((${c0} - ${n1}*${c1})/(${c0} + ${n1}*${c1}))`;
-  const rs12 = `((${n1}*${c1} - ${n2}*${c2})/(${n1}*${c1} + ${n2}*${c2}))`;
-  const rp01 = `((${n1}*${c0} - ${c1})/(${n1}*${c0} + ${c1}))`;
-  const rp12 = `((${n2}*${c1} - ${n1}*${c2})/(${n2}*${c1} + ${n1}*${c2}))`;
-  const opd = `(4*pi*${n1}*max(0,var(--gamut-film-nm,250))*${c1})`;
-  const gain = 'max(0,var(--gamut-film-gain,1))';
+  const s0 = `sin(${th})`;
+  // Pack (c0, c1, c2) into one transient color(srgb-linear ...) so rs01/rs12/rp01/rp12 read short channels r, g, b!
+  const csCol = `color(srgb-linear cos(${th}) sqrt(max(1e-6,1 - (${s0}/${n1})*(${s0}/${n1}))) sqrt(max(1e-6,1 - (${s0}/${n2})*(${s0}/${n2})))/1)`;
+  const opd = `4*pi*${n1}*max(0,var(--gamut-film-nm,250))*g`;
+  const rs01 = `(r - ${n1}*g)/(r + ${n1}*g)`;
+  const rs12 = `(${n1}*g - ${n2}*b)/(${n1}*g + ${n2}*b)`;
+  const rp01 = `(${n1}*r - g)/(${n1}*r + g)`;
+  const rp12 = `(${n2}*g - ${n1}*b)/(${n2}*g + ${n1}*b)`;
+  const toAiryParams = (r01, r12) => col(
+    col('var(--gamut--tf-c,red)', `calc(${r01})`, `calc(${r12})`, `calc(${opd})`),
+    'calc((1 - r*r)*(1 - g*g))',
+    'calc(2*r*g)',
+    'b',
+  );
 
-  const airyLane = (nm) => `calc(${gain}*(r + g*cos(b/${nm}))/(1 + .25*g*g + g*cos(b/${nm})))`;
-  const bankExpr = (k) => {
+  // Algebraic rewrite: (r01^2+r12^2 + g*cos) / (1 + .25*g^2 + g*cos) === 1 - (1-r01^2)(1-r12^2) / (1 + .25*g^2 + g*cos)
+  // Cuts cos() calls 62 -> 31 (2x faster!) and applies --gamut-film-gain ONCE on lms!
+  const airyLane = (nm) => `calc(1 - r/(1 + .25*g*g + g*cos(b/${nm})))`;
+  const bankTpl = (k) => {
     const i0 = 3 * k;
-    const lanes = k < 10
-      ? [airyLane(SPECTRAL_31_WL[i0]), airyLane(SPECTRAL_31_WL[i0 + 1]), airyLane(SPECTRAL_31_WL[i0 + 2])]
-      : [airyLane(700), '0', '0'];
-    const sCol = col('var(--gamut--tf-s)', lanes[0], lanes[1], lanes[2]);
-    const pCol = col('var(--gamut--tf-p)', lanes[0], lanes[1], lanes[2]);
-    return mix(sCol, pCol);
+    return k < 10
+      ? `${airyLane(SPECTRAL_31_WL[i0])} ${airyLane(SPECTRAL_31_WL[i0 + 1])} ${airyLane(SPECTRAL_31_WL[i0 + 2])}`
+      : `${airyLane(700)} 0 0`;
   };
 
   thinFilmCache = compileFamilyClass({
@@ -690,9 +864,18 @@ export function spectralThinFilmPart() {
       {
         selector: '.spectral-thin-film',
         decls: [
-          { name: '--gamut--tf-s', expr: `color(srgb-linear calc(${rs01}*${rs01} + ${rs12}*${rs12}) calc(2*${rs01}*${rs12}) calc(${opd})/1)` },
-          { name: '--gamut--tf-p', expr: `color(srgb-linear calc(${rp01}*${rp01} + ${rp12}*${rp12}) calc(2*${rp01}*${rp12}) calc(${opd})/1)` },
-          ...Array.from({ length: 11 }, (_, k) => ({ name: PN(`r${k}`), expr: bankExpr(k) })),
+          { name: '--gamut--tf-n1', expr: 'clamp(1.01,var(--gamut-film-ior,1.333),4)' },
+          { name: '--gamut--tf-n2', expr: 'clamp(1,var(--gamut-substrate-ior,1),4)' },
+          { name: '--gamut--tf-gn', expr: 'max(0,var(--gamut-film-gain,1))' },
+          { name: '--gamut--tf-c', expr: csCol },
+          { name: '--gamut--tf-s', expr: toAiryParams(rs01, rs12) },
+          { name: '--gamut--tf-p', expr: toAiryParams(rp01, rp12) },
+          ...Array.from({ length: 11 }, (_, k) => ({ name: `--gamut--tf-b${k}`, expr: bankTpl(k) })),
+          ...Array.from({ length: 11 }, (_, k) => ({
+            name: PN(`r${k}`),
+            expr: mix(colT('var(--gamut--tf-s)', `var(--gamut--tf-b${k},0)`), colT('var(--gamut--tf-p)', `var(--gamut--tf-b${k},0)`)),
+          })),
+          { name: PN('lms'), expr: col(VF('lr', 'red'), 'calc(r*var(--gamut--tf-gn,1))', 'calc(g*var(--gamut--tf-gn,1))', 'calc(b*var(--gamut--tf-gn,1))') },
         ],
       },
     ],
@@ -703,34 +886,45 @@ export function spectralThinFilmPart() {
 // ---------------------------------------------------------------------------
 // 9. Original Follow-Up 2: Exact 31-Band Stokes-Shift Fluorescence & UV Brighteners
 //    (.spectral-fluoresce + .illuminant-uv)
-//    0 <number> @property, 1 <color> @property (--gamut--fl-ex)
+//    0 exp(), 0 log(), 0 <number> @property, 1 <color> @property (--gamut--fl-ex)
 // ---------------------------------------------------------------------------
 let fluoresceCache;
 export function spectralFluorescePart() {
   if (fluoresceCache) return fluoresceCache;
-  const exNm = 'var(--gamut-ex-nm,395)';
-  const exBw = 'clamp(10,var(--gamut-ex-bw,35),120)';
-  const emNm = 'var(--gamut-em-nm,525)';
-  const emBw = 'clamp(10,var(--gamut-em-bw,28),120)';
   const qy = 'clamp(0,var(--gamut-quantum-yield,.85),3)';
-  const gEx = (nm) => `exp(-.5*((${nm} - ${exNm})/${exBw})*((${nm} - ${exNm})/${exBw}))`;
-  const gEm = (nm) => `exp(-.5*((${nm} - ${emNm})/${emBw})*((${nm} - ${emNm})/${emBw}))`;
+  // Zero-exp Gaussian exp(-0.5*z^2) ≈ pow(1 + z^2/1024, -512) (f32 max err 0.18/255, 1 colT per bank!)
+  const gLane = (c) => `pow(1 + ${c}*${c}/1024,-512)`;
+  const evalGauss = (zCol) => colT(zCol, 'var(--gamut--fl-g,0)');
 
-  // Sum absorbed excitation across UV (365 nm) + banks 0..2 (400..480 nm) in 1 <color> register!
   const exBank = (k) => {
     const i0 = 3 * k;
-    const wCol = `color(srgb-linear calc(${gEx(SPECTRAL_31_WL[i0])}) calc(${gEx(SPECTRAL_31_WL[i0 + 1])}) calc(${gEx(SPECTRAL_31_WL[i0 + 2])})/1)`;
-    return colT(wCol, V(`i${k}`));
+    const zCol = col(
+      'var(--gamut--fl-x,red)',
+      `calc((${SPECTRAL_31_WL[i0]} - r)*g)`,
+      `calc((${SPECTRAL_31_WL[i0 + 1]} - r)*g)`,
+      `calc((${SPECTRAL_31_WL[i0 + 2]} - r)*g)`,
+    );
+    return colT(evalGauss(zCol), VF(`i${k}`));
   };
-  const uvCol = `color(srgb-linear calc(${V('uv')}*${gEx(365)}) 0 0/1)`;
+  const uvZ = col('var(--gamut--fl-x,red)', 'calc((365 - r)*g)', '0', '0');
+  const uvCol = col(evalGauss(uvZ), `calc(4*${V('uv')}*r)`, '0', '0');
   // mix(mix(uv, b0), mix(b1, b2)) -> each leaf weighted 1/4, so uv*4 = 4*uv, b0..b2*1 = 0.25*b*4!
-  const exSum = mix(
-    mix(col(uvCol, 'calc(4*r)', '0', '0'), exBank(0)),
-    mix(exBank(1), exBank(2)),
-  );
-  const exReg = col(exSum, `calc(${qy}*(r + g + b))`, '0', '0');
+  const exSum = mix(mix(uvCol, exBank(0)), mix(exBank(1), exBank(2)));
+  const exReg = col(exSum, `calc(${qy}*(r + g + b))`, `calc(${qy}*(r + g + b))`, `calc(${qy}*(r + g + b))`);
+
+  // Linearity of integration: integrate G_em * CMF once (hoisted to --gamut--fl-el so mulVec never duplicates sum11!), scale by (Q*eAbs)!
+  const emBank = (k) => {
+    const i0 = 3 * k;
+    const zCol = k < 10
+      ? col('var(--gamut--fl-m,red)', `calc((${SPECTRAL_31_WL[i0]} - r)*g)`, `calc((${SPECTRAL_31_WL[i0 + 1]} - r)*g)`, `calc((${SPECTRAL_31_WL[i0 + 2]} - r)*g)`)
+      : col('var(--gamut--fl-m,red)', 'calc((700 - r)*g)', '0', '0');
+    return colT(evalGauss(zCol), VF(`c${k}`));
+  };
+  const emLmsSum = sum11(Array.from({ length: 11 }, (_, k) => emBank(k)));
+  const lmsEm = mulVec('var(--gamut--fl-ex)', 'var(--gamut--fl-el,red)');
 
   const uvSpd = resolveIlluminantSpd31Js({ illuminant: 'uv' });
+  const uvLms = [0, 1, 2].map((c) => SPECTRAL_31_WL.reduce((s, _, i) => s + uvSpd[i] * CMF_B[i][c], 0));
 
   fluoresceCache = compileFamilyClass({
     doc: '/* .spectral-fluoresce & .illuminant-uv: Exact 31-band Stokes-shift fluorescence & optical brightener engine. */',
@@ -741,24 +935,21 @@ export function spectralFluorescePart() {
       {
         selector: '.spectral-fluoresce',
         decls: [
+          { name: '--gamut--fl-g', expr: `${gLane('r')} ${gLane('g')} ${gLane('b')}` },
+          { name: '--gamut--fl-x', expr: 'color(srgb-linear var(--gamut-ex-nm,395) calc(1/clamp(10,var(--gamut-ex-bw,35),120)) 0/1)' },
+          { name: '--gamut--fl-m', expr: 'color(srgb-linear var(--gamut-em-nm,525) calc(1/clamp(10,var(--gamut-em-bw,28),120)) 0/1)' },
           { name: '--gamut--fl-ex', expr: exReg },
-          ...Array.from({ length: 11 }, (_, k) => {
-            const i0 = 3 * k;
-            const reflFlux = colT(V(`r${k}`), V(`i${k}`));
-            const emFlux = k < 10
-              ? col('var(--gamut--fl-ex)', `calc(r*${gEm(SPECTRAL_31_WL[i0])})`, `calc(r*${gEm(SPECTRAL_31_WL[i0 + 1])})`, `calc(r*${gEm(SPECTRAL_31_WL[i0 + 2])})`)
-              : col('var(--gamut--fl-ex)', `calc(r*${gEm(700)})`, '0', '0');
-            return { name: PN(`f${k}`), expr: colT(mix(reflFlux, emFlux), V('x2')) };
-          }),
+          { name: '--gamut--fl-el', expr: emLmsSum },
+          { name: PN('lms'), expr: colT(mix(VF('lr', 'red'), lmsEm), VF('x2')) },
         ],
       },
     ],
     blocks: [
       {
         at: '@container style(--gamut-illuminant:uv)',
-        rules: [{ selector: '.spectral-31,.metamer,.spectral-km,.spectral-glaze,.spectral-thin-film,.spectral-fluoresce', decls: illDecls(uvSpd, SPECTRAL_31_UV.uv) }],
+        rules: [{ selector: '.spectral-31,.metamer,.spectral-km,.spectral-glaze,.spectral-thin-film,.spectral-fluoresce', decls: illDecls(uvSpd, SPECTRAL_31_UV.uv, uvLms) }],
       },
-      { selector: '.illuminant-uv', decls: [{ name: '--gamut-illuminant', expr: 'uv' }, ...illDecls(uvSpd, SPECTRAL_31_UV.uv)] },
+      { selector: '.illuminant-uv', decls: [{ name: '--gamut-illuminant', expr: 'uv' }, ...illDecls(uvSpd, SPECTRAL_31_UV.uv, uvLms)] },
     ],
   });
   return fluoresceCache;
@@ -772,15 +963,15 @@ export function spectral31DirectFunctions(pool) {
     const spd = SPECTRAL_31_ILLUMINANTS[id];
     const i0 = 3 * k;
     const expr = k < 10
-      ? `calc(r*${fmt(spd[i0], 4)}) calc(g*${fmt(spd[i0 + 1], 4)}) calc(b*${fmt(spd[i0 + 2], 4)})`
-      : `calc(r*${fmt(spd[30], 4)}) 0 0`;
+      ? `calc(r*${fmt(spd[i0], 3)}) calc(g*${fmt(spd[i0 + 1], 3)}) calc(b*${fmt(spd[i0 + 2], 3)})`
+      : `calc(r*${fmt(spd[30], 3)}) 0 0`;
     return [id, expr];
   });
 
   const cmfSteps = Array.from({ length: 11 }, (_, k) => {
     const i0 = 3 * k, mult = BANK_MULT[k];
     const vars = k < 10 ? ['r', 'g', 'b'] : ['r'];
-    const rows = [0, 1, 2].map((c) => dotExpr(vars.map((_, j) => CMF_B[i0 + j][c] * mult), vars, 4));
+    const rows = [0, 1, 2].map((c) => dotExpr(vars.map((_, j) => CMF_B[i0 + j][c] * mult), vars, 3));
     return { name: PN(`c${k}`), expr: rows.join(' ') };
   });
 
@@ -810,7 +1001,17 @@ export function spectral31DirectFunctions(pool) {
       expr: colT(upsampleBankExpr(V('in'), k, true), V(`i${k}`)),
     })),
     { name: PN('lms'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(V(`f${k}`), V(`c${k}`)))) },
-    { name: PN('lw'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(colT('color(srgb-linear 1 1 1)', V(`i${k}`)), V(`c${k}`)))) },
+    {
+      name: PN('lw'),
+      expr: selectIf(
+        '--gamut-illuminant',
+        SPECTRAL_31_ILLUMINANT_IDS.map((id, j) => [
+          id,
+          `color(srgb-linear ${fmt(STATIC_ILL_LMS[j][0], 4)} ${fmt(STATIC_ILL_LMS[j][1], 4)} ${fmt(STATIC_ILL_LMS[j][2], 4)}/1)`,
+        ]),
+        'd65',
+      ),
+    },
     {
       name: PN('gn'),
       expr: col(V('lw'),

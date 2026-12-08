@@ -24,8 +24,8 @@ export function extractPart() {
   };
   // a channel's parts (FLOAT, above), kept in three colors of whole numbers under 4096, since a registered color reaches
   // var() at 6 significant digits
-  // alpha: 20 bits over [0, 1] (two 10-bit halves; 0 and 1 exact, worst rounding 0.5 / 1048575 = 4.77e-7 < 1e-6)
-  const P = 2 ** 20 - 1, H = 2 ** 10, NA = `round(alpha * ${P})`;
+  // alpha: 19 bits over [0, 1] (0 and 1 exact, worst rounding 0.5 / 524287 = 9.54e-7 < 1e-6)
+  const P = 2 ** 19 - 1, NA = `round(alpha * ${P})`;
   const containerRules = [], read = [], readNoIf = [];
   // Each style query replaces one digit of its packed color. Equality means the digit was
   // already that value. EXTRACT_BITS sets how many bits each digit carries.
@@ -39,7 +39,7 @@ export function extractPart() {
     return `style(${src}:color(from var(${src}) ${space} x y z / ${bit}))`;
   };
   const digit = (name, src, kw, j, w, space, isMsb = false, scale = 1) => {
-    // The packed register has three exact integers of at most 12 bits and alpha = 1 (including initial-value).
+    // The packed register has three exact integers and alpha = 1 (including initial-value).
     // Replacing alpha with the 0/1 bit (or replacing one multi-bit digit) matches the original color iff that bit/digit matches.
     const unit = 2 ** j, radix = 2 ** w;
     for (let d = 1; d < radix; d++) {
@@ -77,12 +77,12 @@ export function extractPart() {
     }
     return terms.join(' + ');
   };
-  // Pack all 114 extraction bits (3 x 31b XYZ float32 + 20b alpha + 1b s8 flag) into TWO 57-bit <color> registers
-  // (3 x 19-bit exact integers <= 524,287 each, lossless across Chrome, WebKit, and Firefox; halves <color> regs 4 -> 2):
-  //   --gamut--cx-p1: (se_x + 256*ql_x, se_y + 256*ql_y, se_z + 256*ql_z)  [19b each; low 8b = sRGB byte when s8 = 1]
-  //   --gamut--cx-p2: (qh_x + 4096*a_lo7, qh_y + 4096*a_mid7, qh_z + 4096*a_hi6 + 262144*s8)  [19b each]
-  // Readback packs all 93 channel bits into 5 exact <number> registers (<= 524,287):
-  //   p2{x,y,z} = se + 256 * ql (19b each), qa = qhx + 4096 * qhy_lo6 (18b), qb = qhz + 4096 * qhy_hi6 (18b).
+  // Pack 95 extraction bits (3 x 25b rounded float17 XYZ + 19b alpha + 1b s8 flag) into TWO <color> registers
+  // (exact Shannon floor for 3-engine tolN=1e-5, tolA=1e-6, exact 8-bit sRGB):
+  //   --gamut--cx-p1: (se_x + 256*ql5_x, se_y + 256*ql5_y, se_z + 256*ql5_z)  [13b each <= 8,191; low 8b = sRGB byte when s8 = 1]
+  //   --gamut--cx-p2: (qh_x + 4096*a_lo6, qh_y + 4096*a_mid7, qh_z + 4096*a_hi6 + 262144*s8)  [18..19b each <= 524,287]
+  // Readback packs all 75 channel bits into 5 exact <number> registers:
+  //   p2{x,y,z} = se + 256 * ql5 (13b each), qa = qhx + 4096 * qhy_lo6 (18b), qb = qhz + 4096 * qhy_hi6 (18b).
   reg('--gamut--cx-qa', '<number>', false, 0);
   reg('--gamut--cx-qb', '<number>', false, 0);
   const qhBits = {};
@@ -92,12 +92,12 @@ export function extractPart() {
     qhBits[c] = c === 'y'
       ? [digitsRange('yh', '--gamut--cx-p2', 'y', 0, 6, 'xyz', false), digitsRange('yh', '--gamut--cx-p2', 'y', 6, 12, 'xyz', false)]
       : digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
-    const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 19, 'xyz', true, 1);
+    const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 13, 'xyz', true, 1);
     readNoIf.push(
       { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits})` },
       { name: `--gamut--cx-E${c}`, expr: `mod(var(--gamut--cx-p2${c}), 128)` },
       { name: `--gamut--cx-sg${c}`, expr: `mod(round(down, var(--gamut--cx-p2${c}) / 128, 1), 2)` },
-      { name: `--gamut--cx-ql${c}`, expr: `round(down, var(--gamut--cx-p2${c}) / 256, 1)` },
+      { name: `--gamut--cx-ql${c}`, expr: `calc(64 * round(down, var(--gamut--cx-p2${c}) / 256, 1))` },
     );
   }
   readNoIf.push(
@@ -107,9 +107,9 @@ export function extractPart() {
     { name: '--gamut--cx-qhy', expr: '(round(down, var(--gamut--cx-qa) / 4096, 1) + 64 * round(down, var(--gamut--cx-qb) / 4096, 1))' },
     { name: '--gamut--cx-qhz', expr: 'mod(var(--gamut--cx-qb), 4096)' },
   );
-  const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 19, 'xyz', true, 1 / 4096);
-  const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 32);
-  const al2Bits = digitsRange('a2', '--gamut--cx-p2', 'z', 12, 18, 'xyz', false, 4);
+  const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 18, 'xyz', true, 1 / 4096);
+  const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 64);
+  const al2Bits = digitsRange('a2', '--gamut--cx-p2', 'z', 12, 18, 'xyz', false, 2);
   readNoIf.push(
     { name: '--gamut-alpha', expr: `calc((${al0Bits} + ${al1Bits} + ${al2Bits}) / ${P})` },
   );
@@ -121,14 +121,14 @@ export function extractPart() {
   const S8 = ['r', 'g', 'b'];
   const s8Flag = `max(0, sign(0.0001 - max(${S8.map((c) => `abs(${c} * 255 - round(${c} * 255)), abs(${c} - 0.5) - 0.5`).join(', ')})))`;
   const sDecls = [
-    { name: '--gamut--cx-s', expr: `color(from var(--gamut--cx-in-s) srgb ${S8.map((c) => `clamp(0, round(${c} * 255), 255)`).join(' ')} / ${s8Flag})` },
+    { name: '--gamut--cx-s', expr: `color(from var(--gamut--cx-in-s,red) srgb ${S8.map((c) => `clamp(0, round(${c} * 255), 255)`).join(' ')} / ${s8Flag})` },
   ];
   // the numbers' spaces, from x, y, z (raw expressions, so each output is one calc() in doubles)
-  const expAll = (c) => `sign(var(--gamut--cx-E${c})) * (1 - 2 * var(--gamut--cx-sg${c})) * pow(2, var(--gamut--cx-E${c}) - 64)`;
-  const X24 = ['x', 'y', 'z'].map((c) => `(${expAll(c)} * (1 + (var(--gamut--cx-qh${c}) * 2048 + var(--gamut--cx-ql${c})) / 8388608))`);
+  const expAll = (c) => `sign(var(--gamut--cx-E${c},0)) * (1 - 2 * var(--gamut--cx-sg${c},0)) * pow(2, var(--gamut--cx-E${c},0) - 64)`;
+  const X24 = ['x', 'y', 'z'].map((c) => `(${expAll(c)} * (1 + (var(--gamut--cx-qh${c},0) * 2048 + var(--gamut--cx-ql${c},0)) / 8388608))`);
   // 8-bit sRGB linear light via exact native pow((n + 14.025) / 269.025, 2.4) (strictly positive base >= 0.052 -> exact across all 3 engines + CSSMATH).
   const l8Decls = S8.map((c) => {
-    const n = `var(--gamut--cx-8${c})`;
+    const n = `var(--gamut--cx-8${c},0)`;
     return { name: `--gamut--cx-e8${c}`, expr: `calc(clamp(0, 11 - ${n}, 1) * ${n} / 3294.6 + clamp(0, ${n} - 10, 1) * pow((${n} + 14.025) / 269.025, 2.4))` };
   });
   // a matrix's zero terms left out and its ones written as the value alone
@@ -153,13 +153,13 @@ export function extractPart() {
   const SRGB_XYZ = [[506752 / 1228815, 87881 / 245763, 12673 / 70218], [87098 / 409605, 175762 / 245763, 12673 / 175545], [7918 / 409605, 87881 / 737289, 1001167 / 1053270]];
   read.push(
     ...X24.map((e, i) => ({ name: `--gamut--cx-x0${'xyz'[i]}`, expr: e })),
-    ...['x', 'y', 'z'].map((c) => ({ name: `--gamut-${c}`, expr: `calc(var(--gamut--cx-x0${c}))` })),
+    ...['x', 'y', 'z'].map((c) => ({ name: `--gamut-${c}`, expr: `calc(var(--gamut--cx-x0${c},0))` })),
   );
   // Keep .color-extract-read in selectors so build-passes.mjs preserves full double precision on all Color 4 matrices.
   const isSel = (cs) => (cs.length === 1 ? `.color-extract-read.extract-${cs[0]}` : `.color-extract-read:is(${cs.map((c) => `.extract-${c}`).join(', ')})`);
   const srgbSel = isSel(['srgb', 'hsl', 'hwb']);
   const hslHwbSel = isSel(['hsl', 'hwb']);
-  const xyz8 = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c})`)).map((e, i) => ({ name: `--gamut--cx-x0${'xyz'[i]}`, expr: `calc(${e})` }));
+  const xyz8 = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c},0)`)).map((e, i) => ({ name: `--gamut--cx-x0${'xyz'[i]}`, expr: `calc(${e})` }));
   // On exact 8-bit sRGB inputs (s8 = 1):
   //   - --gamut--cx-x0{x,y,z} = SRGB_XYZ * e8 feeds both --gamut-x/y/z and all 13 space outputs
   //   - --gamut-srgb-linear-r/g/b = e8 directly (LIN_SRGB * SRGB_XYZ = I)
@@ -178,56 +178,56 @@ export function extractPart() {
       {
         selector: isSel(['srgb-linear', 'hsl', 'hwb']),
         decls: [
-          { name: '--gamut-srgb-linear-r', expr: 'var(--gamut--cx-e8r)' },
-          { name: '--gamut-srgb-linear-g', expr: 'var(--gamut--cx-e8g)' },
-          { name: '--gamut-srgb-linear-b', expr: 'var(--gamut--cx-e8b)' },
+          { name: '--gamut-srgb-linear-r', expr: 'var(--gamut--cx-e8r,0)' },
+          { name: '--gamut-srgb-linear-g', expr: 'var(--gamut--cx-e8g,0)' },
+          { name: '--gamut-srgb-linear-b', expr: 'var(--gamut--cx-e8b,0)' },
         ],
       },
       {
         selector: srgbSel,
         decls: [
-          { name: '--gamut-srgb-r', expr: 'calc(var(--gamut--cx-8r) / 255)' },
-          { name: '--gamut-srgb-g', expr: 'calc(var(--gamut--cx-8g) / 255)' },
-          { name: '--gamut-srgb-b', expr: 'calc(var(--gamut--cx-8b) / 255)' },
+          { name: '--gamut-srgb-r', expr: 'calc(var(--gamut--cx-8r,0) / 255)' },
+          { name: '--gamut-srgb-g', expr: 'calc(var(--gamut--cx-8g,0) / 255)' },
+          { name: '--gamut-srgb-b', expr: 'calc(var(--gamut--cx-8b,0) / 255)' },
         ],
       },
     ],
   };
-  const X = ['var(--gamut--cx-x0x)', 'var(--gamut--cx-x0y)', 'var(--gamut--cx-x0z)'];
+  const X = ['var(--gamut--cx-x0x,0)', 'var(--gamut--cx-x0y,0)', 'var(--gamut--cx-x0z,0)'];
   const linRaw = mul(LIN_SRGB, X);
   const lin = ['var(--gamut-srgb-linear-r)', 'var(--gamut-srgb-linear-g)', 'var(--gamut-srgb-linear-b)'];
   const rgb = ['var(--gamut-srgb-r)', 'var(--gamut-srgb-g)', 'var(--gamut-srgb-b)'];
   const [rc, gc, bc] = rgb;
-  const mx = 'var(--gamut--cx-mx)', mn = 'var(--gamut--cx-mn)';
+  const mx = 'var(--gamut--cx-mx,0)', mn = 'var(--gamut--cx-mn,0)';
   // Exact 1-register branch flags (hf: 0..15 = dR + 2*dB + 4*hasD + 8*turn); gam() is strictly monotone so
   // dR/dB/hasD compare linear lr/lg/lb while turn uses gamma mx/mn.
   reg('--gamut--cx-hf', '<number>', false, 0);
-  const dR = 'var(--gamut--cx-dr)', dB = 'var(--gamut--cx-dg)';
+  const dR = 'var(--gamut--cx-dr,0)', dB = 'var(--gamut--cx-dg,0)';
   const hasD = 'mod(round(down, var(--gamut--cx-hf) / 4, 1), 2)';
   const turn = 'round(down, var(--gamut--cx-hf) / 8, 1)';
   const hNum = `((2 * ${dB} - ${dR}) * ${rc} + (1 - ${dR} - ${dB}) * ${gc} + (2 * ${dR} - 1 - ${dB}) * ${bc})`;
   const h6 = `(${hNum} / max(${mx} - ${mn}, 1e-30) + 2 * (${dR} + ${dB}))`;
   const lmsRaw = mul(TO_LMS, X);
-  const lmsLin = ['var(--gamut--cx-ll)', 'var(--gamut--cx-ml)', 'var(--gamut--cx-sl)'];
-  const lms = ['var(--gamut--cx-lc)', 'var(--gamut--cx-mc)', 'var(--gamut--cx-sc)'];
+  const lmsLin = ['var(--gamut--cx-ll,0)', 'var(--gamut--cx-ml,0)', 'var(--gamut--cx-sl,0)'];
+  const lms = ['var(--gamut--cx-lc,0)', 'var(--gamut--cx-mc,0)', 'var(--gamut--cx-sc,0)'];
   const okRaw = mul(TO_OKLAB, lms);
   const ok = ['var(--gamut-oklab-l)', 'var(--gamut-oklab-a)', 'var(--gamut-oklab-b)'];
   const p3Raw = mul(LIN_P3, X);
-  const p3Lin = ['var(--gamut--cx-p3r)', 'var(--gamut--cx-p3g)', 'var(--gamut--cx-p3b)'];
+  const p3Lin = ['var(--gamut--cx-p3r,0)', 'var(--gamut--cx-p3g,0)', 'var(--gamut--cx-p3b,0)'];
   const a98Raw = mul(LIN_A98, X);
-  const a98Lin = ['var(--gamut--cx-a9r)', 'var(--gamut--cx-a9g)', 'var(--gamut--cx-a9b)'];
+  const a98Lin = ['var(--gamut--cx-a9r,0)', 'var(--gamut--cx-a9g,0)', 'var(--gamut--cx-a9b,0)'];
   const r20Raw = mul(LIN_2020, X);
-  const r20Lin = ['var(--gamut--cx-r2r)', 'var(--gamut--cx-r2g)', 'var(--gamut--cx-r2b)'];
+  const r20Lin = ['var(--gamut--cx-r2r,0)', 'var(--gamut--cx-r2g,0)', 'var(--gamut--cx-r2b,0)'];
   const d50Raw = mul(D65_D50, X), d50 = ['var(--gamut-xyz-d50-x)', 'var(--gamut-xyz-d50-y)', 'var(--gamut-xyz-d50-z)'];
   const proRaw = mul(LIN_PROPHOTO, d50);
-  const proLin = ['var(--gamut--cx-prr)', 'var(--gamut--cx-prg)', 'var(--gamut--cx-prb)'];
+  const proLin = ['var(--gamut--cx-prr,0)', 'var(--gamut--cx-prg,0)', 'var(--gamut--cx-prb,0)'];
   const t = d50.map((n, i) => (D50[i] === 1 ? `${n}` : `(${n} / ${D50[i]})`));
   // Continuous join at 216/24389 is exact (0 jump, max diff < 1e-15) with 0 sign() / clamp()
   const fRaw = t.map((x) => `(pow(max(216 / 24389, ${x}), 1 / 3) + 841 / 108 * min(216 / 24389, ${x}) - 2 / 29)`);
-  const f = ['var(--gamut--cx-fx)', 'var(--gamut--cx-fy)', 'var(--gamut--cx-fz)'];
+  const f = ['var(--gamut--cx-fx,0)', 'var(--gamut--cx-fy,0)', 'var(--gamut--cx-fz,0)'];
   const satAbs = `((${mx} - ${mn}) / (abs(1 - abs(${mx} + ${mn} - 1)) + 1e-30))`;
-  const hueOnly = `mod(60 * var(--gamut--cx-h6) * ${hasD}, 360)`;
-  const hslH = `mod(${hasD} * (60 * var(--gamut--cx-h6) + 180 * ${turn}), 360)`;
+  const hueOnly = `mod(60 * var(--gamut--cx-h6,0) * ${hasD}, 360)`;
+  const hslH = `mod(${hasD} * (60 * var(--gamut--cx-h6,0) + 180 * ${turn}), 360)`;
   const spaceBlocks = [
     {
       selector: isSel(['oklab', 'oklch']),
@@ -339,36 +339,36 @@ export function extractPart() {
     },
     eightBlock,
   ];
-  // Staged 4-step per-channel float decomposition (x=se, y=qh, z=ql) in one color: stages 2..4 are shared across x/y/z
+  // Staged 4-step per-channel float17 decomposition (x=se, y=qh, z=ql5) in one color: stages 2..4 are shared across x/y/z
   // via lexical RCS macros (--gamut--cx-f2..f4) and s8 toe probes via --gamut--cx-t{x,y,z}.
   const hi = 'clamp(0, sign(z - 2) + 1, 1)', lo = 'clamp(0, sign(1 - z), 1)';
   const packMacros = [
-    { name: '--gamut--cx-f2', expr: 'x y calc(abs(x) * exp(-1 * y * log(2))) / 1' },
-    { name: '--gamut--cx-f3', expr: `calc(clamp(0, round(down, (z * (1 - 0.5 * ${hi} + ${lo}) - 1) * 8388608, 1), 8388607)) calc(clamp(0, sign(-1 * x), 1) * 128 + (clamp(-63, y + ${hi} - ${lo}, 63) + 64) * clamp(0, sign(abs(x) - 1.0842e-19) + 1, 1)) 0 / 1` },
-    { name: '--gamut--cx-f4', expr: 'y calc(round(down, x / 2048, 1)) calc(mod(x, 2048)) / 1' },
+    { name: '--gamut--cx-f2', expr: 'x y calc(abs(x) * pow(2, -1 * y)) / 1' },
+    { name: '--gamut--cx-f3', expr: `calc(clamp(0, round(nearest, (z * (1 - 0.5 * ${hi} + ${lo}) - 1) * 131072, 1), 131071)) calc(clamp(0, sign(-1 * x), 1) * 128 + (clamp(-63, y + ${hi} - ${lo}, 63) + 64) * clamp(0, sign(abs(x) - 1.0842e-19) + 1, 1)) 0 / 1` },
+    { name: '--gamut--cx-f4', expr: 'y calc(round(down, x / 32, 1)) calc(mod(x, 32)) / 1' },
     { name: '--gamut--cx-q8', expr: 'calc(alpha * (round(y * 180657) * 1024 + 512)) none none / 1' },
     { name: '--gamut--cx-pc', expr: 'calc(round(2 * x) + clamp(0, sign(x - 200), 1) * (round(down, (x - 256) / 512, 1) - round(2 * x))) y z / 1' },
   ];
-  const packFloat = (kw) => `color(from color(from color(from color(from var(--gamut--cx-in-x) xyz ${kw} calc(round(nearest, log(max(abs(${kw}), 1e-30), 2), 1)) 0 / 1) xyz var(--gamut--cx-f2)) xyz var(--gamut--cx-f3)) xyz var(--gamut--cx-f4))`;
-  const scToeOf = (sc) => `color(from var(--gamut--cx-s) srgb 0 calc(${sc} * 0.0001) 0 / alpha)`;
-  const packChan = (kw) => `color(from color-mix(in xyz, var(--gamut--cx-pf${kw}), color(from var(--gamut--cx-t${kw}) xyz var(--gamut--cx-q8))) xyz var(--gamut--cx-pc))`;
+  const packFloat = (kw) => `color(from color(from color(from color(from var(--gamut--cx-in-x,red) xyz ${kw} calc(round(nearest, log(max(abs(${kw}), 1e-30), 2), 1)) 0 / 1) xyz var(--gamut--cx-f2,0)) xyz var(--gamut--cx-f3,0)) xyz var(--gamut--cx-f4,0))`;
+  const scToeOf = (sc) => `color(from var(--gamut--cx-s,red) srgb 0 calc(${sc} * 0.0001) 0 / alpha)`;
+  const packChan = (kw) => `color(from color-mix(in xyz, var(--gamut--cx-pf${kw},red), color(from var(--gamut--cx-t${kw},red) xyz var(--gamut--cx-q8,0))) xyz var(--gamut--cx-pc,0))`;
   // Compact 0-@property WebKit Q3 none-hue bypass (same math as common.mjs noneHue, using local macros & xyz alias)
   const nhDecls = [
     { name: '--gamut--cxn-a', expr: 'oklch(from var(--gamut-in) l c calc(h) / 1)' },
     { name: '--gamut--cxn-b', expr: 'lch(from var(--gamut-in) l c calc(h))' },
-    { name: '--gamut--cxn-g', expr: 'color-mix(in oklch, color-mix(in oklch, oklch(from color(from var(--gamut-in) xyz x y z) c none none / none), oklch(from var(--gamut--cxn-a) none c none / none)), oklch(from var(--gamut--cxn-b) none none c / none))' },
-    { name: '--gamut--cxn-h', expr: 'color-mix(in xyz, color-mix(in xyz, color(from var(--gamut--cxn-a) xyz x y z / none), oklch(from var(--gamut--cxn-g) none none none / min(1, sign(c - h) + 1)) 0%), color-mix(in xyz, color(from var(--gamut--cxn-b) xyz x y z / none), oklch(from var(--gamut--cxn-g) none none none / max(0, sign(h - c))) 0%))' },
-    { name: '--gamut--cxn-o', expr: 'oklch(from var(--gamut--cxn-g) none none none / max(0, sign(min(0.001, max(c, h) - 0.001) - l)))' },
-    { name: '--gamut--cxn-x', expr: 'oklch(from var(--gamut--cxn-o) none none none / calc(1 - alpha))' },
+    { name: '--gamut--cxn-g', expr: 'color-mix(in oklch, color-mix(in oklch, oklch(from color(from var(--gamut-in) xyz x y z) c none none / none), oklch(from var(--gamut--cxn-a,red) none c none / none)), oklch(from var(--gamut--cxn-b,red) none none c / none))' },
+    { name: '--gamut--cxn-h', expr: 'color-mix(in xyz, color-mix(in xyz, color(from var(--gamut--cxn-a,red) xyz x y z / none), oklch(from var(--gamut--cxn-g,red) none none none / min(1, sign(c - h) + 1)) 0%), color-mix(in xyz, color(from var(--gamut--cxn-b,red) xyz x y z / none), oklch(from var(--gamut--cxn-g,red) none none none / max(0, sign(h - c))) 0%))' },
+    { name: '--gamut--cxn-o', expr: 'oklch(from var(--gamut--cxn-g,red) none none none / max(0, sign(min(0.001, max(c, h) - 0.001) - l)))' },
+    { name: '--gamut--cxn-x', expr: 'oklch(from var(--gamut--cxn-o,red) none none none / calc(1 - alpha))' },
   ];
-  const nhPick = (space, kw) => `color-mix(in ${space}, color-mix(in ${space}, color(from var(--gamut-in) ${space} ${kw} / none), var(--gamut--cxn-x) 0%), color-mix(in ${space}, color(from var(--gamut--cxn-h) ${space} ${kw} / none), var(--gamut--cxn-o) 0%))`;
+  const nhPick = (space, kw) => `color-mix(in ${space}, color-mix(in ${space}, color(from var(--gamut-in) ${space} ${kw} / none), var(--gamut--cxn-x,red) 0%), color-mix(in ${space}, color(from var(--gamut--cxn-h,red) ${space} ${kw} / none), var(--gamut--cxn-o,red) 0%))`;
   return compilePartClass({
     name: 'color-extract',
     doc: `/* color-extract() (resolved for CSS Color in #6937, not yet in a draft): a color's channels as numbers; #6937 and #5782 (the getters:
    red(), hue(), lightness() and the rest). .color-extract: In: --gamut-in. Its child .color-extract-read (one element:
    an element can't query its own style) Out, inherited by everything inside it: --gamut-x, --gamut-y, --gamut-z
-   (xyz-d65, white's Y 1; read as the 32-bit float the engine holds, any size from 2^-63 to 2^63, so HDR colors too)
-   and --gamut-alpha (20 bits over [0, 1]; as whole halves, internal: alpha = (hi 1024 + lo) / 1048575), as text
+   (xyz-d65, white's Y 1; 17-bit rounded mantissa + 7-bit exponent + sign, any size from 2^-63 to 2^63, so HDR colors too)
+   and --gamut-alpha (19 bits over [0, 1], worst rounding < 1e-6), as text
    that adds up whole numbers, so each reaches var() as an exact double; with a class extract-<space> also that
    space's channels, as its relative color's keywords: extract-srgb --gamut-srgb-r/-g/-b, extract-srgb-linear,
    extract-display-p3, extract-a98-rgb, extract-prophoto-rgb, extract-rec2020, extract-xyz-d50 (-x/-y/-z), extract-oklab --gamut-oklab-l/-a/-b, extract-oklch --gamut-oklch-l/-c/-h, extract-lab, extract-lch,
@@ -388,19 +388,19 @@ export function extractPart() {
       ...['x', 'y', 'z'].map((c) => ({ name: `--gamut--cx-pc${c}`, expr: packChan(c) })),
       {
         name: '--gamut--cx-p1',
-        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx) xyz calc(x + 256 * z) none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy) xyz none calc(x + 256 * z) none / 1), color(from var(--gamut--cx-pcz) xyz none none calc(x + 256 * z) / 1)))',
+        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx,red) xyz calc(x + 256 * z) none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy,red) xyz none calc(x + 256 * z) none / 1), color(from var(--gamut--cx-pcz,red) xyz none none calc(x + 256 * z) / 1)))',
       },
       {
         name: '--gamut--cx-qh',
-        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx) xyz y none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy) xyz none y none / 1), color(from var(--gamut--cx-pcz) xyz none none y / 1)))',
+        expr: 'color-mix(in xyz, color(from var(--gamut--cx-pcx,red) xyz y none none / 1), color-mix(in xyz, color(from var(--gamut--cx-pcy,red) xyz none y none / 1), color(from var(--gamut--cx-pcz,red) xyz none none y / 1)))',
       },
       {
         name: '--gamut--cx-as8',
-        expr: `color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * mod(${NA}, 128)) calc(4096 * mod(round(down, ${NA} / 128, 1), 128)) none / 1), color(from color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * round(down, ${NA} / 16384, 1)) none none / 1), color(from var(--gamut--cx-s) xyz none calc(262144 * alpha) none / 1)) xyz none none calc(x + y) / 1))`,
+        expr: `color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * mod(${NA}, 64)) calc(4096 * mod(round(down, ${NA} / 64, 1), 128)) none / 1), color(from color-mix(in xyz, color(from var(--gamut-in) xyz calc(4096 * round(down, ${NA} / 8192, 1)) none none / 1), color(from var(--gamut--cx-s,red) xyz none calc(262144 * alpha) none / 1)) xyz none none calc(x + y) / 1))`,
       },
       {
         name: '--gamut--cx-p2',
-        expr: 'color(from color-mix(in xyz, var(--gamut--cx-qh), var(--gamut--cx-as8)) xyz calc(2 * x) calc(2 * y) calc(2 * z) / 1)',
+        expr: 'color(from color-mix(in xyz, var(--gamut--cx-qh,red), var(--gamut--cx-as8,red)) xyz calc(2 * x) calc(2 * y) calc(2 * z) / 1)',
       },
       ...nhDecls.map((s) => ({ ...s, when: 'not-alpha' })),
       { name: '--gamut--cx-in-x', expr: nhPick('xyz', 'x y z'), when: 'not-alpha' },

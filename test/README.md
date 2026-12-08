@@ -4,13 +4,13 @@ Each check loads `dist/all.css` (every part; `gamutant.css`, the core, where a c
 it with a reference written apart from the sheet:
 
 - CSS Color 4's conversions and gamut mapping: Color.js 0.7.1, and the draft's own pseudocode for Ray Trace and
-  EdgeSeeker (`ref/methods.mjs`, `vendor/edge-seeker.mjs`);
+  EdgeSeeker (`ref/methods.mjs`, `ref/edge-seeker.mjs`);
 - CSS Color 4's gamut mapping as an engine paints it: Firefox with `layout.css.gamut-mapping.method` set to 1 (the
-  binary search) and 2 (Ray Trace), off by default there and absent from Chrome and WebKit (`firefox-mapper-check.mjs`);
+  binary search), off by default there and absent from Chrome and WebKit (`firefox-mapper-check.mjs`);
 - the drafts' algorithms, written apart from the sheet: CSS Color 5's `color-mix()` and `alpha()` (`vendor/css-color/`),
   CSS Color 6's `contrast-color()`, CSS Easing 1 and 2, and Compositing 1's blend formulas; CSS Color HDR's sample code and
   its §5.1 examples;
-- Okhsl and Okhsv: Björn Ottosson's `ok_color.h`, ported in doubles (`ref/okhsl.mjs`); the adaptive mapping: his gamut clipping code, transcribed (`ref/ottosson.mjs`);
+- Okhsl and Okhsv: Björn Ottosson's `ok_color.h`, ported in doubles (`ref/okhsl.mjs`);
 - palette steps: material-color-utilities 0.4.0's tonal palettes (`data/material-palettes.json`);
 - paint mixing: spectral.js 3.0.0;
 - live transforms: 24 BabelColor chart patches integrated with the 1 nm CIE observer, the repository’s 17³ print-film emulation sampled by trilinear interpolation, and WCAG 2 relative luminance;

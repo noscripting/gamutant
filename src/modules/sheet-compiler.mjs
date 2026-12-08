@@ -53,8 +53,8 @@ export function stripFunctionAtRules(css, { stripLeadingComments = false } = {})
   return out.replace(/\n{2,}/g, '\n').trim();
 }
 
-export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '' } = {}) {
-  const syntax = compileSyntax(css, { from, all });
+export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '', staticFold = true, trim = true } = {}) {
+  const syntax = compileSyntax(css, { from, all, staticFold });
   let trimmed = null;
   let out = syntax.css;
   if (bundleCss) {
@@ -62,7 +62,7 @@ export function compileSheet(css, { html = '', bundleCss = '', from, all = false
     // Keep @function definitions only if uncompiled/refused or external CSS still invokes a --gamut-*() function.
     const needsFn = /--gamut-[\w-]+\(/.test(combinedOther);
     const sourceBundle = needsFn ? bundleCss : stripFunctionAtRules(bundleCss);
-    if (html) {
+    if (html && trim) {
       trimmed = trimSheet(sourceBundle, html, { other: combinedOther });
       const cleanTrim = trimmed.css ? (needsFn ? trimmed.css : stripFunctionAtRules(trimmed.css)) : '';
       out = cleanTrim ? `${cleanTrim}\n${syntax.css}` : syntax.css;

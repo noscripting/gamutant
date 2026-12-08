@@ -20,7 +20,6 @@ import { resolve } from './vendor/css-color/model.mjs';
 import { serialize } from './vendor/css-color/read.mjs';
 import { equivalent } from './ref/equal.mjs';
 import { spectral } from './vendor/spectral.mjs';
-import { edgeSeeker } from './ref/edge-seeker.mjs';
 const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
 import { evalRelightJs } from '../src/modules/relight.mjs';
@@ -60,8 +59,8 @@ const SHEET = `@property --ok { syntax: '<color>'; inherits: true; initial-value
 
 // --- the tests: { id, name, help, assert, html(), rules? } ----------------------------------------
 const tests = [], C4 = 'https://drafts.csswg.org/css-color-4/#css-gamut-mapping';
-const fit = (id, name, from, sp, exp, tol, assert, cls = 'fit-screen', method = '') => tests.push({ id, name, help: C4, assert,
-  html: () => `<div style="--gamut-target: ${sp}${method ? `; --gamut-method: ${method}` : ''}"><div class="sq ${gamut(cls)}" style="--gamut-in: ${from}; --ok: ${near('var(--gamut-out)', sp, exp, tol)}"></div></div>` });
+const fit = (id, name, from, sp, exp, tol, assert, cls = 'fit-screen') => tests.push({ id, name, help: C4, assert,
+  html: () => `<div style="--gamut-target: ${sp}"><div class="sq ${gamut(cls)}" style="--gamut-in: ${from}; --ok: ${near('var(--gamut-out)', sp, exp, tol)}"></div></div>` });
 // (the WPT values are the mean of the spec's three methods, with room around them)
 wpt.srgb.forEach(([s, want, tol], i) => fit(`fit-screen-wpt-srgb-${n3(i + 1)}`, s, lchText(parse(s)), 'srgb', want.map((x) => x / 255), (tol + 0.5) / 255,
   `${s} fitted to sRGB is within ${tol} of 255 of rgb(${want.join(' ')}), as WPT's canvas-srgb-gamut-mapping expects.`));

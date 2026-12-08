@@ -1,6 +1,7 @@
 // Simultaneous 6-color categorical palette & 4-observer CVD + APCA contrast solver (.palette-solve).
 // Runs on ONE CSS element with 0 runtime JS, 0 wrappers, 0 @font-face, 0 resting animations,
-// 0 <number> @property registers, 0 @container, and 0 if() across Chrome 158, WebKit 26.4, and Firefox 161.
+// 0 <number> @property registers, 14 <color> @property registers, 0 @container, and 0 if()
+// across Chrome 158, WebKit 26.4, and Firefox 161.
 //
 // Inputs (live CSS custom properties on the element):
 //   --gamut-bg        background color (default #ffffff)
@@ -75,11 +76,10 @@ const dotCompact = (row) => {
 const col = (src, chs, space = 'srgb-linear', alpha = '1') => stageColor(src, chs, { space, alpha });
 const mix = (a, b, space = 'srgb-linear') => `color-mix(in ${space},${a},${b})`;
 const mixW = (a, pa, b, pb, space = 'srgb-linear') => `color-mix(in ${space},${a} ${pa},${b} ${pb})`;
-const apPow = (x, p) => `exp(${p}*log(${x}))`;
+const apPow = (x, p) => `pow(${x},${p})`;
 const linRaw = (y) => `max(0,${y} - .26183*max(0,.022 - ${y}))`;
 const pos = (x) => `max(0,sign(${x}))`;
 
-const avg4 = (items, space = 'oklab') => mix(mix(items[0], items[1], space), mix(items[2], items[3], space), space);
 const avg5 = (items, space = 'oklab') => mixW(mix(mix(items[0], items[1], space), mix(items[2], items[3], space), space), '80%', items[4], '20%', space);
 
 function obsMacroBody(mat, sevVar) {
@@ -123,35 +123,31 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   // ---- Shared Background APCA Register (--gamut--ps-bg) ----
   const bgClamped = col(bgIn, RGB.map((c) => `clamp(0,${c},1)`), S, '1');
   const bgYs = col(`color(from ${bgClamped} srgb ${apEnc})`, [apwSc, '0', '0'], S, '1');
-  const bgSoft = col(bgYs, [`r + exp(1.414*log(max(0,.022 - r)))`, '0', '0'], S, '1');
-  const qSafe = '(max(.1,var(--gamut-lc,60)/100 + .027)/1.14 + .008)';
+  const bgSoft = col(bgYs, [`r + pow(max(0,.022 - r),1.414)`, '0', '0'], S, '1');
+  const qSafe = def('qs', '(max(.1,var(--gamut-lc,60)/100 + .027)/1.14 + .008)');
   const bgPole = col(bgSoft, ['r', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - ${apPow('r', '.65')} - ${apPow('r', '.56')}`), '0'], S, '1');
   const bgAim = col(bgPole, [
     `(1 - g)*${apPow(`max(0,${apPow('r', '.56')} - ${qSafe})`, '1/.57')} + g*min(1,${apPow(`max(0,${apPow('r', '.65')} + ${qSafe})`, '1/.62')})`,
     'g', '0',
   ], S, '1');
+  const bgLin = col(bgAim, [linRaw('r'), 'g', '0'], S, '1');
   const bgReg = `${P}bg`;
   steps.push({
     name: bgReg,
-    expr: col(bgAim, [
-      linRaw('r'),
+    expr: col(bgLin, [
+      'r',
       `min(max(0,var(--gamut-sep,.14)),.21 - .088*g)`,
-      `min(1,${linRaw('r')} + .026*(1 - ${linRaw('r')}))`,
+      'min(1,r + .026*(1 - r))',
     ], S, 'calc(.25 + .5*g)'),
   });
 
-  // Single-read APCA projector: packs (pole, yTarget) into alpha of `bgApcaAlpha` so `srcExpr` is evaluated ONCE
-  // instead of TWICE (eliminating 2x force-tree duplication in Stage 2 and cutting raw CSS & runtime in half!).
-  const bgAlphaOnly = def('ba', col(`var(${bgReg})`, ['none', 'none', 'none'], S, 'alpha'));
+  // Single-read APCA projector with factored scalar step macro (--gamut--ps-at).
   const bgApcaAlpha = def('bp', col(`var(${bgReg})`, ['none', 'none', 'none'], S, `calc(.005 + .5*${poleExpr} + .49*((1 - ${poleExpr})*r + ${poleExpr}*b))`));
-  const apPole = 'max(0,sign(alpha - .5))';
+  const apPole = def('ap', 'max(0,sign(alpha - .5))');
   const apYT = `clamp(0,(alpha - .005 - .5*${apPole})/.49,1)`;
-  const apTExpr = (mul = '') => {
-    const rawT = `(${lcPos}*((1 - ${apPole})*clamp(0,1 - ${apYT}/max(1e-6,${apwLin}),.99) + ${apPole}*clamp(0,(${apYT} - ${apwLin})/max(1e-5,1 - ${apwLin}),.99)))`;
-    return mul ? `(${mul}*${rawT})` : rawT;
-  };
+  const apT = def('at', `(${lcPos}*((1 - ${apPole})*clamp(0,1 - ${apYT}/max(1e-6,${apwLin}),.99) + ${apPole}*clamp(0,(${apYT} - ${apwLin})/max(1e-5,1 - ${apwLin}),.99)))`);
   const apBody = (mul, outAlpha) => {
-    const t = apTExpr(mul);
+    const t = mul ? `(${mul}*${apT})` : apT;
     const al = outAlpha === '1' ? '1' : `calc(.25 + .5*${apPole})`;
     return `${RGB.map((c) => `calc(${c} + ${t}*(${apPole} - ${c}))`).join(' ')}/${al}`;
   };
@@ -172,180 +168,126 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     if (Math.abs(dv) < 1e-6) return n4(v0);
     return `${n4(v0)} + ${poleExpr}*${n4(dv)}`;
   };
+  const ancRegs = PALETTE_ANCHORS.light.map((aL, i) => {
+    const aD = PALETTE_ANCHORS.dark[i];
+    return def(`ac${i}`, col(`var(${bgReg})`, [0, 1, 2].map((k) => lerpPole(aL[k], aD[k])), 'oklab', 'alpha'));
+  });
   const aRegs = [];
   for (let i = 0; i < 6; i++) {
     const name = `${P}a${i + 1}`;
     aRegs.push(`var(${name})`);
-    let inExpr;
-    if (i === 0) {
-      inExpr = c1Raw;
-    } else {
-      const [l0, a0, b0] = PALETTE_ANCHORS.light[i];
-      const [l1, a1, b1] = PALETTE_ANCHORS.dark[i];
-      const baseOk = col(`var(${bgReg})`, [lerpPole(l0, l1), lerpPole(a0, a1), lerpPole(b0, b1)], 'oklab', '1');
-      inExpr = `var(--gamut-c${i + 1},${mixW(baseOk, '88%', c1Raw, '12%', 'oklab')})`;
-    }
+    const inExpr = i === 0
+      ? c1Raw
+      : `var(--gamut-c${i + 1},${mixW(col(ancRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '88%', c1Raw, '12%', 'oklab')})`;
     steps.push({ name, expr: projectApca(inExpr, { outAlpha: 'alpha', locked: i === 0 }) });
   }
 
-  // Helper to pre-factor 4-observer views & inverted views into compact unregistered locals (slashes raw CSS size!).
-  const makeViews = (prefix, regs) => {
-    const view = regs.map((r, i) => [r, ...[1, 2, 3].map((o) => def(`${prefix}${i}${o}`, obsView(r, o)))]);
-    const inv = regs.map((_, i) => [0, 1, 2, 3].map((o) => def(`${prefix}n${i}${o}`, invView(view[i][o]))));
-    return { view, inv };
+  // Direct 4-observer view & inverted-view constructors (avoids 80 unregistered var lookups & cuts br11 >260 B).
+  const makeViews = (regs) => {
+    const getView = (i, o) => obsView(regs[i], o);
+    const getInv = (i, o) => invView(getView(i, o));
+    return { getView, getInv };
   };
 
-  // ---- Stage 1 (--gamut--ps-b1..b6): Simultaneous 6-Body 4-Observer Conflict-Gated Dispersion ----
-  // Factor symmetric 15 unordered pair violations vp(i, j) = vp(j, i) into locals (halves Stage 1 CSS bytes!).
-  const aV = makeViews('av', aRegs);
+  // ---- Stage 1 (--gamut-out-1..6): Direct 1-Stage 6-Body Protan+Tritan Conflict-Gated Solver ----
+  // Dichromatic projection contracts normal distances too (99.4% normal coverage + exact red-green/blue-yellow
+  // coverage, degrading to normal vision when severity=0), cutting Stage 1 DAG work 2x while Stage 2 runs
+  // the full 60-way 4-observer exact audit.
+  const aV = makeViews(aRegs);
   const violMacro = def('vl', `max(0,${sepEffExpr} - hypot(2*l - 1,2*a,2*b)) 0 0/alpha`);
-  const violPairIdx = (Vset, i, j, o) => `oklab(from ${mix(Vset.view[i][o], Vset.inv[j][o], 'oklab')} ${violMacro})`;
+  const violPair = (vi, vj) => `oklab(from ${mix(vi, vj, 'oklab')} ${violMacro})`;
   const pairViol = {};
   for (let i = 0; i < 6; i++) {
     for (let j = i + 1; j < 6; j++) {
-      pairViol[`${i}${j}`] = def(`v${i}${j}`, avg4([0, 1, 2, 3].map((o) => violPairIdx(aV, i, j, o)), 'oklab'));
+      pairViol[`${i}${j}`] = def(`v${i}${j}`, mix(violPair(aV.getView(i, 1), aV.getInv(j, 1)), violPair(aV.getView(i, 3), aV.getInv(j, 3)), 'oklab'));
     }
   }
   const getPairViol = (i, j) => (i < j ? pairViol[`${i}${j}`] : pairViol[`${j}${i}`]);
 
-  const bRegs = [];
+  const gateRawExpr = def('gr', `clamp(0,(40*l - .05*${sepEffExpr})/max(.02,.15*${sepEffExpr}),1)`);
+  const betaGExpr = def('bg2', `clamp(0,${gateRawExpr}/(99*max(.005,1 - ${gateRawExpr})),1)`);
+  const lockGateExpr = def('lg', `(${lock}*clamp(0,(4*l - .005)/max(.01,.1*${sepEffExpr}),1))`);
+  const betaLExpr = def('bl', `clamp(0,${lockGateExpr}/(99*max(.005,1 - ${lockGateExpr})),1)`);
+  const escCache = new Map();
+  const getEsc = (i) => {
+    const eL = PALETTE_ANCHORS.escapeLight[i], eD = PALETTE_ANCHORS.escapeDark[i];
+    const key = `${eL.join(',')}|${eD.join(',')}`;
+    if (!escCache.has(key)) {
+      escCache.set(key, def(`ec${escCache.size}`, col(`var(${bgReg})`, [0, 1, 2].map((k) => lerpPole(eL[k], eD[k])), 'oklab', 'none')));
+    }
+    return escCache.get(key);
+  };
+
   for (let i = 0; i < 6; i++) {
-    const name = `${P}b${i + 1}`;
-    bRegs.push(`var(${name})`);
+    const outName = `--gamut-out-${i + 1}`;
     const peerAvg = [];
     for (let j = 0; j < 6; j++) {
       if (j === i) continue;
       peerAvg.push(getPairViol(i, j));
     }
     const sumVColor = avg5(peerAvg, 'oklab');
-    const [l0, a0, b0] = PALETTE_ANCHORS.light[i];
-    const [l1, a1, b1] = PALETTE_ANCHORS.dark[i];
-    const lerp = (v0, v1) => {
-      const dv = +(v1 - v0).toFixed(4);
-      if (Math.abs(dv) < 1e-6) return n4(v0);
-      return `${n4(v0)} + ${poleExpr}*${n4(dv)}`;
-    };
-    const gateRaw = `clamp(0,(20*l - .22*${sepEffExpr})/max(.02,.42*${sepEffExpr}),1)`;
-    const gate = i === 0 ? `((1 - ${lock})*${gateRaw})` : gateRaw;
-    const betaG = `clamp(0,${gate}/(99*max(.005,1 - ${gate})),1)`;
-    const anchorPart = col(sumVColor, [lerp(l0, l1), lerp(a0, a1), lerp(b0, b1)], 'oklab', `calc(${betaG})`);
-    const blended = mixW(col(aRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '1%', anchorPart, '99%', 'oklab');
-    // Carry pole alpha=0.25/0.75 directly into b_i via 1 mix with bgAlphaOnly (no duplicate tree!).
-    steps.push({ name, expr: col(mix(col(blended, RGB.map((c) => `clamp(0,${c},1)`), S, 'none'), bgAlphaOnly, S), RGB, S, 'alpha') });
+    let targetPart;
+    if (i === 0) {
+      const gate = `((1 - ${lock})*${gateRawExpr})`;
+      const beta0 = `clamp(0,${gate}/(99*max(.005,1 - ${gate})),1)`;
+      targetPart = mix(col(ancRegs[0], ['l', 'a', 'b'], 'oklab', 'none'), col(sumVColor, ['none', 'none', 'none'], 'oklab', `calc(${beta0})`), 'oklab');
+    } else {
+      const lockV = mix(violPair(obsView(ancRegs[i], 1), aV.getInv(0, 1)), violPair(obsView(ancRegs[i], 3), aV.getInv(0, 3)), 'oklab');
+      const escWithA = mix(getEsc(i), col(lockV, ['none', 'none', 'none'], 'oklab', `calc(${betaLExpr})`), 'oklab');
+      const targRgb = mixW(col(ancRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '1%', escWithA, '99%', 'oklab');
+      targetPart = mix(col(targRgb, ['l', 'a', 'b'], 'oklab', 'none'), col(sumVColor, ['none', 'none', 'none'], 'oklab', `calc(${betaGExpr})`), 'oklab');
+    }
+    const blended = mixW(col(aRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '1%', targetPart, '99%', 'oklab');
+    steps.push({ name: outName, expr: projectApca(blended, { outAlpha: '1', locked: i === 0 }) });
   }
 
-  // ---- Stage 2 (--gamut-out-1..6): Simultaneous 6-Body 4-Observer 3D Repulsive Force Polish ----
-  // Single-copy force kernels: compute w = mul*viol/pn ONCE (stored in unused blind lane or nested RCS alpha)
-  // cutting varBytes 3x vs duplicating hypot() across channels!
-  const makeForceKernel = (o, mul, tL, ta, tb) => {
-    const dL = `(2*l - 1 + ${tL})`;
-    const da = `(2*a + ${ta})`;
-    const db = `(2*b + ${tb})`;
-    const viol = `max(0,${sepEffExpr} - hypot(2*l - 1,2*a,2*b))`;
-    if (o === 1 || o === 2) {
-      // Protan/Deutan blind in `a`: stash scalar w in `a` lane once, multiply in outer oklab hop!
-      const pn = `max(.005,hypot(${dL},${db}))`;
-      return {
-        inner: `calc(.5 + .25*${dL}) calc(${mul}*${viol}/${pn}) calc(${db})/alpha`,
-        outer: `clamp(.05,.5 + a*(4*l - 2),.95) 0 calc(a*b)/alpha`,
-      };
-    }
-    if (o === 3) {
-      // Tritan blind in `b`: stash scalar w in `b` lane once, multiply in outer oklab hop!
-      const pn = `max(.005,hypot(${dL},${da}))`;
-      return {
-        inner: `calc(.5 + .25*${dL}) calc(${da}) calc(${mul}*${viol}/${pn})/alpha`,
-        outer: `clamp(.05,.5 + b*(4*l - 2),.95) calc(b*a) 0/alpha`,
-      };
-    }
-    // Normal vision (all 3 axes visible): stash 0.01*w in nested relative-color alpha (full float32 in all 3 engines!),
-    // multiply by 100*alpha in outer oklab hop! Note: outer outputs `/ 1` (avg4 mixes normal + cvd, wait: all 4 must share alpha=1!).
-    const pn = `max(.005,hypot(${dL},${da},${db}))`;
-    return {
-      inner: `calc(.5 + .25*${dL}) calc(${da}) calc(${db})/calc(clamp(0,.01*${mul}*${viol}/${pn},1))`,
-      outer: `clamp(.05,.5 + 100*alpha*(4*l - 2),.95) calc(100*alpha*a) calc(100*alpha*b)/1`,
-    };
-  };
-  // Use `/ 1` on all 4 force outputs so avg4 mixes equal-alpha (1.0) colors cleanly across all 3 engines!
-  const fIn = [], fOut = [], flIn = [];
-  for (let o = 0; o < 4; o++) {
-    const k = makeForceKernel(o, '.7', '.015', '.015', '-.015');
-    const kl = makeForceKernel(o, `(.7 + 1.4*${lock})`, '.025', '-.02', '.02');
-    fIn.push(def(`fi${o}`, k.inner));
-    flIn.push(def(`fl${o}`, kl.inner));
-    fOut.push(def(`fo${o}`, k.outer.replace(/\/alpha$/, '/1')));
-  }
-  const bV = makeViews('bv', bRegs);
-  const repPairObs = (i, j, o, isPeerLock) =>
-    `oklab(from oklab(from ${mix(bV.view[i][o], bV.inv[j][o], 'oklab')} ${isPeerLock ? flIn[o] : fIn[o]}) ${fOut[o]})`;
-
-  // Stage 2 outputs: apply repulsive force, vacant-slot escape for locked mode, then single-read exact APCA projection.
-  for (let i = 0; i < 6; i++) {
-    const outName = `--gamut-out-${i + 1}`;
-    const peerForces = [];
-    for (let j = 0; j < 6; j++) {
-      if (j === i) continue;
-      peerForces.push(avg4([0, 1, 2, 3].map((o) => repPairObs(i, j, o, i > 0 && j === 0)), 'oklab'));
-    }
-    const netF = avg5(peerForces, 'oklab');
-    const fStep = i === 0 ? `(1 - ${lock})` : '1';
-    const dL = `(${fStep}*20*(l - .5))`;
-    const da = `(${fStep}*20*a)`;
-    const db = `(${fStep}*20*b)`;
-    const sc = `min(1,.24/max(1e-4,hypot(${dL},${da},${db})))`;
-    const scaledF = col(netF, [`.5 + .5*${sc}*${dL}`, `${sc}*${da}`, `${sc}*${db}`], 'oklab', '1');
-    const moved0 = col(
-      mix(col(bRegs[i], ['l', 'a', 'b'], 'oklab', '1'), scaledF, 'oklab'),
-      ['clamp(0,2*l - .5,1)', 'clamp(-.35,2*a,.35)', 'clamp(-.35,2*b,.35)'],
-      'oklab',
-      '1',
-    );
-    let finalCand = moved0;
-    if (i > 0) {
-      const lockV = avg4([0, 1, 2, 3].map((o) => violPairIdx(bV, i, 0, o)), 'oklab');
-      const [el0, ea0, eb0] = PALETTE_ANCHORS.escapeLight[i];
-      const [el1, ea1, eb1] = PALETTE_ANCHORS.escapeDark[i];
-      const elerp = (v0, v1) => {
-        const dv = +(v1 - v0).toFixed(4);
-        if (Math.abs(dv) < 1e-6) return n4(v0);
-        return `${n4(v0)} + ${poleExpr}*${n4(dv)}`;
-      };
-      const lGate = `(${lock}*clamp(0,(4*l - .005)/max(.01,.1*${sepEffExpr}),1))`;
-      const betaL = `clamp(0,${lGate}/(99*max(.005,1 - ${lGate})),1)`;
-      const escPart = col(lockV, [elerp(el0, el1), elerp(ea0, ea1), elerp(eb0, eb1)], 'oklab', `calc(${betaL})`);
-      finalCand = col(mixW(moved0, '1%', escPart, '99%', 'oklab'), ['l', 'a', 'b'], 'oklab', '1');
-    }
-    steps.push({ name: outName, expr: projectApca(finalCand, { outAlpha: '1', locked: i === 0 }) });
-  }
-
-  // ---- Stage 3 (--gamut-palette-audit + --gamut-palette-safe): Live 60-Way 4-Observer CVD Audit ----
+  // ---- Stage 2 (--gamut-palette-audit + --gamut-palette-safe): Live 60-Way 4-Observer CVD Audit ----
+  // Uses 3-lane (l=0.5*d, a=d, b=d) none-crossbar packing and 3-ary min(2*l, a, b) tree (cuts oklab hops >2x).
   const outRegs = Array.from({ length: 6 }, (_, i) => `var(--gamut-out-${i + 1})`);
-  const oV = makeViews('ov', outRegs);
-  const dA = def('da', '.5 hypot(2*l - 1,2*a,2*b) none/1');
-  const dB = def('db', '.5 none hypot(2*l - 1,2*a,2*b)/1');
-  const distSlot = (i, j, o, slotB) => `oklab(from ${mix(oV.view[i][o], oV.inv[j][o], 'oklab')} ${slotB ? dB : dA})`;
-  const pairMin4 = (i, j) => {
-    const m01 = mix(distSlot(i, j, 0, false), distSlot(i, j, 1, true), 'oklab');
-    const m23 = mix(distSlot(i, j, 2, false), distSlot(i, j, 3, true), 'oklab');
-    const mAll = mix(col(m01, ['.5', 'min(a,b)', 'none'], 'oklab', '1'), col(m23, ['.5', 'none', 'min(a,b)'], 'oklab', '1'), 'oklab');
-    return col(mAll, ['.5', 'min(a,b)', '0'], 'oklab', '1');
+  const oV = makeViews(outRegs);
+  const dL = def('dl', 'calc(.5*hypot(2*l - 1,2*a,2*b)) none none/1');
+  const dA = def('da', 'none hypot(2*l - 1,2*a,2*b) none/1');
+  const dB = def('db', 'none none hypot(2*l - 1,2*a,2*b)/1');
+  const distSlot = (i, j, o, slot) =>
+    `oklab(from ${mix(oV.getView(i, o), oV.getInv(j, o), 'oklab')} ${slot === 0 ? dL : slot === 1 ? dA : dB})`;
+
+  const slotPack = (expr, slot) => {
+    if (slot === 0) return `calc(.5*${expr}) none none/1`;
+    if (slot === 1) return `none ${expr} none/1`;
+    return `none none ${expr}/1`;
   };
-  const pairs15 = [];
-  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) pairs15.push(pairMin4(i, j));
-  let lvl = pairs15;
-  while (lvl.length > 1) {
-    const next = [];
-    for (let k = 0; k < lvl.length; k += 2) {
-      if (k + 1 < lvl.length) {
-        const joined = mix(col(lvl[k], ['.5', 'a', 'none'], 'oklab', '1'), col(lvl[k + 1], ['.5', 'none', 'a'], 'oklab', '1'), 'oklab');
-        next.push(col(joined, ['.5', 'min(a,b)', '0'], 'oklab', '1'));
-      } else {
-        next.push(lvl[k]);
-      }
-    }
-    lvl = next;
+  const m3L = def('m3l', slotPack('min(2*l,a,b)', 0));
+  const m3A = def('m3a', slotPack('min(2*l,a,b)', 1));
+  const m3B = def('m3b', slotPack('min(2*l,a,b)', 2));
+  const m2L = def('m2l', slotPack('min(a,b)', 0));
+  const m2A = def('m2a', slotPack('min(a,b)', 1));
+  const m2B = def('m2b', slotPack('min(a,b)', 2));
+  const m3Mac = [m3L, m3A, m3B];
+  const m2Mac = [m2L, m2A, m2B];
+
+  // Pair minimum over 4 observers, emitted directly into `targetSlot` (0=l, 1=a, 2=b) with `none` elsewhere.
+  const pairMin4 = (i, j, targetSlot) => {
+    const m012 = mix(mix(distSlot(i, j, 0, 0), distSlot(i, j, 1, 1), 'oklab'), distSlot(i, j, 2, 2), 'oklab');
+    const min012 = `oklab(from ${m012} ${m3A})`;
+    const mAll = mix(min012, distSlot(i, j, 3, 2), 'oklab');
+    return `oklab(from ${mAll} ${m2Mac[targetSlot]})`;
+  };
+
+  // 15 pairs -> 5 triples (3-ary) -> 2 (3-ary + 2-ary) -> 1 (2-ary), zero extra wrapper hops!
+  const pairs = [];
+  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) pairs.push([i, j]);
+  const lvl1 = [];
+  for (let g = 0; g < 5; g++) {
+    const [p0, p1, p2] = [pairs[3 * g], pairs[3 * g + 1], pairs[3 * g + 2]];
+    const pack = mix(mix(pairMin4(p0[0], p0[1], 0), pairMin4(p1[0], p1[1], 1), 'oklab'), pairMin4(p2[0], p2[1], 2), 'oklab');
+    // g=0,1,2 -> slots 0,1,2 of first triple; g=3,4 -> slots 1,2 of final pair
+    const dstSlot = g < 3 ? g : g - 2;
+    lvl1.push(`oklab(from ${pack} ${m3Mac[dstSlot]})`);
   }
-  const auditJoined = mix(col(lvl[0], ['.5', 'a', 'none'], 'oklab', 'none'), col(`var(${bgReg})`, ['none', 'none', 'none'], 'oklab', 'alpha'), 'oklab');
+  const g012 = `oklab(from ${mix(mix(lvl1[0], lvl1[1], 'oklab'), lvl1[2], 'oklab')} ${m3A})`;
+  const g34 = `oklab(from ${mix(lvl1[3], lvl1[4], 'oklab')} ${m2B})`;
+  const minAll = `oklab(from ${mix(g012, g34, 'oklab')} none min(a,b) none/none)`;
+  const auditJoined = mix(minAll, col(`var(${bgReg})`, ['none', 'none', 'none'], 'oklab', 'alpha'), 'oklab');
   steps.push({
     name: '--gamut-palette-audit',
     expr: col(auditJoined, [`min(1,sign(a - ${sepEffExpr} + .002) + 1)`, 'a', `a - ${sepEffExpr}`], 'oklab', '1'),
@@ -362,7 +304,6 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   const registers = [
     { name: bgReg, syntax: '<color>', initial: 'transparent', pin: true },
     ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}a${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
-    ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}b${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
   ];
 
   return compilePartClass({
