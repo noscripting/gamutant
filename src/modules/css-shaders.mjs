@@ -247,48 +247,48 @@ const MASK_RGB = { r: 'rgb(255 0 0)', g: 'rgb(0 255 0)', b: 'rgb(0 0 255)' };
 // Unlocks true linear-light Bradford white balance, Machado CVD, and Daltonization at <= 3/255 with 0 <svg>.
 function linearMatrixRules(prefix) {
   const lm = `${prefix}linear-matrix`;
-  const rowPos = (r) => `max(0,var(--gamut--sl-m${r}0)) + max(0,var(--gamut--sl-m${r}1)) + max(0,var(--gamut--sl-m${r}2))`;
-  const rowNeg = (r) => `max(0,-1*var(--gamut--sl-m${r}0)) + max(0,-1*var(--gamut--sl-m${r}1)) + max(0,-1*var(--gamut--sl-m${r}2))`;
+  const rowPos = (r) => `max(0,var(--gamut--lm-m${r}0)) + max(0,var(--gamut--lm-m${r}1)) + max(0,var(--gamut--lm-m${r}2))`;
+  const rowNeg = (r) => `max(0,-1*var(--gamut--lm-m${r}0)) + max(0,-1*var(--gamut--lm-m${r}1)) + max(0,-1*var(--gamut--lm-m${r}2))`;
   const yWeight = (name, e0, e1, e2) =>
-    `--gamut--sl-${name}:color(srgb calc(min(1,(${e0})/var(--gamut--sl-sy0))) calc(min(1,(${e1})/var(--gamut--sl-sy1))) calc(min(1,(${e2})/var(--gamut--sl-sy2))))`;
+    `--gamut--lm-${name}:color(srgb calc(min(1,(${e0})/var(--gamut--lm-sy0))) calc(min(1,(${e1})/var(--gamut--lm-sy1))) calc(min(1,(${e2})/var(--gamut--lm-sy2))))`;
   const zAWeight = (name, e0, e1, e2) =>
-    `--gamut--sl-${name}:color(srgb calc(min(1,(${e0})/var(--gamut--sl-sz0))) calc(min(1,(${e1})/var(--gamut--sl-sz1))) calc(min(1,(${e2})/var(--gamut--sl-sz2))))`;
+    `--gamut--lm-${name}:color(srgb calc(min(1,(${e0})/var(--gamut--lm-sz0))) calc(min(1,(${e1})/var(--gamut--lm-sz1))) calc(min(1,(${e2})/var(--gamut--lm-sz2))))`;
   const zBWeight = (name, e0, e1, e2) => [
-    `--gamut--sl-${name}m:color(srgb calc(min(1,(4*(${e0}))/var(--gamut--sl-sz0))) calc(min(1,(4*(${e1}))/var(--gamut--sl-sz1))) calc(min(1,(4*(${e2}))/var(--gamut--sl-sz2))))`,
-    `--gamut--sl-${name}d:color(srgb calc(max(0,1 - var(--gamut--sl-sz0)/max(var(--gamut--sl-sz0),4*(${e0})))) calc(max(0,1 - var(--gamut--sl-sz1)/max(var(--gamut--sl-sz1),4*(${e1})))) calc(max(0,1 - var(--gamut--sl-sz2)/max(var(--gamut--sl-sz2),4*(${e2})))))`,
+    `--gamut--lm-${name}m:color(srgb calc(min(1,(4*(${e0}))/var(--gamut--lm-sz0))) calc(min(1,(4*(${e1}))/var(--gamut--lm-sz1))) calc(min(1,(4*(${e2}))/var(--gamut--lm-sz2))))`,
+    `--gamut--lm-${name}d:color(srgb calc(max(0,1 - var(--gamut--lm-sz0)/max(var(--gamut--lm-sz0),4*(${e0})))) calc(max(0,1 - var(--gamut--lm-sz1)/max(var(--gamut--lm-sz1),4*(${e1})))) calc(max(0,1 - var(--gamut--lm-sz2)/max(var(--gamut--lm-sz2),4*(${e2})))))`,
   ].join(';');
 
   const rootDecls = [
     'position:relative', 'isolation:isolate', 'background:#000',
-    '--gamut--sl-m00:var(--gamut-m00,1)', '--gamut--sl-m01:var(--gamut-m01,0)', '--gamut--sl-m02:var(--gamut-m02,0)',
-    '--gamut--sl-m10:var(--gamut-m10,0)', '--gamut--sl-m11:var(--gamut-m11,1)', '--gamut--sl-m12:var(--gamut-m12,0)',
-    '--gamut--sl-m20:var(--gamut-m20,0)', '--gamut--sl-m21:var(--gamut-m21,0)', '--gamut--sl-m22:var(--gamut-m22,1)',
-    `--gamut--sl-sy0:max(1,${rowPos(0)},${rowNeg(0)})`,
-    `--gamut--sl-sy1:max(1,${rowPos(1)},${rowNeg(1)})`,
-    `--gamut--sl-sy2:max(1,${rowPos(2)},${rowNeg(2)})`,
-    `--gamut--sl-sz0:max(2,(${rowPos(0)}) + .5,4*(${rowNeg(0)}))`,
-    `--gamut--sl-sz1:max(2,(${rowPos(1)}) + .5,4*(${rowNeg(1)}))`,
-    `--gamut--sl-sz2:max(2,(${rowPos(2)}) + .5,4*(${rowNeg(2)}))`,
-    '--gamut--sl-yd:color(srgb calc(1 - 1/var(--gamut--sl-sy0)) calc(1 - 1/var(--gamut--sl-sy1)) calc(1 - 1/var(--gamut--sl-sy2)))',
-    '--gamut--sl-zd:color(srgb calc(1 - 1/var(--gamut--sl-sz0)) calc(1 - 1/var(--gamut--sl-sz1)) calc(1 - 1/var(--gamut--sl-sz2)))',
-    yWeight('ypr', 'max(0,var(--gamut--sl-m00))', 'max(0,var(--gamut--sl-m10))', 'max(0,var(--gamut--sl-m20))'),
-    yWeight('ypg', 'max(0,var(--gamut--sl-m01))', 'max(0,var(--gamut--sl-m11))', 'max(0,var(--gamut--sl-m21))'),
-    yWeight('ypb', 'max(0,var(--gamut--sl-m02))', 'max(0,var(--gamut--sl-m12))', 'max(0,var(--gamut--sl-m22))'),
-    yWeight('ynr', 'max(0,-1*var(--gamut--sl-m00))', 'max(0,-1*var(--gamut--sl-m10))', 'max(0,-1*var(--gamut--sl-m20))'),
-    yWeight('yng', 'max(0,-1*var(--gamut--sl-m01))', 'max(0,-1*var(--gamut--sl-m11))', 'max(0,-1*var(--gamut--sl-m21))'),
-    yWeight('ynb', 'max(0,-1*var(--gamut--sl-m02))', 'max(0,-1*var(--gamut--sl-m12))', 'max(0,-1*var(--gamut--sl-m22))'),
-    zAWeight('zar', 'max(0,var(--gamut--sl-m00))', 'max(0,var(--gamut--sl-m10))', 'max(0,var(--gamut--sl-m20))'),
-    zAWeight('zag', 'max(0,var(--gamut--sl-m01))', 'max(0,var(--gamut--sl-m11))', 'max(0,var(--gamut--sl-m21))'),
-    zAWeight('zab', 'max(0,var(--gamut--sl-m02))', 'max(0,var(--gamut--sl-m12))', 'max(0,var(--gamut--sl-m22))'),
-    zAWeight('znar', 'max(0,-1*var(--gamut--sl-m00))', 'max(0,-1*var(--gamut--sl-m10))', 'max(0,-1*var(--gamut--sl-m20))'),
-    zAWeight('znag', 'max(0,-1*var(--gamut--sl-m01))', 'max(0,-1*var(--gamut--sl-m11))', 'max(0,-1*var(--gamut--sl-m21))'),
-    zAWeight('znab', 'max(0,-1*var(--gamut--sl-m02))', 'max(0,-1*var(--gamut--sl-m12))', 'max(0,-1*var(--gamut--sl-m22))'),
-    zBWeight('zbr', 'max(0,var(--gamut--sl-m00))', 'max(0,var(--gamut--sl-m10))', 'max(0,var(--gamut--sl-m20))'),
-    zBWeight('zbg', 'max(0,var(--gamut--sl-m01))', 'max(0,var(--gamut--sl-m11))', 'max(0,var(--gamut--sl-m21))'),
-    zBWeight('zbb', 'max(0,var(--gamut--sl-m02))', 'max(0,var(--gamut--sl-m12))', 'max(0,var(--gamut--sl-m22))'),
-    zBWeight('znbr', 'max(0,-1*var(--gamut--sl-m00))', 'max(0,-1*var(--gamut--sl-m10))', 'max(0,-1*var(--gamut--sl-m20))'),
-    zBWeight('znbg', 'max(0,-1*var(--gamut--sl-m01))', 'max(0,-1*var(--gamut--sl-m11))', 'max(0,-1*var(--gamut--sl-m21))'),
-    zBWeight('znbb', 'max(0,-1*var(--gamut--sl-m02))', 'max(0,-1*var(--gamut--sl-m12))', 'max(0,-1*var(--gamut--sl-m22))'),
+    '--gamut--lm-m00:var(--gamut-m00,1)', '--gamut--lm-m01:var(--gamut-m01,0)', '--gamut--lm-m02:var(--gamut-m02,0)',
+    '--gamut--lm-m10:var(--gamut-m10,0)', '--gamut--lm-m11:var(--gamut-m11,1)', '--gamut--lm-m12:var(--gamut-m12,0)',
+    '--gamut--lm-m20:var(--gamut-m20,0)', '--gamut--lm-m21:var(--gamut-m21,0)', '--gamut--lm-m22:var(--gamut-m22,1)',
+    `--gamut--lm-sy0:max(1,${rowPos(0)},${rowNeg(0)})`,
+    `--gamut--lm-sy1:max(1,${rowPos(1)},${rowNeg(1)})`,
+    `--gamut--lm-sy2:max(1,${rowPos(2)},${rowNeg(2)})`,
+    `--gamut--lm-sz0:max(2,(${rowPos(0)}) + .5,4*(${rowNeg(0)}))`,
+    `--gamut--lm-sz1:max(2,(${rowPos(1)}) + .5,4*(${rowNeg(1)}))`,
+    `--gamut--lm-sz2:max(2,(${rowPos(2)}) + .5,4*(${rowNeg(2)}))`,
+    '--gamut--lm-yd:color(srgb calc(1 - 1/var(--gamut--lm-sy0)) calc(1 - 1/var(--gamut--lm-sy1)) calc(1 - 1/var(--gamut--lm-sy2)))',
+    '--gamut--lm-zd:color(srgb calc(1 - 1/var(--gamut--lm-sz0)) calc(1 - 1/var(--gamut--lm-sz1)) calc(1 - 1/var(--gamut--lm-sz2)))',
+    yWeight('ypr', 'max(0,var(--gamut--lm-m00))', 'max(0,var(--gamut--lm-m10))', 'max(0,var(--gamut--lm-m20))'),
+    yWeight('ypg', 'max(0,var(--gamut--lm-m01))', 'max(0,var(--gamut--lm-m11))', 'max(0,var(--gamut--lm-m21))'),
+    yWeight('ypb', 'max(0,var(--gamut--lm-m02))', 'max(0,var(--gamut--lm-m12))', 'max(0,var(--gamut--lm-m22))'),
+    yWeight('ynr', 'max(0,-1*var(--gamut--lm-m00))', 'max(0,-1*var(--gamut--lm-m10))', 'max(0,-1*var(--gamut--lm-m20))'),
+    yWeight('yng', 'max(0,-1*var(--gamut--lm-m01))', 'max(0,-1*var(--gamut--lm-m11))', 'max(0,-1*var(--gamut--lm-m21))'),
+    yWeight('ynb', 'max(0,-1*var(--gamut--lm-m02))', 'max(0,-1*var(--gamut--lm-m12))', 'max(0,-1*var(--gamut--lm-m22))'),
+    zAWeight('zar', 'max(0,var(--gamut--lm-m00))', 'max(0,var(--gamut--lm-m10))', 'max(0,var(--gamut--lm-m20))'),
+    zAWeight('zag', 'max(0,var(--gamut--lm-m01))', 'max(0,var(--gamut--lm-m11))', 'max(0,var(--gamut--lm-m21))'),
+    zAWeight('zab', 'max(0,var(--gamut--lm-m02))', 'max(0,var(--gamut--lm-m12))', 'max(0,var(--gamut--lm-m22))'),
+    zAWeight('znar', 'max(0,-1*var(--gamut--lm-m00))', 'max(0,-1*var(--gamut--lm-m10))', 'max(0,-1*var(--gamut--lm-m20))'),
+    zAWeight('znag', 'max(0,-1*var(--gamut--lm-m01))', 'max(0,-1*var(--gamut--lm-m11))', 'max(0,-1*var(--gamut--lm-m21))'),
+    zAWeight('znab', 'max(0,-1*var(--gamut--lm-m02))', 'max(0,-1*var(--gamut--lm-m12))', 'max(0,-1*var(--gamut--lm-m22))'),
+    zBWeight('zbr', 'max(0,var(--gamut--lm-m00))', 'max(0,var(--gamut--lm-m10))', 'max(0,var(--gamut--lm-m20))'),
+    zBWeight('zbg', 'max(0,var(--gamut--lm-m01))', 'max(0,var(--gamut--lm-m11))', 'max(0,var(--gamut--lm-m21))'),
+    zBWeight('zbb', 'max(0,var(--gamut--lm-m02))', 'max(0,var(--gamut--lm-m12))', 'max(0,var(--gamut--lm-m22))'),
+    zBWeight('znbr', 'max(0,-1*var(--gamut--lm-m00))', 'max(0,-1*var(--gamut--lm-m10))', 'max(0,-1*var(--gamut--lm-m20))'),
+    zBWeight('znbg', 'max(0,-1*var(--gamut--lm-m01))', 'max(0,-1*var(--gamut--lm-m11))', 'max(0,-1*var(--gamut--lm-m21))'),
+    zBWeight('znbb', 'max(0,-1*var(--gamut--lm-m02))', 'max(0,-1*var(--gamut--lm-m12))', 'max(0,-1*var(--gamut--lm-m22))'),
   ];
 
   const srcRules = [];
@@ -369,16 +369,16 @@ export function cssLinearMatrixMarkup({ id = '', style = '', className = '', vid
     return `${rPart}${gPart}${bPart}`;
   };
   const colY = (ch, wVar, add = '') =>
-    `<div class="gl-iso ${add}">${bcast('1', ch)}<i class="gl-wt" style="--w:var(--gamut--sl-${wVar})"></i></div>`;
+    `<div class="gl-iso ${add}">${bcast('1', ch)}<i class="gl-wt" style="--w:var(--gamut--lm-${wVar})"></i></div>`;
   const colZA = (ch, wVar, add = '') =>
-    `<div class="gl-iso ${add}">${bcast('4', ch)}<i class="gl-wt" style="--w:var(--gamut--sl-${wVar})"></i></div>`;
+    `<div class="gl-iso ${add}">${bcast('4', ch)}<i class="gl-wt" style="--w:var(--gamut--lm-${wVar})"></i></div>`;
   const colZB = (ch, wVar, add = '') =>
-    `<div class="gl-iso ${add}">${bcast('b', ch)}<i class="gl-wt" style="--w:var(--gamut--sl-${wVar}m)"></i><i class="gl-ddg" style="--d:var(--gamut--sl-${wVar}d)"></i></div>`;
+    `<div class="gl-iso ${add}">${bcast('b', ch)}<i class="gl-wt" style="--w:var(--gamut--lm-${wVar}m)"></i><i class="gl-ddg" style="--d:var(--gamut--lm-${wVar}d)"></i></div>`;
 
   const Y = (extraCls = '') => `<div class="gl-iso ${extraCls}">`
     + `<div class="gl-iso">${colY('r', 'ypr')}${colY('g', 'ypg', 'gl-add')}${colY('b', 'ypb', 'gl-add')}<i class="gl-inv"></i></div>`
     + `${colY('r', 'ynr', 'gl-add')}${colY('g', 'yng', 'gl-add')}${colY('b', 'ynb', 'gl-add')}<i class="gl-inv"></i>`
-    + `<i class="gl-ddg" style="--d:var(--gamut--sl-yd)"></i></div>`;
+    + `<i class="gl-ddg" style="--d:var(--gamut--lm-yd)"></i></div>`;
 
   const Z = (extraCls = '') => `<div class="gl-iso ${extraCls}">`
     + `<div class="gl-iso">`
@@ -386,7 +386,7 @@ export function cssLinearMatrixMarkup({ id = '', style = '', className = '', vid
     + `${colZB('r', 'zbr', 'gl-add')}${colZB('g', 'zbg', 'gl-add')}${colZB('b', 'zbb', 'gl-add')}<i class="gl-inv"></i></div>`
     + `${colZA('r', 'znar', 'gl-add')}${colZA('g', 'znag', 'gl-add')}${colZA('b', 'znab', 'gl-add')}`
     + `${colZB('r', 'znbr', 'gl-add')}${colZB('g', 'znbg', 'gl-add')}${colZB('b', 'znbb', 'gl-add')}<i class="gl-inv"></i>`
-    + `<i class="gl-ddg" style="--d:var(--gamut--sl-zd)"></i></div>`
+    + `<i class="gl-ddg" style="--d:var(--gamut--lm-zd)"></i></div>`
     + `<div class="gl-iso gl-lgt-m">${Y()}<i class="gl-l64"></i><i class="gl-d64"></i><i class="gl-c254"></i></div></div>`;
 
   const padeZ = `<div class="gl-iso gl-add">${Z()}<div class="gl-iso gl-ddg-m">${Z()}<i class="gl-inv"></i><i class="gl-m237"></i></div><i class="gl-m55"></i></div>`;
@@ -405,19 +405,19 @@ export function cssLinearMatrixMarkup({ id = '', style = '', className = '', vid
 // gentle highlight pole on U, 1-layer grayB dot product) -> <= 3/255 across Chrome 158, WebKit 26.4 & Firefox 161!
 function agxRules(prefix) {
   const ax = `${prefix}agx`;
-  const e = 'var(--gamut--ax-e)';
+  const e = 'var(--gamut--la-e)';
   const k1 = `(${e}/(.0857 + ${e}))`;
   const k2 = `(${e}/(.22 + ${e}))`;
   const k3 = `(${e}/(1.1395 + ${e}))`;
   const rootDecls = [
     'position:relative', 'isolation:isolate', 'background:#000',
-    '--gamut--ax-e:max(.1,var(--gamut-exposure,2.5))',
-    `--gamut--ax-k1:color(srgb calc(min(.992,${k1})) calc(min(.992,${k1})) calc(min(.992,${k1})))`,
-    `--gamut--ax-k2:color(srgb calc(min(.992,${k2})) calc(min(.992,${k2})) calc(min(.992,${k2})))`,
-    `--gamut--ax-k3:color(srgb calc(min(.992,${k3})) calc(min(.992,${k3})) calc(min(.992,${k3})))`,
-    `--gamut--ax-w1:color(srgb calc(min(1,.28*${k1})) calc(min(1,.28*${k1})) calc(min(1,.28*${k1})))`,
-    `--gamut--ax-w2:color(srgb calc(min(1,.454*${k2})) calc(min(1,.454*${k2})) calc(min(1,.454*${k2})))`,
-    `--gamut--ax-w3:color(srgb calc(min(1,.31*${k3})) calc(min(1,.31*${k3})) calc(min(1,.31*${k3})))`,
+    '--gamut--la-e:max(.1,var(--gamut-exposure,2.5))',
+    `--gamut--la-k1:color(srgb calc(min(.992,${k1})) calc(min(.992,${k1})) calc(min(.992,${k1})))`,
+    `--gamut--la-k2:color(srgb calc(min(.992,${k2})) calc(min(.992,${k2})) calc(min(.992,${k2})))`,
+    `--gamut--la-k3:color(srgb calc(min(.992,${k3})) calc(min(.992,${k3})) calc(min(.992,${k3})))`,
+    `--gamut--la-w1:color(srgb calc(min(1,.28*${k1})) calc(min(1,.28*${k1})) calc(min(1,.28*${k1})))`,
+    `--gamut--la-w2:color(srgb calc(min(1,.454*${k2})) calc(min(1,.454*${k2})) calc(min(1,.454*${k2})))`,
+    `--gamut--la-w3:color(srgb calc(min(1,.31*${k3})) calc(min(1,.31*${k3})) calc(min(1,.31*${k3})))`,
   ];
   return [
     `${ax}{${rootDecls.join(';')}}`,
@@ -455,7 +455,7 @@ export function cssAgxMarkup({ id = '', style = '', className = '' } = {}) {
   const U = () => `<div class="ga-iso"><i class="ga-e1"></i><i class="ga-d1r ga-add"></i><i class="ga-d1g ga-add"></i><i class="ga-d1b ga-add"></i></div>`;
   const Z = () => `<div class="ga-iso"><i class="ga-e4"></i><i class="ga-b32 ga-add"></i><i class="ga-d4r ga-add"></i><i class="ga-d4g ga-add"></i><i class="ga-d4b ga-add"></i><i class="ga-d4bb ga-add"></i></div>`;
   const pade = (srcFn, kVar, wVar, add = '') =>
-    `<div class="ga-iso ${add}">${srcFn()}<div class="ga-iso ga-ddg-m">${srcFn()}<i class="ga-inv"></i><i class="ga-wt" style="--w:var(--gamut--ax-${kVar})"></i></div><i class="ga-wt" style="--w:var(--gamut--ax-${wVar})"></i></div>`;
+    `<div class="ga-iso ${add}">${srcFn()}<div class="ga-iso ga-ddg-m">${srcFn()}<i class="ga-inv"></i><i class="ga-wt" style="--w:var(--gamut--la-${kVar})"></i></div><i class="ga-wt" style="--w:var(--gamut--la-${wVar})"></i></div>`;
   const sig = () => `<div class="ga-iso">${pade(Z, 'k1', 'w1')}${pade(U, 'k2', 'w2', 'ga-add')}${pade(U, 'k3', 'w3', 'ga-add')}</div>`;
   const outDotR = `<div class="ga-iso ga-add">${sig()}<i class="ga-mr"></i><i class="ga-gray"></i><i class="ga-m36"></i></div>`;
   const outDotG = `<div class="ga-iso ga-add">${sig()}<i class="ga-mg"></i><i class="ga-gray"></i><i class="ga-m34"></i></div>`;
@@ -472,32 +472,32 @@ export function cssAgxMarkup({ id = '', style = '', className = '' } = {}) {
 // hardware step-mask seam mux between L4 (shadow) and L1 (highlight) + 5-copy Stieltjes OETF -> <= 2.9/255 across E=0.5..2.0!
 function filmicRules(prefix) {
   const fm = `${prefix}filmic`;
-  const E = 'var(--gamut--fm-e)';
-  const e4 = 'var(--gamut--fm-e4)';
+  const E = 'var(--gamut--lf-e)';
+  const e4 = 'var(--gamut--lf-e4)';
   const g3 = (expr) => `color(srgb calc(${expr}) calc(${expr}) calc(${expr}))`;
   const rootDecls = [
     'position:relative', 'isolation:isolate', 'background:#000',
-    '--gamut--fm-e:max(.1,var(--gamut-exposure,1.5))',
-    `--gamut--fm-e4:calc(${E}/4)`,
+    '--gamut--lf-e:max(.1,var(--gamut-exposure,1.5))',
+    `--gamut--lf-e4:calc(${E}/4)`,
     // High band Yhi = Py / Qy on L1
-    `--gamut--fm-dy:calc(2.43*${E}*${E} + .59*${E} + .14)`,
-    `--gamut--fm-ny:calc(2.51*${E}*${E} + .03*${E})`,
-    `--gamut--fm-pyc:${g3(`.03*${E}/var(--gamut--fm-ny)`)}`,
-    `--gamut--fm-pys:${g3('min(1,var(--gamut--fm-ny)/var(--gamut--fm-dy))')}`,
-    `--gamut--fm-pyd:${g3('max(0,1 - var(--gamut--fm-dy)/max(var(--gamut--fm-dy),var(--gamut--fm-ny)))')}`,
-    `--gamut--fm-qy0:${g3('.14/var(--gamut--fm-dy)')}`,
-    `--gamut--fm-qy1:${g3(`.59*${E}/(2.43*${E}*${E} + .59*${E})`)}`,
+    `--gamut--lf-dy:calc(2.43*${E}*${E} + .59*${E} + .14)`,
+    `--gamut--lf-ny:calc(2.51*${E}*${E} + .03*${E})`,
+    `--gamut--lf-pyc:${g3(`.03*${E}/var(--gamut--lf-ny)`)}`,
+    `--gamut--lf-pys:${g3('min(1,var(--gamut--lf-ny)/var(--gamut--lf-dy))')}`,
+    `--gamut--lf-pyd:${g3('max(0,1 - var(--gamut--lf-dy)/max(var(--gamut--lf-dy),var(--gamut--lf-ny)))')}`,
+    `--gamut--lf-qy0:${g3('.14/var(--gamut--lf-dy)')}`,
+    `--gamut--lf-qy1:${g3(`.59*${E}/(2.43*${E}*${E} + .59*${E})`)}`,
     // Low band Ylo (K=1) & Zlo (K=4) on L4 using zero-underflow factored ratio R(u)
-    `--gamut--fm-dz:calc(2.43*${e4}*${e4} + .59*${e4} + .14)`,
-    `--gamut--fm-qz0:${g3('.14/var(--gamut--fm-dz)')}`,
-    `--gamut--fm-qz1:${g3(`.59*${e4}/(2.43*${e4}*${e4} + .59*${e4})`)}`,
-    `--gamut--fm-nc:${g3(`.03/(2.51*${e4} + .03)`)}`,
-    `--gamut--fm-my:max(1,1.52*${e4})`,
-    `--gamut--fm-mz:max(1,6.08*${e4})`,
-    `--gamut--fm-nyt:${g3(`min(1,(${e4}/var(--gamut--fm-my))*(2.51*${e4} + .03)/var(--gamut--fm-dz))`)}`,
-    `--gamut--fm-nzt:${g3(`min(1,(4*${e4}/var(--gamut--fm-mz))*(2.51*${e4} + .03)/var(--gamut--fm-dz))`)}`,
-    `--gamut--fm-myd:${g3('max(0,1 - 1/var(--gamut--fm-my))')}`,
-    `--gamut--fm-mzd:${g3('max(0,1 - 1/var(--gamut--fm-mz))')}`,
+    `--gamut--lf-dz:calc(2.43*${e4}*${e4} + .59*${e4} + .14)`,
+    `--gamut--lf-qz0:${g3('.14/var(--gamut--lf-dz)')}`,
+    `--gamut--lf-qz1:${g3(`.59*${e4}/(2.43*${e4}*${e4} + .59*${e4})`)}`,
+    `--gamut--lf-nc:${g3(`.03/(2.51*${e4} + .03)`)}`,
+    `--gamut--lf-my:max(1,1.52*${e4})`,
+    `--gamut--lf-mz:max(1,6.08*${e4})`,
+    `--gamut--lf-nyt:${g3(`min(1,(${e4}/var(--gamut--lf-my))*(2.51*${e4} + .03)/var(--gamut--lf-dz))`)}`,
+    `--gamut--lf-nzt:${g3(`min(1,(4*${e4}/var(--gamut--lf-mz))*(2.51*${e4} + .03)/var(--gamut--lf-dz))`)}`,
+    `--gamut--lf-myd:${g3('max(0,1 - 1/var(--gamut--lf-my))')}`,
+    `--gamut--lf-mzd:${g3('max(0,1 - 1/var(--gamut--lf-mz))')}`,
   ];
   return [
     `${fm}{${rootDecls.join(';')}}`,
@@ -525,13 +525,13 @@ function filmicRules(prefix) {
 
 export function cssFilmicMarkup({ id = '', style = '', className = '' } = {}) {
   const yHi = () => `<div class="gf-iso">`
-    + `<div class="gf-iso"><i class="gf-l1"></i><i class="gf-scr" style="--c:var(--gamut--fm-pyc)"></i><i class="gf-l1 gf-mul-m"></i><i class="gf-wt" style="--w:var(--gamut--fm-pys)"></i></div>`
-    + `<div class="gf-iso gf-ddg-m"><i class="gf-l1"></i><i class="gf-scr" style="--c:var(--gamut--fm-qy1)"></i><i class="gf-l1 gf-mul-m"></i><i class="gf-scr" style="--c:var(--gamut--fm-qy0)"></i><i class="gf-inv"></i></div>`
-    + `<i class="gf-ddg" style="--d:var(--gamut--fm-pyd)"></i></div>`;
+    + `<div class="gf-iso"><i class="gf-l1"></i><i class="gf-scr" style="--c:var(--gamut--lf-pyc)"></i><i class="gf-l1 gf-mul-m"></i><i class="gf-wt" style="--w:var(--gamut--lf-pys)"></i></div>`
+    + `<div class="gf-iso gf-ddg-m"><i class="gf-l1"></i><i class="gf-scr" style="--c:var(--gamut--lf-qy1)"></i><i class="gf-l1 gf-mul-m"></i><i class="gf-scr" style="--c:var(--gamut--lf-qy0)"></i><i class="gf-inv"></i></div>`
+    + `<i class="gf-ddg" style="--d:var(--gamut--lf-pyd)"></i></div>`;
   const bandLo = (ntVar, mdVar) => `<div class="gf-iso">`
-    + `<div class="gf-iso"><i class="gf-l4"></i><i class="gf-scr" style="--c:var(--gamut--fm-nc)"></i><i class="gf-wt" style="--w:var(--gamut--fm-${ntVar})"></i></div>`
-    + `<div class="gf-iso gf-ddg-m"><i class="gf-l4"></i><i class="gf-scr" style="--c:var(--gamut--fm-qz1)"></i><i class="gf-l4 gf-mul-m"></i><i class="gf-scr" style="--c:var(--gamut--fm-qz0)"></i><i class="gf-inv"></i></div>`
-    + `<i class="gf-l4 gf-mul-m"></i><i class="gf-ddg" style="--d:var(--gamut--fm-${mdVar})"></i></div>`;
+    + `<div class="gf-iso"><i class="gf-l4"></i><i class="gf-scr" style="--c:var(--gamut--lf-nc)"></i><i class="gf-wt" style="--w:var(--gamut--lf-${ntVar})"></i></div>`
+    + `<div class="gf-iso gf-ddg-m"><i class="gf-l4"></i><i class="gf-scr" style="--c:var(--gamut--lf-qz1)"></i><i class="gf-l4 gf-mul-m"></i><i class="gf-scr" style="--c:var(--gamut--lf-qz0)"></i><i class="gf-inv"></i></div>`
+    + `<i class="gf-l4 gf-mul-m"></i><i class="gf-ddg" style="--d:var(--gamut--lf-${mdVar})"></i></div>`;
   const Y = () => `<div class="gf-iso">`
     + `<div class="gf-iso">${bandLo('nyt', 'myd')}<i class="gf-imask gf-mul-m"></i></div>`
     + `<div class="gf-iso gf-add">${yHi()}<i class="gf-mask gf-mul-m"></i></div></div>`;

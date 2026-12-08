@@ -13,10 +13,14 @@ import { compileFamilyClass, compilePartClass, compilePartFunction } from './par
 // elsewhere (WebKit) a relative color in sRGB, the same color and alpha as color(srgb), its missing components 0. It reads
 // the color as oklch(from … l c h) first: WebKit converts an OkLCh color with a `none` hue as grey (QUIRKS.md Q3), and
 // the hop turns that hue into 0 within OkLCh (an lch() one stays grey: the hop is itself a conversion)
-export function alphaPart() {
+export function alphaPart({ sharedGuardSelectors = null } = {}) {
   const a = 'var(--gamut-alpha-value, alpha)';
-  const keepAlpha = 'color(from color-mix(in srgb, color(from var(--gamut--nha-out) srgb r g b / none), color(from var(--gamut-in) srgb none none none / calc(0.5 + alpha / 2))) srgb r g b / calc(2 * alpha - 1))';
-  return `${noneHueGuardCss('.alpha', { prop: '--gamut--nha-out', src: 'var(--gamut-in)', prefix: '--gamut--nha-' })}\n${compilePartClass({
+  const inVar = sharedGuardSelectors ? 'var(--gamut--cq-in)' : 'var(--gamut--nha-out)';
+  const keepAlpha = `color(from color-mix(in srgb, color(from ${inVar} srgb r g b / none), color(from var(--gamut-in) srgb none none none / calc(0.5 + alpha / 2))) srgb r g b / calc(2 * alpha - 1))`;
+  const guardCss = sharedGuardSelectors
+    ? noneHueGuardCss(sharedGuardSelectors, { prop: '--gamut--cq-in', src: 'var(--gamut-in, var(--gamut--cq-fb))', prefix: '--gamut--cq-' })
+    : noneHueGuardCss('.alpha', { prop: '--gamut--nha-out', src: 'var(--gamut-in)', prefix: '--gamut--nha-' });
+  return `${guardCss}\n${compilePartClass({
     name: 'alpha',
     doc: `/* CSS Color 5's alpha(): a color with only its alpha changed; #13994 and
    #13992 (its serialization). .alpha: In: --gamut-in; --gamut-alpha-value, an <alpha-value>, none, or a calc() of the
@@ -208,7 +212,7 @@ export function coreParts({ pool = null } = {}) {
     doc: '/* .palette-step and .hct (Material 3 tonal palette and HCT constructor). */',
     registers: [
       { name: '--gamut--rel', syntax: '<number>', initial: '0' },
-      { name: '--gamut--in0', syntax: '<color>', initial: 'black' },
+      { name: '--gamut--in0', syntax: '<color>', initial: 'transparent' },
       { name: '--gamut--step-t', syntax: '<number>', initial: '0' },
       { name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' },
       ...mt.regs.map((name) => ({ name, syntax: '<color>', initial: 'transparent', pin: true })),
@@ -265,7 +269,7 @@ export function coreParts({ pool = null } = {}) {
     ],
   }));
 
-  const spacesSmallCss = [alphaPart(), lightDarkPart(), equalPart()];
+  const spacesSmallCss = [alphaPart({ sharedGuardSelectors: '.alpha, .adapt, .target-fit' }), lightDarkPart(), equalPart()];
   const fnCss = hwCoreMapperFunctions(pool).fitScreenFn;
   return {
     coreCss,

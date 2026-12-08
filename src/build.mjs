@@ -52,7 +52,7 @@ export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ c
 
 const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
 
-const PINNED_BANK_EXACT = new Set(['--gamut--in0', '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt']);
+const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt']);
 const PINNED_BARRIER_EXACT = new Set([
   '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
   '--gamut--mt-yt',
@@ -92,8 +92,10 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
     const unit = part === 'palette-step' || part === 'hct' ? 'palette'
       : part.startsWith('rec2100-') ? 'rec2100'
         : part === 'jzazbz' || part === 'jzczhz' ? 'jz'
-          : part === 'zcam' || part === 'surround' || part === 'dark-adapt' || part === 'hk-match' || part === 'cam16-vc' || part === 'hct-vc' ? 'zcam'
-            : part === 'lut-kodak' ? 'lut-kodak' : part.startsWith('lut-') ? 'lut' : part;
+          : part === 'zcam' || part === 'surround' || part === 'dark-adapt' || part === 'hk-match' ? 'zcam'
+            : part === 'cam16-vc' ? 'cam16vc'
+              : part === 'hct-vc' ? 'hctvc'
+                : part === 'lut-kodak' ? 'lut-kodak' : part.startsWith('lut-') ? 'lut' : part;
     const grp = [bankKey, unit];
     map.set(cls, grp);
     const extra = typeof more === 'function' ? (css ? more(css, prefix) : []) : more;
@@ -113,10 +115,10 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['k', core.coreCss],
         pipePart(),
         pipeV2Part(),
-        hwTargetFitPart({ cls: '.target-fit' }),
+        hwTargetFitPart({ cls: '.target-fit', sharedGuard: true }),
         hwGamutCheckPart({ cls: '.check' }),
         hwChromaBoostPart({ cls: '.chroma-boost' }),
-        adaptPart(),
+        adaptPart({ sharedGuard: true }),
         ['kv', kelvinPart()],
         ['sm', core.spacesSmallCss.join('\n')],
       ],
@@ -131,16 +133,14 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['of', `${okhslPart()}\n${okhsvPart()}\n${okhslFromPart()}`],
         ['cm', cmykPart()],
         ['ic', iccCmykPart()],
-        relightPart(),
-        lutFilmicPart(),
-        lutCinePart(),
-        lutKodakPart(),
+        ['rl', relightPart({ sharedGuard: true })],
+        ['lt', `${lutFilmicPart({ sharedGuard: true })}\n${lutCinePart()}\n${lutKodakPart()}`],
         ['rc', rec2100Part({ sharedPq: true })],
         ['hs', hdrSpacesPart()],
         ['hc', hdrColorPart()],
-        bt2390PqPart(),
-        ['ht', hdrTonePart()],
-        ['zc', `${zcamPart()}\n${cam16VcPart({ emitModifiers: false })}`],
+        ['bt', bt2390PqPart()],
+        ['ht', hdrTonePart({ sharedGuard: true })],
+        ['zc', `${zcamPart({ sharedGuardSelectors: '.zcam, .surround, .dark-adapt, .hk-match, .cam16-vc, .hdr-tone, .relight, .lut-filmic, .lut-cine, .lut-cine-65, .lut-kodak' })}\n${cam16VcPart({ emitModifiers: false })}`],
       ],
       afterBank: null,
     };
@@ -150,14 +150,15 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
       entries: [
         head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct and .cam16-fit'),
         ['mx', mixPart()],
+        ['pt', paintPart()],
         ['sc', colorInterpolatePart()],
         ['ly', layersPart()],
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
-        hctGamutTransformPart(),
+        ['hg', hctGamutTransformPart()],
         ['uc', cam16FitPart()],
       ],
-      afterBank: (flat, applyBank) => { flat[1] += `\n${applyBank(paintPart())}`; },
+      afterBank: null,
     };
   }
   if (name === 'analysis') {
@@ -165,8 +166,8 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
       entries: [
         head('analysis', '.minde-3d, .ciede2000-fit, .color-extract, .extract-24 and .delta-e'),
         PROP_OUT,
-        ['m3', minde3dPart({ shared: false })],
-        ['c2', ciede2000FitPart()],
+        ['m3', minde3dPart({ sharedGuard: true })],
+        ['c2', ciede2000FitPart({ sharedGuardSelectors: '.minde-3d, .ciede2000-fit' })],
         ['pu', paintUnmixPart()],
         ['de', deltaEPart()],
         extract24Part(),
@@ -218,7 +219,7 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
   const textOf = (t) => (Array.isArray(t) ? t[1] : t);
   const bundleWhole = entries.map(textOf).join('\n');
   const fold = PLAIN ? (css) => css : (css, prefix) => {
-    const ml = prefix === 'ex_' ? 100 : name === 'contrast' ? 250 : 400;
+    const ml = prefix === 'ex_' ? 100 : (name === 'contrast' || prefix === 'ht_') ? 250 : 400;
     return share(across(nest(css, bundleWhole).css, { prefix, minLength: ml, scope: ['k_', 'rt_', 'fg_', 'cc_', 'of_', 'hc_', 'ex_', 'pl_'].includes(prefix) }).css, { prefix, minLength: ml }).css
       .replaceAll('--_s-', '--gamut--s-').replaceAll('--_x-', '--gamut--x-');
   };
@@ -231,13 +232,17 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
       || /^--gamut--lk-s0[rgb]$/.test(n)
       || n === '--gamut--jh-sh'
       || /^--gamut--ov-[pq]$/.test(n) || /^--gamut--ic-[cmy]$/.test(n)
-      || /^--gamut--o-(cb|cusp|pm|qm)$/.test(n)
+      || /^--gamut--o-(cb|cusp|pm|qm)$/.test(n) || n === '--gamut--ok-hc'
       || /^--gamut--cc-(b|t|s0)$/.test(n)
       || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
       || /^--gamut--wc-(b[01]|off)$/.test(n)
       || /^--gamut--br-pole$/.test(n)
       || /^--gamut--th-pole$/.test(n)
-      || /^--gamut--(c|uc-)(p1|e\d|t\d)$/.test(n);
+      || /^--gamut--(c|uc-)(p1|ut|e\d|t\d|w[1-4]|wt3|f\d)$/.test(n)
+      || /^--gamut--p(?:i|y|rt|W[12]|k0|y[24]|c0k|c1m|cn|d1[0my]|d2[0cmy])$/.test(n)
+      || /^--gamut--(c16-v[12]|hv-s[012])$/.test(n)
+      || /^--gamut--pt-(csum|n\d)$/.test(n)
+      || /^--gamut--(s31-k[ab]|fl-el)$/.test(n);
     if (barriers) {
       const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
       const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });

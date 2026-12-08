@@ -124,20 +124,22 @@ export function evalRelightJs(srgbLin, ill = 'a', camera = false) {
   return mat.map((r) => r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]);
 }
 
-export function relightPart() {
+export function relightPart({ sharedGuard = false } = {}) {
   const nonD65 = RELIGHT_ILLUMINANTS.filter((id) => id !== 'd65');
   const matDecls = (mode, dps) => nonD65.map((id) => ({
     name: `--gamut--rl-${id}`,
     expr: matRows(RELIGHT_MATRICES[id][mode], dps[id]),
   }));
   const illDecl = (id) => [{ name: '--gamut--rl-m', expr: id === 'd65' ? 'x y z' : `var(--gamut--rl-${id})` }];
-  return `${noneHueGuardCss('.relight', { prop: '--gamut--rl-in', prefix: '--gamut--rlq-' })}\n${compilePartClass({
+  const inVar = sharedGuard ? 'var(--gamut--zc-in)' : 'var(--gamut--rl-in)';
+  const guardCss = sharedGuard ? '' : `${noneHueGuardCss('.relight', { prop: '--gamut--rl-in', prefix: '--gamut--rlq-' })}\n`;
+  return `${guardCss}${compilePartClass({
     name: 'relight',
     steps: [
       ...matDecls('eye', EYE_DP),
       ...illDecl('a'),
     ],
-    outExpr: 'color(from var(--gamut--rl-in) xyz var(--gamut--rl-m) / alpha)',
+    outExpr: `color(from ${inVar} xyz var(--gamut--rl-m) / alpha)`,
     // Emit @container blocks before .relight-* modifiers so single-class modifiers (.relight-d50, .relight-camera)
     // beat @container {.relight} by source order; .relight-camera swaps the 5 indirect illuminant matrix vars in place.
     blocks: [

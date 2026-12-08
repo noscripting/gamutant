@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.8, rec2100-pq.css: the rec2100-pq part alone
+/*! gamutant.css 0.0.9, rec2100-pq.css: the rec2100-pq part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
@@ -7,5 +7,6 @@
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 .gamut-rec2100-pq{--gamut--v0:color(xyz-d65 var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--sb) xyz-d65 calc(.63696*x + .14462*y + .16888*z) calc(.2627*x + .678*y + .059302*z) calc(.028073*y + 1.061*z)/alpha)}
-.gamut-rec2100-pq{--gamut--sau:var(--gamut--v0);--gamut--sb:color(from color(from color(from var(--gamut--sau) xyz-d65 calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--s0)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--s0)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--s0)) - 1)/alpha) xyz-d65 calc(max(var(--gamut--s1),21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(var(--gamut--s1),21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(var(--gamut--s1),21/128 + z)/max(1e-9,21/128 - 299/16*z))/alpha) xyz-d65 calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)/alpha)}
-.gamut-rec2100-pq{--gamut--s0:(32/2523);--gamut--s1:0}}
+.gamut-rec2100-pq{--gamut--sak:color(from color(from color(from var(--gamut--sal) xyz-d65 calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--sam)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--sam)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--sam)) - 1)/alpha) xyz-d65 calc(max(var(--gamut--san),21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(var(--gamut--san),21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(var(--gamut--san),21/128 + z)/max(1e-9,21/128 - 299/16*z))/alpha) xyz-d65 calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)/alpha)}
+.gamut-rec2100-pq{--gamut--sal:var(--gamut--v0);--gamut--sb:var(--gamut--sak)}
+.gamut-rec2100-pq{--gamut--sam:(32/2523);--gamut--san:0}}

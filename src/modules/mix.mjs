@@ -314,7 +314,7 @@ function paintIr() {
     return `color-mix(in srgb-linear,${balSum(arr.slice(0, h))},${balSum(arr.slice(h))})`;
   };
   const mix6 = (arr) => `color-mix(in srgb-linear,${balSum(arr.slice(0, 4))},color-mix(in srgb-linear,${arr[4]},${arr[5]}) calc(100% / 3))`;
-  const ks = (c) => `calc(alpha*(1 - ${c})*(1 - ${c})/(2*${c}))`;
+  const ks = (c) => `calc(500*alpha*(1 - ${c})*(1 - ${c})/${c})`;
   const km2 = (c) => `calc(b/max(1e-30,b + ${c} + sqrt(${c}*(${c} + 2*b))))`;
   const ksSteps = [
     { name: '--gamut--pt-wks', expr: `srgb-linear ${ks('r')} ${ks('g')} ${ks('b')} / 1` },
@@ -323,7 +323,7 @@ function paintIr() {
     ...Array.from({ length: MIX }, (_, i) => [
       { name: `--gamut--pt-${i + 1}`, expr: `var(--gamut-mix-${i + 1}, transparent)` },
       { name: `--gamut--pt-a${i + 1}`, expr: `calc(var(--gamut--pt-y)*var(--gamut--mx-p${i + 1})*var(--gamut--mx-p${i + 1})*1e-4)` },
-      { name: `--gamut--pt-c${i + 1}`, expr: `color(from var(--gamut--pt-${i + 1}) srgb-linear var(--gamut--pt-a${i + 1}) 0 0 / 1)` },
+      { name: `--gamut--pt-c${i + 1}`, expr: `color(from var(--gamut--pt-${i + 1}) srgb-linear calc(1000*var(--gamut--pt-a${i + 1})) 0 0 / 1)` },
     ]).flat(),
     { name: '--gamut--pt-csum', expr: mix6(Array.from({ length: MIX }, (_, i) => `var(--gamut--pt-c${i + 1})`)) },
     { name: '--gamut--pt-cd', expr: 'color(from var(--gamut--pt-csum) srgb-linear none none r / 1)' },
@@ -344,14 +344,19 @@ function paintIr() {
   const qs = pairs.map((expr, p) => `color(from color(from ${expr} var(--gamut--pt-km2)) srgb-linear ${row2(0, p)} ${row2(1, p)} ${row2(2, p)} / 1)`);
   const out = `color-mix(in srgb-linear,${balSum(qs.slice(0, 8))},${qs[8]} calc(100% / 9))`;
   const outExpr = `color-mix(in srgb-linear, color(from ${out} srgb-linear r g b / calc(min(100, var(--gamut--mx-T)) / 100)) 100%, ${mixGate('--gamut--mx-g')} 0%)`;
-  return { steps: [...rSteps, ...ksSteps], outExpr };
+  const paintRegisters = [
+    { name: '--gamut--pt-csum', syntax: '<color>', initial: 'transparent' },
+    ...Array.from({ length: G }, (_, j) => ({ name: `--gamut--pt-n${j}`, syntax: '<color>', initial: 'transparent' })),
+  ];
+  return { registers: paintRegisters, steps: [...rSteps, ...ksSteps], outExpr };
 }
 
 export function paintPart(form = 'class') {
-  const { steps, outExpr } = paintIr();
+  const { registers, steps, outExpr } = paintIr();
   const decls = [...steps, { name: '--gamut-out', expr: outExpr }];
   if (form === 'function') {
     return compileFamilyClass({
+      registers,
       blocks: [{ at: '@container style(--gamut-space: paint)', rules: [{ selector: '.color-mix', decls }] }],
     });
   }
@@ -360,6 +365,7 @@ export function paintPart(form = 'class') {
    (--gamut-mix-1 to --gamut-mix-6 by --gamut-mix-pct-1 to -6, normalized as color-mix() normalizes them,
    a total under 100 off the alpha) as spectral.js 3.0.0's mix() does: each color opaque, read in linear sRGB;
    --gamut-out in srgb-linear, unclamped. A percentage .color-mix rejects makes it invalid, as there. */`,
+    registers,
     rules: [{
       selector: '.color-mix.mix-paint',
       decls,
@@ -391,11 +397,14 @@ function colorInterpolateIr() {
     });
   }
   const missingTerms = ks.map((k) => (k === 1 ? v('u1') : `${v(`u${k}`)} * clamp(0, ${v('n')} - ${k - 1}, 1)`));
+  // CSS Values 5 §7.1.2 + CSS Color 4 §13.5.2: a stop with two positions [p_k, e_k] mixes with itself by
+  // (t - p_k) / (e_k - p_k) across its own stretch (turning a full 360deg hue circle under `longer hue`).
+  const selfMix = (k) => `color-mix(${sp}, ${v(`c${k}`)}, ${v(`c${k}`)} calc(clamp(0, (${v('t')} - ${v(`p${k}`)}) / max(${v(`e${k}`)} - ${v(`p${k}`)}, 1e-30), 1) * 100%))`;
   const foldStage = (k) => {
     const prev = k - 1;
     const enter = k === 2
-      ? `color-mix(${sp}, ${v('c1')}, ${v('c2')} 0%)`
-      : `color-mix(${sp}, ${v(`s${prev}`)}, color-mix(${sp}, ${v(`c${prev}`)}, ${v(`c${k}`)} 0%) calc(min(1, sign(${v('t')} - ${v(`p${prev}`)}) + 1) * clamp(0, ${v('n')} - ${k - 2}, 1) * 100%))`;
+      ? `color-mix(${sp}, ${selfMix(1)}, ${v('c2')} 0%)`
+      : `color-mix(${sp}, ${v(`s${prev}`)}, color-mix(${sp}, ${selfMix(prev)}, ${v(`c${k}`)} 0%) calc(min(1, sign(${v('t')} - ${v(`p${prev}`)}) + 1) * clamp(0, ${v('n')} - ${k - 2}, 1) * 100%))`;
     const dt = `(${v('t')} - ${v(`e${prev}`)})`;
     const segW = `calc(clamp(0, ${dt} / max(${v(`d${k}`)}, 1e-30) + 1 - sign(${v(`d${k}`)}), 1) * clamp(0, ${v('n')} - ${prev}, 1) * 100%)`;
     return `color-mix(${sp}, ${enter}, ${v(`c${k}`)} ${segW})`;
@@ -416,7 +425,7 @@ function colorInterpolateIr() {
     { name: sc('g'), expr: `calc((${missingTerms.join(' + ')}) * 200%)` },
     ...ks.slice(1).map((k) => ({ name: sc(`d${k}`), expr: `(${v(`p${k}`)} - ${v(`e${k - 1}`)})` })),
     ...ks.slice(1, -1).map((k) => ({ name: sc(`s${k}`), expr: foldStage(k) })),
-    { name: sc(`s${SCALE_STOPS}`), expr: `color-mix(${sp}, ${foldStage(SCALE_STOPS)}, ${v(`c${SCALE_STOPS}`)} calc(min(1, sign(${v('t')} - ${v(`p${SCALE_STOPS}`)}) + 1) * clamp(0, ${v('n')} - ${SCALE_STOPS - 1}, 1) * 100%))` },
+    { name: sc(`s${SCALE_STOPS}`), expr: `color-mix(${sp}, ${foldStage(SCALE_STOPS)}, ${selfMix(SCALE_STOPS)} calc(min(1, sign(${v('t')} - ${v(`p${SCALE_STOPS}`)}) + 1) * clamp(0, ${v('n')} - ${SCALE_STOPS - 1}, 1) * 100%))` },
   ];
   return {
     name: 'color-interpolate',
@@ -607,15 +616,17 @@ export function gradientMindeAnalytic({ targetExpr = 'var(--gamut--tgt)', noInli
 
   return {
     helperDecls,
+    cur,
     decls: [nDecl, bDecl, s1Decl],
+    nDecl,
+    s1Decl,
     out,
   };
 }
 
 const STOPS = 9;
 export function stopsPart(_m = minde(), mapTriples = null) {
-  const m = gradientMindeAnalytic({ noInline: true, regSrc: false });
-  const td = hwTargetDispatch();
+  const m = gradientMindeAnalytic({ targetExpr: 'var(--gamut--tgt)', noInline: true, regSrc: false });
   const z = (k) => `--gamut--z${k}`;
   const own = (t, k) => t
     .replace(/--gamut--(src|n|b|s1)(?![\w-])/g, (_, name) => `${z(k)}${name}`)
@@ -712,6 +723,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
    --gamut-gradient-space, the target's RGB space. Where a browser lacks the mapping, the 9 colors unmapped.
  */`,
     registers: [
+      { name: '--gamut--tgt', syntax: 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb', initial: 'srgb', pin: true },
       ...(mapTriples
         ? ks.map((k) => ({ name: `${z(k)}in`, syntax: '<color>', initial: 'transparent' }))
         : ks.map((k) => ({ name: `${z(k)}b`, syntax: '<color>', initial: 'transparent', pin: true }))),
@@ -721,6 +733,8 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     rules: [
       { selector: ':root', wrap: FN_SUPPORTS, decls: [{ name: '--gamut--gradient-native-srgb', expr: '1' }, { name: '--gamut--gradient-native-display-p3', expr: '1' }] },
       { selector: ':root', wrap: FIREFOX_SUPPORTS, decls: [{ name: '--gamut--gradient-native-display-p3', expr: '1' }] },
+      { selector: '.fit-gradient', wrap: '@media (color-gamut: p3)', decls: [{ name: '--gamut--fg-scr', expr: 'display-p3' }] },
+      { selector: '.fit-gradient', wrap: '@media (color-gamut: rec2020)', decls: [{ name: '--gamut--fg-scr', expr: 'rec2020' }] },
       { selector: '.fit-gradient.gradient-ease', wrap: '@layer gamutant', decls: [
         { name: '--gamut--fg-ae', expr: 'both paused 1s var(--gamut-gradient-ease)' },
         { name: 'animation', expr: `${list((k) => `gamut-q${k} var(--gamut--fg-ae)${k ? ` ${-k / (STOPS - 1)}s` : ''}`)} !important` },
@@ -728,7 +742,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
       {
         selector: '.fit-gradient',
         decls: [
-          { name: '--gamut--tgt', expr: `var(${spaceInput}, var(--gamut-target))` },
+          { name: '--gamut--tgt', expr: `var(${spaceInput}, var(--gamut-target, var(--gamut--fg-scr, srgb)))` },
           { name: '--gamut--ga', expr: ends[0] },
           { name: '--gamut--gb', expr: ends[1] },
           { name: '--gamut--fg-sm', expr: 'in oklch, var(--gamut--ga,0), var(--gamut--gb,0)' },
@@ -766,7 +780,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
       },
     ],
   });
-  return `${td.cssHead}\n${familyCss}`;
+  return familyCss;
 }
 
 export function stopsFunctions(mapTriples = null) {

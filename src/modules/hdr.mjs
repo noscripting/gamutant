@@ -147,7 +147,6 @@ const hdrFnInCall = (fn, chs) => `--gamut--hdr-in(${chs.map((c) => (c ? `var(--g
 const HDR_CLASS_IN_REGS = [
   colorReg('--gamut--hc0'), colorReg('--gamut--hc1'), colorReg('--gamut--hc2'),
   numReg('--gamut--hn1'), numReg('--gamut--hn2'),
-  angReg('--gamut--jz-ha'),
 ];
 const hdrClassInSteps = (fn, chs) => [
   { name: '--gamut--hc0', expr: `color(xyz-d65 var(--gamut-${fn}-${chs[0]}, 0) 0 0)` },
@@ -165,7 +164,20 @@ const HDR_CLASS_IN = 'color(from color-mix(in xyz-d65, color-mix(in xyz-d65, col
 const JZ_H = hueRegs('--gamut--jz-', '--gamut-jzczhz-hz');
 const JZAZBZ_IN = hdrFnInCall('jzazbz', ['jz', 'az', 'bz']);
 const JZCZHZ_IN = stageColor(hdrFnInCall('jzczhz', ['jz', 'cz', 0]), ['x', `y * cos(${JZ_H.angle})`, `y * sin(${JZ_H.angle})`], { space: 'xyz-d65', alpha: 'alpha' });
-const JZCZHZ_CLASS_IN = stageColor('var(--gamut--hdr-in)', ['x', 'y * cos((var(--gamut--hn2) * 1deg + var(--gamut--jz-ha)))', 'y * sin((var(--gamut--hn2) * 1deg + var(--gamut--jz-ha)))'], { space: 'xyz-d65', alpha: 'alpha' });
+// Zero-<angle>-@property hue decoder for .jzczhz (err < 2.6e-6, float32 in all 3 engines, published OKLab matrices):
+// oklch(0.5 1 hz) -> antisymmetric oklab(0.99, +-0.002*cos, +-0.002*sin) -> OK_XYZ_TO_LMS -> OK_LMS_TO_OKLAB.
+const OK_XYZ_TO_LMS = [
+  [0.819022, 0.361906, -0.128874],
+  [0.032984, 0.929287, 0.036145],
+  [0.048177, 0.26424, 0.633548],
+];
+const JZ_P = 'oklab(from var(--gamut--hc2) .99 calc(.002 * (alpha * a + 1 - alpha)) calc(.002 * alpha * b) / 1)';
+const JZ_N = 'oklab(from var(--gamut--hc2) .99 calc(-.002 * (alpha * a + 1 - alpha)) calc(-.002 * alpha * b) / 1)';
+const JZ_D = `color-mix(in xyz-d65, ${JZ_P}, color(from ${JZ_N} xyz-d65 calc(-1 * x) calc(-1 * y) calc(-1 * z) / 1))`;
+const JZ_LMS = mat3Color(JZ_D, OK_XYZ_TO_LMS, { space: 'xyz-d65', alpha: '1' });
+const JZ_CS_XYZ = `color(from ${JZ_LMS} xyz-d65 calc(1.978 * x - 2.42859 * y + 0.450594 * z) none calc(0.025904 * x + 0.782772 * y - 0.808676 * z) / none)`;
+const JZ_AB_XYZ = `color(from color-mix(in xyz-d65, color(from var(--gamut--hdr-in) xyz-d65 none y none / 1), ${JZ_CS_XYZ}) xyz-d65 none calc(170.05 * y * x) calc(170.05 * y * z) / 1)`;
+const JZCZHZ_CLASS_IN = `color(from color-mix(in xyz-d65, color(from var(--gamut--hdr-in) xyz-d65 x none none / none), ${JZ_AB_XYZ}) xyz-d65 x y z / var(--gamut--ha))`;
 const ICTCP_PQ_IN = mat3Color(hdrFnInCall('ictcp', ['i', 'ct', 'cp']), IC_PQ, { space: 'xyz-d65', alpha: 'alpha' });
 const ICTCP_CLASS_PQ_IN = mat3Color('var(--gamut--hdr-in)', IC_PQ, { space: 'xyz-d65', alpha: 'alpha' });
 const ICTCP_LMS_EXPR = `--gamut--pq-eotf(${ICTCP_PQ_IN}, ${PQ_EOTF_K_STD}, 0)`;
@@ -246,8 +258,7 @@ export function hdrSpacesPart() {
         selector: '.jzczhz',
         decls: [
           ...hdrClassInSteps('jzczhz', ['jz', 'cz', 0]),
-          { name: '--gamut--hn2', expr: 'var(--gamut-jzczhz-hz, 0)' },
-          { name: '--gamut--jz-ha', expr: 'var(--gamut-jzczhz-hz, 0deg)' },
+          { name: '--gamut--hc2', expr: 'oklch(from oklch(.5 1 var(--gamut-jzczhz-hz, 0)) .5 1 calc(h) / 1)' },
           { name: '--gamut--hs1', expr: '0.26' },
           { name: '--gamut--ha', expr: 'var(--gamut-jzczhz-alpha, 1)' },
           { name: '--gamut--jz-in', expr: JZCZHZ_CLASS_IN },

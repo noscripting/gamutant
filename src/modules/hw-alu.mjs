@@ -27,7 +27,7 @@
 // SPDX-License-Identifier: MIT
 
 import { compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
-import { ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_FIREFOX_SUPPORTS, SEED, noneHueGuardCss } from './common.mjs';
+import { ALPHA_SUPPORTS, ALPHA_NOT_FIREFOX_SUPPORTS, FIREFOX_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_FIREFOX_SUPPORTS, SEED, noneHueGuardCss } from './common.mjs';
 import { LINEAR_TO_XYZ, gamutSpace, gamutTransformDecls } from './active-set-gma.mjs';
 import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
 import { labSpace } from './ciede2000-collapse.mjs';
@@ -284,13 +284,15 @@ export function hwTargetClip(srcExpr = 'var(--gamut-in, transparent)', { targetP
 /**
  * Ultra-compact replacement for `.gamut-target-fit` (~380 B raw vs 7,038 B — 18.5x smaller!).
  */
-export function hwTargetFitPart({ cls = '.gamut-target-fit' } = {}) {
+export function hwTargetFitPart({ cls = '.gamut-target-fit', sharedGuard = false } = {}) {
   const td = hwTargetDispatch();
+  const inVar = sharedGuard ? 'var(--gamut--cq-in)' : 'var(--gamut--tg-in)';
+  const fbDecl = sharedGuard ? '--gamut--cq-fb: transparent; ' : '';
   return [
     `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
     td.cssHead,
-    noneHueGuardCss(cls, { prop: '--gamut--tg-in', src: 'var(--gamut-in, transparent)', prefix: '--gamut--tgq-' }),
-    `${cls} { ${td.bindDecl} --gamut-out: ${hwTargetClip('var(--gamut--tg-in)')}; }`,
+    ...(sharedGuard ? [] : [noneHueGuardCss(cls, { prop: '--gamut--tg-in', src: 'var(--gamut-in, transparent)', prefix: '--gamut--tgq-' })]),
+    `${cls} { ${fbDecl}${td.bindDecl} --gamut-out: ${hwTargetClip(inVar)}; }`,
   ].join('\n');
 }
 
@@ -453,7 +455,7 @@ function buildHwScreenEdgeExprs({ edgeL = 0.15 } = {}) {
     }
     return e;
   };
-  const fine = (baseReg, span, sVar, nSteps, midpoint = false) => {
+  const fine = (baseReg, span, sVar, nSteps, midpoint = false, chromaOnly = false) => {
     let e = `oklch(from var(${baseReg}) l calc(c + ${+(span * 0.5).toPrecision(9)}) h / 0.5)`;
     for (let k = 0; k < nSteps; k++) {
       const step = +(0.5 / 2 ** (k + 1)).toPrecision(9);
@@ -462,11 +464,13 @@ function buildHwScreenEdgeExprs({ edgeL = 0.15 } = {}) {
       const pt = k === 0 ? e : `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) l calc(c + ${span} * alpha) h / alpha)`;
       e = `color(from ${pt} var(--gamut--tgt) 0 0 0 / calc(${aExpr}))`;
     }
-    return `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) l calc(c + ${span} * alpha) h / 1)`;
+    return chromaOnly
+      ? `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) none calc(c + ${span} * alpha) none / none)`
+      : `oklch(from color-mix(in oklch, oklch(from var(${baseReg}) l c h / none), oklch(from ${e} none none none / alpha)) l calc(c + ${span} * alpha) h / 1)`;
   };
   const nExpr = `oklch(from color-mix(in oklch, var(--gamut--src), oklch(from ${coarse('--gamut--se-s1')} none none none / alpha)) l calc(max(0, ${W0} * alpha - ${padLo1})) h / 1)`;
   const eExpr = `oklch(from color-mix(in oklch, var(--gamut--src), oklch(from ${coarse('--gamut--se-s2')} none none none / alpha)) l calc(max(0, ${W0} * alpha - ${padLo2})) h / 1)`;
-  const c1 = `oklch(from ${fine('--gamut--n', span1, '--gamut--se-s1', NF1, true)} none c none / none)`;
+  const c1 = fine('--gamut--n', span1, '--gamut--se-s1', NF1, true, true);
   const c2Pt = `oklch(from ${fine('--gamut--e', span2, '--gamut--se-s2f', NF2)} l calc(max(0, c - 0.00004)) h / calc(max(0, c - 0.00004) / ${W0}))`;
   const c2Res = `oklch(from color(from ${c2Pt} var(--gamut--tgt) 0 0 0 / calc(alpha * max(0, var(--gamut--se-s1)))) alpha none none / 1)`;
   const b1Expr = `color-mix(in oklch, ${c2Res}, ${c1})`;
@@ -479,10 +483,12 @@ function buildHwScreenEdgeExprs({ edgeL = 0.15 } = {}) {
   const edgeC = `oklch(from ${all} none calc(max(c, l * ${W0}, h / 180 * ${W0})) none / none)`;
   const edgeRaw = `oklch(from color-mix(in oklch, oklch(from ${seSd} l none calc(h) / 1), ${edgeC}) l calc((1 + var(--gamut--se-rel)) * c * min(1, l / ${edgeL}) * max(0, sign(l * (1 - l)))) h / 1)`;
   const edgeOpaque = `oklch(from oklab(from color(from ${edgeRaw} var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none) l calc(1000 * a) calc(1000 * b) / none) l calc(c / 1000) h / none)`;
+  const edgeOpaqueFf = `oklch(from color(from ${edgeRaw} var(--gamut--tgt) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none) l c h / none)`;
   const edgeOut = `oklch(from color-mix(in oklch, ${edgeOpaque}, oklch(from var(--gamut--sd) none none none / calc(0.5 + alpha / 2))) l c h / calc(2 * alpha - 1))`;
+  const edgeOutFf = `oklch(from color-mix(in oklch, ${edgeOpaqueFf}, oklch(from var(--gamut--sd) none none none / calc(0.5 + alpha / 2))) l c h / calc(2 * alpha - 1))`;
   const edgeSrcDirect = `oklch(from ${seSd} max(l, ${edgeL}) none h / none)`;
   const edgeSrcWebkit = `oklch(from ${seSd} max(l, ${edgeL}) none calc(h) / none)`;
-  return { seTemplates, nExpr, eExpr, b1Expr, edgeOut, edgeSrcDirect, edgeSrcWebkit };
+  return { seTemplates, nExpr, eExpr, b1Expr, edgeOut, edgeOutFf, edgeSrcDirect, edgeSrcWebkit };
 }
 
 export function hwCoreMappersPart({ sharedCurrentRegisters = [], sharedCurrentKeyframes = null, n = 7, edgeL = 0.15 } = {}) {
@@ -520,7 +526,19 @@ export function hwCoreMappersPart({ sharedCurrentRegisters = [], sharedCurrentKe
       at: ALPHA_SUPPORTS,
       rules: [
         { selector: '.fit-screen', decls: [{ name: '--gamut--src', expr: SRC_DIRECT }, { name: '--gamut--n', expr: `oklab(from var(--gamut--src) calc((1 - l) / ${INV_U}) calc(-1 * a) calc(-1 * b) / 1)` }, { name: '--gamut--n2', expr: 'var(--gamut--n)' }] },
-        { selector: '.screen-edge', decls: [{ name: '--gamut--se-sd', expr: 'color-mix(in oklch, oklch(from var(--gamut--sd) l c h / 1) 100%, oklch(from oklab(from var(--gamut--sd) l calc(a * max(0, sign(hypot(a, b) - 0.0001))) calc(b * max(0, sign(hypot(a, b) - 0.0001))) / 1) l c h / 1) 0%)' }, { name: '--gamut--src', expr: se.edgeSrcWebkit }] },
+        { selector: '.screen-edge', decls: [{ name: '--gamut--src', expr: se.edgeSrcWebkit }] },
+      ],
+    },
+    {
+      at: ALPHA_NOT_FIREFOX_SUPPORTS,
+      rules: [
+        { selector: '.screen-edge', decls: [{ name: '--gamut--se-sd', expr: 'color-mix(in oklch, oklch(from var(--gamut--sd) l c h / 1) 100%, oklch(from oklab(from var(--gamut--sd) l calc(a * max(0, sign(hypot(a, b) - 0.0001))) calc(b * max(0, sign(hypot(a, b) - 0.0001))) / 1) l c h / 1) 0%)' }] },
+      ],
+    },
+    {
+      at: FIREFOX_SUPPORTS,
+      rules: [
+        { selector: '.screen-edge', decls: [{ name: '--gamut--se-sd', expr: 'oklch(from var(--gamut--sd) l c calc(h) / 1)' }, { name: '--gamut-out', expr: se.edgeOutFf }] },
       ],
     },
     {

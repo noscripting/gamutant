@@ -191,7 +191,6 @@ function buildOkhsvTail(okPre = OKPRE, ovPre = '--gamut--ov-', oPre = OPRE, qmax
 // Okhsl (#8659, #10110) from three numbers: shares the native-oklab cusp with .okhsv and .okhsl-from, and shares
 // getCs + chroma interpolation + output with .okhsl-from (3 <number> input regs, 0 pow()).
 export function okhslPart() {
-  const H = hueRegs(OKPRE, '--gamut--ok-hi');
   const I = numRegs(OKPRE, [['sn', '--gamut-okhsl-s', 0], ['ln', '--gamut-okhsl-l', 0.5]]);
   const sn = `var(${OKPRE}sn)`, ln = `var(${OKPRE}ln)`;
   const tgtExpr = `oklab(from oklab(clamp(0, ${ln}, 1) 0 0) calc(${toeInv('l')}) calc(${sn} * ${sel(`${ln} * (1 - ${ln})`)}) none / none)`;
@@ -202,8 +201,8 @@ export function okhslPart() {
    .okhsl: In: --gamut-okhsl-h (degrees or an angle, oklch()'s hue), --gamut-okhsl-s and --gamut-okhsl-l (0 to 1;
    none, a percentage or a unit reads as 0). Out: --gamut-out, as oklab(). ok_color.h's okhsl_to_srgb step by step. */`,
     registers: [
-      ...parseProps(H.props),
       ...parseProps(I.props),
+      colorReg(`${OKPRE}hc`),
       colorReg(`${OPRE}cb`),
       colorReg(`${OPRE}cusp`),
       colorReg(`${OPRE}qm`),
@@ -216,8 +215,8 @@ export function okhslPart() {
       {
         selector: '.okhsl, .okhsv',
         decls: [
-          ...splitDecls(H.decls),
-          { name: `${OPRE}cb`, expr: `oklab(0 cos(${H.angle}) sin(${H.angle}) / none)` },
+          { name: `${OKPRE}hc`, expr: 'oklch(from oklch(0.5 1 var(--gamut--ok-hi, 0)) 0.5 1 calc(h) / 1)' },
+          { name: `${OPRE}cb`, expr: `oklab(from color-mix(in oklab, var(${OKPRE}hc), var(${OKPRE}hc)) 0 calc(alpha * a + 1 - alpha) calc(alpha * b) / none)` },
         ],
       },
       {

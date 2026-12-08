@@ -180,8 +180,7 @@ export function rampPart({ selector = '.ramp' } = {}) {
     name: 'ramp',
     selector,
     registers: [
-      { name: sdReg, syntax: '<color>', initial: 'oklab(0 0 0 / 1)', pin: true },
-      { name: apReg, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 1)', pin: true },
+      { name: apReg, syntax: '<color>', initial: 'transparent', pin: true },
     ],
     steps,
     skipOutDecl: true,

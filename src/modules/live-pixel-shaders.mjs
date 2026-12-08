@@ -129,7 +129,7 @@ function liveLinearMatrixRules(p) {
   ].join(';');
 
   const rootDecls = [
-    'position:relative', 'isolation:isolate', 'background:#000', 'overflow:hidden',
+    'position:relative', 'isolation:isolate', 'background:#000',
     '--gamut--lm-m00:var(--gamut-m00,1)', '--gamut--lm-m01:var(--gamut-m01,0)', '--gamut--lm-m02:var(--gamut-m02,0)',
     '--gamut--lm-m10:var(--gamut-m10,0)', '--gamut--lm-m11:var(--gamut-m11,1)', '--gamut--lm-m12:var(--gamut-m12,0)',
     '--gamut--lm-m20:var(--gamut-m20,0)', '--gamut--lm-m21:var(--gamut-m21,0)', '--gamut--lm-m22:var(--gamut-m22,1)',
@@ -163,6 +163,7 @@ function liveLinearMatrixRules(p) {
 
   return [
     `${lm}{${rootDecls.join(';')}}`,
+    `${lm}{overflow:hidden}`,
     `${lm} i,${lm} div,${lm} img,${lm} video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:fill}`,
     `${lm} .lm-iso{isolation:isolate;background:#000}`,
     `${lm} .lm-add{mix-blend-mode:plus-lighter}`,
@@ -269,7 +270,7 @@ function liveAgxRules(p) {
   const k2 = `(${e}/(.22 + ${e}))`;
   const k3 = `(${e}/(1.1395 + ${e}))`;
   const rootDecls = [
-    'position:relative', 'isolation:isolate', 'background:#000', 'overflow:hidden',
+    'position:relative', 'isolation:isolate', 'background:#000',
     '--gamut--la-e:max(.1,var(--gamut-exposure,2.5))',
     `--gamut--la-k1:${g3(`min(.992,${k1})`)}`,
     `--gamut--la-k2:${g3(`min(.992,${k2})`)}`,
@@ -280,6 +281,7 @@ function liveAgxRules(p) {
   ];
   return [
     `${ax}{${rootDecls.join(';')}}`,
+    `${ax}{overflow:hidden}`,
     `${ax} i,${ax} div,${ax} img,${ax} video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:fill}`,
     `${ax} .la-iso{isolation:isolate;background:#000}`,
     `${ax} .la-add{mix-blend-mode:plus-lighter}`,
@@ -347,7 +349,7 @@ function liveFilmicRules(p) {
   const E = 'var(--gamut--lf-e)';
   const e4 = 'var(--gamut--lf-e4)';
   const rootDecls = [
-    'position:relative', 'isolation:isolate', 'background:#000', 'overflow:hidden',
+    'position:relative', 'isolation:isolate', 'background:#000',
     '--gamut--lf-e:max(.1,var(--gamut-exposure,1.5))',
     `--gamut--lf-e4:calc(${E}/4)`,
     `--gamut--lf-dy:calc(2.43*${E}*${E} + .59*${E} + .14)`,
@@ -370,6 +372,7 @@ function liveFilmicRules(p) {
   ];
   return [
     `${fm}{${rootDecls.join(';')}}`,
+    `${fm}{overflow:hidden}`,
     `${fm} i,${fm} div,${fm} img,${fm} video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:fill}`,
     `${fm} .lf-iso{isolation:isolate;background:#000}`,
     `${fm} .lf-add{mix-blend-mode:plus-lighter}`,

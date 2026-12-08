@@ -149,7 +149,7 @@ export function createCnlBuilder({
     colT(mix(colT(mix(A, B), tSqX), mix(nB, nA)), tpl);
 
   // Emit ONE CNL step: curE and prevE live natively in `var(--gamut--gma-tgt)` on [0, 1]^3!
-  function emitCnlStep({ k, curE, prevE = null, evalF, targetNeg = null, isLast, demoteTry = false, useMom = false }) {
+  function emitCnlStep({ k, curE, prevE = null, evalF, targetNeg = null, isLast, demoteTry = false, regF0 = false, regProbes = false, useMom = false }) {
     const isFirst = k === 0;
     const udTpl = isFirst ? tUd0 : tUdF;
     const eR = `color(from ${curE} var(${tgtProp}) ${isFirst ? tPr0R : tPrFR})`;
@@ -157,13 +157,13 @@ export function createCnlBuilder({
     const eB = `color(from ${curE} var(${tgtProp}) ${isFirst ? tPr0B : tPrFB})`;
 
     // Half-step A: parallel diagonal step -> eTry (natively in var(--gamut--gma-tgt), [0, 1] safe!)
-    const F0 = loc(`f${k}`, evalF(curE));
+    const F0 = regF0 ? reg(`f${k}`, evalF(curE), true) : loc(`f${k}`, evalF(curE));
     const W0 = targetNeg ? loc(`w${k}`, mix(F0, targetNeg)) : F0;
     const negF0 = loc(`nf${k}`, colT(F0, tNeg));
     const diff = (eP) => (isFirst ? mix(evalF(eP), negF0) : colT(mix(evalF(eP), negF0), tSc64));
-    const Dw0 = loc(`d0${k}`, diff(eR));
-    const Dw1 = loc(`d1${k}`, diff(eG));
-    const Dw2 = loc(`d2${k}`, diff(eB));
+    const Dw0 = regProbes ? reg(`d0${k}`, diff(eR), true) : loc(`d0${k}`, diff(eR));
+    const Dw1 = regProbes ? reg(`d1${k}`, diff(eG), true) : loc(`d1${k}`, diff(eG));
+    const Dw2 = regProbes ? reg(`d2${k}`, diff(eB), true) : loc(`d2${k}`, diff(eB));
 
     const nW = loc(`nw${k}`, colT(W0, tSqY));
     const n0 = loc(`n0${k}`, colT(Dw0, tSqZ));
@@ -188,7 +188,7 @@ export function createCnlBuilder({
 
     // Half-step B: 100% native [0, 1]-shifted exact 1D line search in var(--gamut--gma-tgt) (ZERO teleports!)
     const Ftr = loc(`ft${k}`, evalF(eTry));
-    const Vsec = loc(`vs${k}`, mix(Ftr, negF0));
+    const Vsec = regProbes ? reg(`vs${k}`, mix(Ftr, negF0), true) : loc(`vs${k}`, mix(Ftr, negF0));
     const nV = loc(`nv${k}`, colT(Vsec, tSqZ));
     const alGateT = `color(from ${projNeg(Vsec, W0, nW, nV, tAl)} var(${tgtProp}) ${tAlOnlyT})`;
     const midDiff = `color-mix(in var(${tgtProp}),${eTry},color(from ${curE} var(${tgtProp}) ${tInv1}))`;
@@ -231,25 +231,24 @@ export function hwCam16FitSpec({
   ];
 
   const B = createCnlBuilder({ prefix, space, tgtProp, decls, registers, h0, fdH, alphaMax, hasTargetNeg: true });
-  const { col, colT, T, loc, emitCnlStep } = B;
+  const { col, colT, T, loc, reg, emitCnlStep } = B;
 
-  // Shared CAM16-UCS forward templates in xyz-d65 (0 exp(), 1 log(), pre-folded constants for exact @function parity!)
+  // Shared CAM16-UCS forward templates in xyz-d65 (0 exp(), 1 log(), Jr folded into tU1 -> 5 pow() per eval instead of 7!)
   const tM16 = T('m16', [0, 1, 2].map((i) => `calc(${linStr(M16_AD[i], ['x', 'y', 'z'], 5)})`).join(' ') + ' / 1');
   const tAd = T('ad', ['x', 'y', 'z'].map((c) => `calc(sign(${c}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${c})), -.42)))`).join(' ') + ' / 1');
-  const tU1 = T('u1', 'calc(max(1e-9, 2 * x + y + .05 * z - .305)) calc((11 * x - 12 * y + z) / 11) calc((x + y - 2 * z) / 9) / calc(clamp(1e-9, (x + y + 1.05 * z + .305) / 2000, 1))');
+  const tU1 = T('u1', `pow(max(1e-9, 2 * x + y + .05 * z - .305) / ${fmtN(AWN16, 5)}, ${fmtN(CZ16, 5)}) calc((11 * x - 12 * y + z) / 11) calc((x + y - 2 * z) / 9) / calc(clamp(1e-9, (x + y + 1.05 * z + .305) / 2000, 1))`);
   const kM = 0.0228 * FL25_16 * K73_16;
   const kT = (P1K16 * 0.25) / 2000;
-  const mJr = `pow(x / ${fmtN(AWN16, 5)}, ${fmtN(CZ16, 5)})`;
   const mRd = 'max(1e-6, hypot(y, z))';
   const mEhRd = `(${fmtN(COS2, 5)} * y - ${fmtN(SIN2, 5)} * z + 3.8 * ${mRd})`;
-  const mMp = `(log(1 + ${fmtN(kM, 5)} * pow(max(1e-12, ${fmtN(kT, 5)} * ${mEhRd} / alpha), .9) * sqrt(${mJr})) / .0228)`;
-  const tU2a = T('u2a', `calc(170 * ${mJr} / (1 + .7 * ${mJr})) calc(${mMp}) calc(y / ${mRd}) / calc(.5 + .5 * z / ${mRd})`);
+  const mMp = `(log(1 + ${fmtN(kM, 5)} * pow(max(1e-12, ${fmtN(kT, 5)} * ${mEhRd} / alpha), .9) * sqrt(x)) / .0228)`;
+  const tU2a = T('u2a', `calc(170 * x / (1 + .7 * x)) calc(${mMp}) calc(y / ${mRd}) / calc(.5 + .5 * z / ${mRd})`);
   const tU2b = T('u2b', 'x calc(y * z) calc(y * (2 * alpha - 1)) / 1');
 
   const ucsOf = (cExpr) => colT(colT(colT(colT(colT(cExpr, tM16), tAd), tU1), tU2a), tU2b);
 
   const inC = loc('inc', srcExpr);
-  const uT = loc('ut', colT(ucsOf(inC), B.tNeg));
+  const uT = reg('ut', colT(ucsOf(inC), B.tNeg), true);
   let curE = loc('e0', `color(from ${inC} var(${tgtProp}) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)`);
   let prevE = null;
 
@@ -261,6 +260,9 @@ export function hwCam16FitSpec({
       evalF: ucsOf,
       targetNeg: uT,
       isLast: k === steps - 1,
+      regF0: k < steps - 1,
+      regProbes: false,
+      demoteTry: false,
     });
     prevE = curE;
     curE = nextE;

@@ -157,7 +157,8 @@ export function hwCiede2000FitSpec({
     const eG = `color(from ${curE} ${gt} ${isFirst ? tPr0G : tPrFG})`;
     const eB = `color(from ${curE} ${gt} ${isFirst ? tPr0B : tPrFB})`;
 
-    const W0 = loc(`w${k}`, evalW(curE, isFirst));
+    // Register W0 on k = 1..4 (exact CIEDE2000 steps) and line-search probe wt3 (step 0 uses fast T=1/RT=0 residual)
+    const W0 = isFirst ? loc(`w${k}`, evalW(curE, true)) : reg(`w${k}`, evalW(curE, false), true);
     const negW0 = loc(`nw${k}`, lab(W0, tNegW));
     const nW = loc(`wl${k}`, lab(W0, tSqL));
 
@@ -182,7 +183,7 @@ export function hwCiede2000FitSpec({
     const dm = `color-mix(in ${gt},${D},${mSc})`;
     const eTry = reg(`t${k}`, `color(from color-mix(in ${gt},color(from ${curE} ${gt} ${tHalf}),${dm}) ${gt} ${tAddAM})`, true);
 
-    const WT = loc(`wt${k}`, evalW(eTry, false));
+    const WT = k === 3 ? reg(`wt${k}`, evalW(eTry, false), true) : loc(`wt${k}`, evalW(eTry, false));
     const alGateT = `color(from ${projCos(WT, negW0, nW, tAl)} ${gt} none none none/alpha)`;
     const midDiff = `color-mix(in ${gt},${eTry},color(from ${curE} ${gt} ${tInv1}))`;
     const shifted = `color(from color-mix(in ${gt},color(from ${midDiff} ${gt} r g b/none),${alGateT}) ${gt} ${tShfB})`;
@@ -216,7 +217,9 @@ export function hwCiede2000FitPart({
   alphaMax = 2.0,
   momentumBeta = 0.35,
   withNoneHueGuard = true,
+  sharedGuardSelectors = null,
 } = {}) {
+  const useShared = withNoneHueGuard && Boolean(sharedGuardSelectors);
   const built = hwCiede2000FitSpec({
     prefix,
     steps,
@@ -226,21 +229,30 @@ export function hwCiede2000FitPart({
     secondAlpha,
     alphaMax,
     momentumBeta,
-    inExpr: withNoneHueGuard ? 'var(--gamut--c2q-in)' : DEFAULT_C2K_IN,
+    inExpr: useShared ? 'var(--gamut--aq-in)' : (withNoneHueGuard ? 'var(--gamut--c2q-in)' : DEFAULT_C2K_IN),
   });
+  const extraSteps = useShared
+    ? [{ name: '--gamut--aq-fb', expr: 'lch(var(--gamut-c2k-l, 55) var(--gamut-c2k-c, 110) var(--gamut-c2k-h, 40))' }]
+    : [];
   const classCss = compilePartClass({
     name: cls,
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
     registers: built.registers,
-    steps: built.steps,
+    steps: [...extraSteps, ...built.steps],
     outExpr: built.outExpr,
     containers: [],
   });
   if (!withNoneHueGuard) return classCss;
-  const nh = noneHueGuardCss(`.${cls}`, {
-    prop: '--gamut--c2q-in',
-    src: DEFAULT_C2K_IN,
-    prefix: '--gamut--c2q-',
-  });
+  const nh = useShared
+    ? noneHueGuardCss(sharedGuardSelectors, {
+      prop: '--gamut--aq-in',
+      src: 'var(--gamut-in, var(--gamut--aq-fb))',
+      prefix: '--gamut--aq-',
+    })
+    : noneHueGuardCss(`.${cls}`, {
+      prop: '--gamut--c2q-in',
+      src: DEFAULT_C2K_IN,
+      prefix: '--gamut--c2q-',
+    });
   return `${nh}\n${classCss}`;
 }

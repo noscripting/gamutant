@@ -209,7 +209,7 @@ function kodakSpec(weights = [0.299, 0.587, 0.114]) {
   return { t, curve: [...curve, ...diffs, rBase, bBase], results: [tRed, green, tBlue] };
 }
 
-export function lutFilmicPart() {
+export function lutFilmicPart({ sharedGuard = false } = {}) {
   const cellRegs = cell(LUT_STEP_S);
   const cellRegDefs = cellRegs.filter(([name]) => REG_LUT.has(name)).map(([name]) => numReg(`--gamut--lt-${name}`));
   const body = lutFamilyRules(['lut-filmic'], [], filmicResults(), { emitProps: false });
@@ -219,14 +219,17 @@ export function lutFilmicPart() {
     const x0 = `var(--gamut--lt-c${c}0)`, x1 = `(${x0} + .0625)`, f = `((${c} - ${x0}) * 16)`;
     return `calc(.871 + .04287 * ${c} + (1 - ${f}) * ${pole(x0)} + ${f} * ${pole(x1)})`;
   };
-  return `${noneHueGuardCss('.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak', { prop: '--gamut--lt-in', src: 'var(--gamut-in, color(srgb var(--gamut--lt-ir) var(--gamut--lt-ig) var(--gamut--lt-ib)))', prefix: '--gamut--ltq-' })}\n${compileFamilyClass({
+  const inVar = sharedGuard ? 'var(--gamut--zc-in)' : 'var(--gamut--lt-in)';
+  const guardCss = sharedGuard ? '' : `${noneHueGuardCss('.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak', { prop: '--gamut--lt-in', src: 'var(--gamut-in, color(srgb var(--gamut--lt-ir) var(--gamut--lt-ig) var(--gamut--lt-ib)))', prefix: '--gamut--ltq-' })}\n`;
+  return `${guardCss}${compileFamilyClass({
     registers: [...cellRegDefs, ...outputs.map((name) => numReg(name, true))],
     rules: [
       {
         selector: '.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak',
         decls: [
           ...cellRegs.map(([name, value]) => ({ name: `--gamut--lt-${name}`, expr: name === 's' ? value : `calc(${value})` })),
-          { name: '--gamut--lt-c0', expr: 'color(from var(--gamut--lt-in) srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)' },
+          ...(sharedGuard ? [{ name: '--gamut--zc-fb', expr: 'color(srgb var(--gamut--lt-ir) var(--gamut--lt-ig) var(--gamut--lt-ib))' }] : []),
+          { name: '--gamut--lt-c0', expr: `color(from ${inVar} srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)` },
           { name: '--gamut--lt-cm', expr: 'calc(1 - var(--gamut--lt-s))' },
           { name: '--gamut--lt-ci', expr: 'calc(1 / var(--gamut--lt-s))' },
           { name: '--gamut--lt-cr0', expr: 'min(var(--gamut--lt-cm), round(down, r, var(--gamut--lt-s)))' },

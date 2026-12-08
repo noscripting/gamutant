@@ -206,9 +206,9 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   const getPairViol = (i, j) => (i < j ? pairViol[`${i}${j}`] : pairViol[`${j}${i}`]);
 
   const gateRawExpr = def('gr', `clamp(0,(40*l - .05*${sepEffExpr})/max(.02,.15*${sepEffExpr}),1)`);
-  const betaGExpr = def('bg2', `clamp(0,${gateRawExpr}/(99*max(.005,1 - ${gateRawExpr})),1)`);
+  const betaGExpr = def('bg2', `clamp(0,(1/max(.005,1 - ${gateRawExpr}) - 1)/99,1)`);
   const lockGateExpr = def('lg', `(${lock}*clamp(0,(4*l - .005)/max(.01,.1*${sepEffExpr}),1))`);
-  const betaLExpr = def('bl', `clamp(0,${lockGateExpr}/(99*max(.005,1 - ${lockGateExpr})),1)`);
+  const betaLExpr = def('bl', `clamp(0,(1/max(.005,1 - ${lockGateExpr}) - 1)/99,1)`);
   const escCache = new Map();
   const getEsc = (i) => {
     const eL = PALETTE_ANCHORS.escapeLight[i], eD = PALETTE_ANCHORS.escapeDark[i];

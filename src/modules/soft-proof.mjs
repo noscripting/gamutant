@@ -410,9 +410,9 @@ export function buildSoftProofSpec({
   const mixO = (A, B) => `color-mix(in oklab,${A},${B})`;
   const tX50 = T('op', 'calc(max(0,1.037*x) + .0026) calc(max(0,y) + .0026) calc(max(0,1.212*z) + .0026)/1', true);
   const tOm1 = T('om', OK_M1_INV_8_50.map((row) => `calc(${matRowExpr(row, ['x', 'y', 'z'], 3)})`).join(' ') + '/1', true);
-  const tOlab = T('ol', `calc(${matRowExpr(OK_TO_LAB[0].map((v) => 0.001 * v), ['l', 'a', 'b'], 3)} - .016) calc(${matRowExpr(OK_TO_LAB[1], ['l', 'a', 'b'], 3)}) calc(${matRowExpr(OK_TO_LAB[2], ['l', 'a', 'b'], 3)})/1`, true);
-  const tOsq = T('lq', 'calc(100*(l - .5)*(l - .5)) calc(a*a) calc(b*b)/1');
-  const tOns = T('ln', 'calc(1 - 100*(l - .5)*(l - .5)) calc(-1*a*a) calc(-1*b*b)/1');
+  const tOlab = T('ol', `calc(${matRowExpr(OK_TO_LAB[0].map((v) => 0.01 * v), ['l', 'a', 'b'], 3)} - .16) calc(${matRowExpr(OK_TO_LAB[1], ['l', 'a', 'b'], 3)}) calc(${matRowExpr(OK_TO_LAB[2], ['l', 'a', 'b'], 3)})/1`, true);
+  const tOsq = T('lq', 'calc(10*(l - .5)*(l - .5)) calc(a*a) calc(b*b)/1');
+  const tOns = T('ln', 'calc(1 - 10*(l - .5)*(l - .5)) calc(-1*a*a) calc(-1*b*b)/1');
   const tOng = T('lg', 'calc(1 - l) calc(-1*a) calc(-1*b)/1');
   const tOstep = T('ls', '.5 0 0/calc(.5 + clamp(-.45,.01*(b + a)/(b + .003),.45))', true);
   const toLabS = (linCol) => okT(okC(`color(from color(from ${linCol} xyz-d50 ${tX50}) xyz-d65 ${tOm1})`, 'l', 'a', 'b'), tOlab);
@@ -431,10 +431,10 @@ export function buildSoftProofSpec({
   const evalYNHalfFast = (cmy, kAl) => mix(colT(cmy, tF0), mulK2(colT(cmy, tFD), kAl));
 
   // Input + BPC + target YN & exact 0-pow hardware cbrt smooth CIE Lab D50
-  const inLin = loc('i', colT(`var(${input},#808080)`, tBp));
+  const inLin = reg('i', colT(`var(${input},#808080)`, tBp));
   const yT = reg('y', colT(inLin, tIn));
   const nYT = loc('ny', colT(yT, tNg));
-  const labTCol = reg('l', toLabS(inLin));
+  const labTCol = loc('l', toLabS(inLin), true);
   const nLT = loc('nl', okT(labTCol, tOng));
 
   // Lean 2-register Zero-pow() Rational-RT Local-CIEDE2000 Whitener (in oklab() space; 0 pow, 0 sin, 0 exp!)
@@ -444,14 +444,15 @@ export function buildSoftProofSpec({
   const wtD = loc('wd', okC(okC(wtB, `calc(1/(1 + 7*max(0,1 - .087*b + .996*${shE})))`, 'a', 'b', 'alpha'), 'calc(.5 - .376*l*l/(1 + 56900/(max(1,a)*max(1,a)*max(1,a))))', 'a', 'b', 'alpha'));
   const sC = '(1 + .02925*a)', sH = '(1 + .00975*a)', rtD = '(5*(l - .5))';
   const crD = `(1 - .14*${rtD}*${rtD})`;
-  const wLCol = okC(labTCol, 'calc(.5 + .1/(1 + .015*abs(1000*l - 50)))', '0', '0');
+  const wLCol = okC(labTCol, 'calc(.5 + .1/(1 + .015*abs(100*l - 50)))', '0', '0');
   const W1 = reg('W1', mixO(wLCol, okC(wtD, '.5', `calc(2*(b/${sC} - .5*${rtD}*${shE}/${sH}))`, `calc(2*(${shE}/${sC} + .5*${rtD}*b/${sH}))`)));
   const W2 = reg('W2', okC(wtD, '.5', `calc(-1*${crD}*${shE}/${sH})`, `calc(${crD}*b/${sH})`));
   const nW1 = loc('n1', okT(W1, tOng));
   const nW2 = loc('n2', okT(W2, tOng));
 
-  const evalU = (cmy, kAl, tag) => {
-    const dL = loc(tag, mixO(toLabS(colT(evalYNHalfFast(cmy, kAl), tP2)), nLT), true);
+  const evalU = (cmy, kAl, tag, makeReg = true) => {
+    const lin = colT(evalYNHalfFast(cmy, kAl), tP2);
+    const dL = makeReg ? reg(tag, mixO(toLabS(lin), nLT)) : loc(tag, mixO(toLabS(lin), nLT), true);
     return mixO(okT(mulHalfO(dL, W1, nW1), tU1), okT(mulHalfO(dL, W2, nW2), tU2));
   };
 
@@ -480,7 +481,7 @@ export function buildSoftProofSpec({
       const rH = loc(`rh${tag}${i}`, colT(mix(colT(evalYNHalfFast(cur, kAl), tX2), nYT), tMi), true);
       const d = divS(rH, sAl);
       const next = wrap(colT(mix(cur, colT(d, tSc)), tX2), i === iters - 1 ? lastClamp : clampTpl);
-      const makeReg = tag === 'y' && (i % 2 === 1 || i === iters - 1);
+      const makeReg = tag === 'y' && (i === 1 || i === 3);
       cur = makeReg ? reg(`${tag}${i + 1}`, next) : loc(`${tag}${i + 1}`, next, true);
     }
     return cur;
@@ -493,7 +494,7 @@ export function buildSoftProofSpec({
   // Hyperbolic s-bracket: s = 1 / (1 - 0.85 * ek); kB <= 0.88 so 0.25*sB1 in [0.017, 0.742] fits in Stage-1 alpha!
   const sB1Al = `color(from ${kB} srgb-linear none none none/calc(.2125*r/(1 - .85*r)))`;
   const invDx = col(mix(xA, colT(xB, tNg)), 'calc(1/max(1e-4,2*r))', 'calc(1/max(1e-4,2*g))', 'calc(1/max(1e-4,2*b))');
-  const ratio = loc('rt', col(mix(`color(from ${invDx} srgb-linear r g b/none)`, sB1Al), 'calc(4*r*alpha)', 'calc(4*g*alpha)', 'calc(4*b*alpha)'), true);
+  const ratio = reg('rt', col(mix(`color(from ${invDx} srgb-linear r g b/none)`, sB1Al), 'calc(4*r*alpha)', 'calc(4*g*alpha)', 'calc(4*b*alpha)'));
   const sMinV = mulVec(col(xA, 'max(0,r - 1)', 'max(0,g - 1)', 'max(0,b - 1)'), ratio);
   const sMaxV = mulVec(col(xA, 'max(0,r)', 'max(0,g)', 'max(0,b)'), ratio);
   const ekBounds = mix(
@@ -506,7 +507,7 @@ export function buildSoftProofSpec({
 
   // -------------------------------------------------------------------------
   // Stage 2: Block-Jacobi Active-Set Gauss-Newton: K(1.0) -> CMY(0.62) -> CMY(0.95)
-  // Registered u0 barriers (q1, q2) + cn barrier eliminate exponential fanout with 0 color-mix() alpha!
+  // Registered d* + u* barriers cut evalYN/pow/toLabS 72 -> 10 and mulHalfO 72 -> 10 (0 color-mix() alpha!).
   // -------------------------------------------------------------------------
   const tN2 = T('on', 'calc(640000*(l - .5)*(l - .5) + a*a + b*b)');
   const stepMag1D = (nU0, e0Col, u1) => col(okT(mixO(e0Col, mixO(okC(u1, '.5', `calc(-4*${tN2})`, '0'), okC(mixO(u1, nU0), '.5', '0', `calc(16*${tN2})`))), tOstep), '0', 'calc(2*(alpha - .5))', '0');
@@ -518,20 +519,20 @@ export function buildSoftProofSpec({
   for (let idx = 0; idx < schedule.length; idx++) {
     const [kind, om, tag] = schedule[idx];
     const isLast = idx === schedule.length - 1;
-    const u0 = kind === 'k' ? loc(`q${tag}`, evalU(cmyCur, kAl, `d${tag}0`), true) : reg(`q${tag}`, evalU(cmyCur, kAl, `d${tag}0`));
+    const u0 = loc(`q${tag}`, evalU(cmyCur, kAl, `d${tag}0`, idx > 0), true);
     const nU0 = okT(u0, tOng);
     const e0Col = okC(u0, '.5', `calc(2*${tN2})`, '0');
     if (kind === 'k') {
       const kSh = loc(`h${tag}k`, kToAl(col(kCur, 'calc(r + .02*sign(.51 - r))', '0', '0')));
-      const u1k = loc(`r${tag}k`, evalU(cmyCur, kSh, `d${tag}k`), true);
+      const u1k = loc(`r${tag}k`, evalU(cmyCur, kSh, `d${tag}k`, false), true);
       kCur = reg(`c${tag}k`, mix(col(mix(col(kCur, 'calc(2*r)', '0', '0'), stepMag1D(nU0, e0Col, u1k)), upKExpr, '0', '0'), 'black'));
       kAl = loc(`j${tag}`, kToAl(kCur));
       kBr = loc(`jb${tag}`, colT(kCur, tBr));
       nkBr = loc(`m${tag}`, colT(kBr, tNg));
     } else {
-      const uC = loc(`r${tag}c`, evalU(col(cmyCur, 'calc(r + .02*sign(.51 - r))', 'g', 'b'), kAl, `d${tag}c`), true);
-      const uM = loc(`r${tag}m`, evalU(col(cmyCur, 'r', 'calc(g + .02*sign(.51 - g))', 'b'), kAl, `d${tag}m`), true);
-      const uY = loc(`r${tag}y`, evalU(col(cmyCur, 'r', 'g', 'calc(b + .02*sign(.51 - b))'), kAl, `d${tag}y`), true);
+      const uC = loc(`r${tag}c`, evalU(col(cmyCur, 'calc(r + .02*sign(.51 - r))', 'g', 'b'), kAl, `d${tag}c`, isLast), true);
+      const uM = loc(`r${tag}m`, evalU(col(cmyCur, 'r', 'calc(g + .02*sign(.51 - g))', 'b'), kAl, `d${tag}m`, true), true);
+      const uY = loc(`r${tag}y`, evalU(col(cmyCur, 'r', 'g', 'calc(b + .02*sign(.51 - b))'), kAl, `d${tag}y`, true), true);
       const nC = col(mix(col(cmyCur, 'calc(2*r)', '0', '0'), stepMag1D(nU0, e0Col, uC)), upCmyAxis(om, 4), '0', '0');
       const nM = col(mix(col(cmyCur, 'calc(2*g)', '0', '0'), stepMag1D(nU0, e0Col, uM)), '0', upCmyAxis(om, 4), '0');
       const nY = col(mix(col(cmyCur, 'calc(2*b)', '0', '0'), stepMag1D(nU0, e0Col, uY)), '0', '0', upCmyAxis(om, 2));
@@ -597,7 +598,8 @@ export function softProofPart({ sweeps = 2, includeProfiles = false, demote = tr
       { at: NOT_ALPHA_SUPPORTS, rules: [{ selector: '.soft-proof,.cmyk-from', decls: [{ name: '--gamut--sp-in', expr: spWebkitIn }] }] },
     ],
   });
-  return demote ? demoteBarriers(raw, { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000 }).css : raw;
+  const spPin = (n) => /^--gamut--p(?:W[12]|a2|b1|rt|y[1-4]|q[012]|d[012][0kcmy])$/.test(n);
+  return demote ? demoteBarriers(raw, { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000, pin: spPin }).css : raw;
 }
 
 // Follow-Up 1: Live Press Out-of-Gamut Warning, DeltaE00 Heatmap & CMYK Separation Plate Previews (0 @property!)
@@ -697,7 +699,7 @@ export function softProofEcgPart({ prefix = '--gamut--p' } = {}) {
   const sCur = loc('s1', col(projPack, 'clamp(0,r/max(1e-4,g),b)', '0', '0'), true);
 
   const evalLin = (delta, sCol) => colT(mix(baseYN, colT(mulHalf(delta, colT(sCol, tBr)), tX4)), tP2);
-  const sManCol = loc('mf', colT(col(sCur, 'clamp(0,var(--gamut-spot,0),1)', '0', '0'), tEf));
+  const sManCol = loc('mf', colT('color(srgb-linear clamp(0,var(--gamut-spot,0),1) 0 0/1)', tEf));
   const sFlag = 'max(0,sign(var(--gamut-spot,-1) + .0001))';
   const autoLin = loc('al', evalLin(dSub, sCur));
   const manLin = loc('ml', evalLin(dOver, sManCol));

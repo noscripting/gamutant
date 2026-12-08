@@ -101,12 +101,74 @@ export async function bundles() {
   return buildBundles();
 }
 
+function dedupShadersCss(css) {
+  const root = postcss.parse(css);
+  // Merge adjacent @layer gamutant blocks into a single block.
+  const layers = [];
+  root.each((n) => { if (n.type === 'atrule' && n.name === 'layer' && n.params.trim() === 'gamutant') layers.push(n); });
+  if (layers.length > 1) {
+    for (let i = 1; i < layers.length; i++) {
+      for (const kid of (layers[i].nodes ?? []).slice()) { kid.remove(); layers[0].append(kid); }
+      layers[i].remove();
+    }
+  }
+  const propsOf = (node) => {
+    const s = new Set();
+    node.walkDecls?.((d) => s.add(d.prop));
+    return s;
+  };
+  const rootsOf = (sel) => {
+    const s = new Set();
+    for (const part of sel.split(',')) {
+      const m = part.trim().match(/^\.(gamut-[a-z0-9-]+)/);
+      if (!m) return null;
+      s.add(m[1]);
+    }
+    return s.size ? s : null;
+  };
+  const bodyOf = (rule) => rule.nodes.map((d) => (d.type === 'decl' ? `${d.prop}:${d.value}${d.important ? '!important' : ''}` : d.toString())).join(';');
+  const dedupContainer = (container) => {
+    const nodes = container.nodes ?? [];
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      if (a.type !== 'rule' || !a.nodes?.length || a.nodes.some((n) => n.type !== 'decl')) continue;
+      const aBody = bodyOf(a);
+      for (let j = i + 1; j < nodes.length;) {
+        const b = nodes[j];
+        if (b.type === 'rule' && b.nodes?.length && !b.nodes.some((n) => n.type !== 'decl') && bodyOf(b) === aBody) {
+          const bRoots = rootsOf(b.selector), bProps = propsOf(b);
+          let ok = true;
+          for (let k = i + 1; k < j && ok; k++) {
+            const mid = nodes[k];
+            if (mid.type !== 'rule') { ok = false; break; }
+            const mRoots = rootsOf(mid.selector);
+            const rootOverlap = !bRoots || !mRoots || [...bRoots].some((r) => mRoots.has(r));
+            if (rootOverlap) {
+              const mProps = propsOf(mid);
+              for (const p of bProps) if (mProps.has(p)) { ok = false; break; }
+            }
+          }
+          if (ok) {
+            const merged = [...new Set([...a.selectors, ...b.selectors])].join(',');
+            a.selector = merged;
+            b.remove();
+            continue;
+          }
+        }
+        j++;
+      }
+    }
+  };
+  if (layers.length) dedupContainer(layers[0]);
+  return root.toString().replace(/\n\s*\n/g, '\n').trim();
+}
+
 export function filtersKit() {
   const header = `/*! gamutant.css ${version}, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)\n   SPDX-License-Identifier: MIT\n   Include the matching SVG sprite (dist/filters/photo.svg, dist/filters/dither.svg, or dist/filters/grade-live.svg) in the document. */\n`;
   const shadersHeader = `/*! gamutant.css ${version}, dist/filters/shaders.css: zero-SVG pure-CSS 2D GPU color shader & live-backdrop perceptual engine (27 CSS shaders + adaptive glass, chromatic glass, and live <img>/<video> linear-light/AgX/filmic/zebra/softproof/OOG/IRE shaders)\n   SPDX-License-Identifier: MIT\n   0 SVG sprites, 0 canvas, 0 JS, 0 resting animations. */\n`;
   return {
     'filters.css': header + filtersCss({ group: 'all', layer: 'gamutant' }) + '\n',
-    'shaders.css': shadersHeader + cssShadersCss({ layer: 'gamutant' }) + '\n' + livePixelShadersCss({ layer: 'gamutant' }) + '\n',
+    'shaders.css': shadersHeader + dedupShadersCss(cssShadersCss({ layer: 'gamutant' }) + '\n' + livePixelShadersCss({ layer: 'gamutant' })) + '\n',
     'photo.svg': filtersSvg({ group: 'photo' }) + '\n',
     'dither.svg': filtersSvg({ group: 'dither' }) + '\n',
     'grade-live.svg': filtersSvg({ group: 'grade-live' }) + '\n',

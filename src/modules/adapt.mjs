@@ -58,17 +58,19 @@ const lmsDecls = (prefix, id) => [0, 2].map((i) => ({ name: `--gamut--ad-${prefi
 // -> M = 1.92916 - 0.83399*L - 0.09509*S, eliminating M across all 12 modifiers, 10 @container rules, and 2 fn if()s!
 const recM = (L, S) => `(1.9292 - .83399 * ${L} - .09509 * ${S})`;
 
-export function adaptPart() {
+export function adaptPart({ sharedGuard = false } = {}) {
   const s0 = 'var(--gamut--ad-s0)', s2 = 'var(--gamut--ad-s2)';
   const d0 = 'var(--gamut--ad-d0)', d2 = 'var(--gamut--ad-d2)';
   const gains = [`${d0} / ${s0}`, `${recM(d0, d2)} / ${recM(s0, s2)}`, `${d2} / ${s2}`];
   const scaled = BRADFORD_FWD.map((row, i) => `calc((${dotXyz(row)}) * ${gains[i]})`).join(' ');
-  const inner = `color(from var(--gamut--ad-in) xyz-d65 ${scaled} / alpha)`;
+  const inVar = sharedGuard ? 'var(--gamut--cq-in)' : 'var(--gamut--ad-in)';
+  const inner = `color(from ${inVar} xyz-d65 ${scaled} / alpha)`;
   const out = `color(from ${inner} xyz-d65 ${BRADFORD_INV.map((row) => `calc(${dotXyz(row)})`).join(' ')} / alpha)`;
   // Place @container queries before single-class modifiers so .adapt-from-<id> / .adapt-to-<id>
   // override ancestor style queries without repeating the .adapt compound selector 12 times.
-  return `${noneHueGuardCss('.adapt', { prop: '--gamut--ad-in', prefix: '--gamut--adq-' })}\n${compileFamilyClass({
-    rules: [{ selector: '.adapt', decls: [...lmsDecls('s', 'd65'), ...lmsDecls('d', 'd50'), { name: '--gamut-out', expr: out }] }],
+  const guardCss = sharedGuard ? '' : `${noneHueGuardCss('.adapt', { prop: '--gamut--ad-in', prefix: '--gamut--adq-' })}\n`;
+  return `${guardCss}${compileFamilyClass({
+    rules: [{ selector: '.adapt', decls: [...(sharedGuard ? [{ name: '--gamut--cq-fb', expr: 'black' }] : []), ...lmsDecls('s', 'd65'), ...lmsDecls('d', 'd50'), { name: '--gamut-out', expr: out }] }],
     blocks: [
       ...ADAPT_ILLUMINANTS.flatMap((id) => [
         ...(id === 'd65' ? [] : [{ at: `@container style(--gamut-from: ${id})`, rules: [{ selector: '.adapt', decls: lmsDecls('s', id) }] }]),

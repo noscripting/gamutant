@@ -119,6 +119,8 @@ function inlineSingleUseScope(scope, baseUnsafe, { skipInFnOrKf = false, allowCa
       if (/\bsibling-(?:index|count)\(/.test(rhs) && rs.some((rd) => /\bcolor-mix\(/.test(rd.value))) continue;
       if (u > 1) {
         if (!allowCalls && /--[\w-]+\(/.test(rhs)) continue;
+        // Never duplicate expensive transcendental math across fanout >= 2 (prevents cascading 2x->17x blowup).
+        if (/\b(?:pow|exp|log|atan2)\(/.test(rhs) || (rhs.length > 80 && /\b(?:asin|acos|atan|sin|cos|tan|sqrt|hypot)\(/.test(rhs))) continue;
         const okByFanout = (u === 2 && maxLen2 > 0 && rhs.length <= maxLen2)
           || (u === 3 && maxLen3 > 0 && rhs.length <= maxLen3);
         if (!okByFanout) {

@@ -87,20 +87,17 @@ export function extractPart() {
   for (const c of ['x', 'y', 'z']) {
     reg(`--gamut--cx-p2${c}`, '<number>', false, 0);
     const seBits = digitsRange(`${c}s`, '--gamut--cx-p1', c, 0, 8, 'xyz', false, 1);
-    qhBits[c] = digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
+    const qhLo = digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 6, 'xyz', false, 8192);
+    qhBits[c] = digitsRange(`${c}h`, '--gamut--cx-p2', c, 6, 12, 'xyz', false, 1);
     const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 13, 'xyz', true, 1);
     readNoIf.push(
-      { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits})` },
+      { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits} + ${qhLo})` },
       { name: `--gamut--cx-E${c}`, expr: `mod(var(--gamut--cx-p2${c}), 128)` },
       { name: `--gamut--cx-sg${c}`, expr: `mod(round(down, var(--gamut--cx-p2${c}) / 128, 1), 2)` },
-      { name: `--gamut--cx-ql${c}`, expr: `calc(64 * round(down, var(--gamut--cx-p2${c}) / 256, 1))` },
+      { name: `--gamut--cx-ql${c}`, expr: `calc(64 * mod(round(down, var(--gamut--cx-p2${c}) / 256, 1), 32))` },
+      { name: `--gamut--cx-qh${c}`, expr: `calc(round(down, var(--gamut--cx-p2${c}) / 8192, 1) + ${qhBits[c]})` },
     );
   }
-  readNoIf.push(
-    { name: '--gamut--cx-qhx', expr: `calc(${qhBits.x})` },
-    { name: '--gamut--cx-qhy', expr: `calc(${qhBits.y})` },
-    { name: '--gamut--cx-qhz', expr: `calc(${qhBits.z})` },
-  );
   const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 18, 'xyz', true, 1 / 4096);
   const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 64);
   const al2Bits = digitsRange('a2', '--gamut--cx-p2', 'z', 12, 18, 'xyz', false, 2);
@@ -185,6 +182,13 @@ export function extractPart() {
           { name: '--gamut-srgb-b', expr: 'calc(var(--gamut--cx-8b,0) / 255)' },
         ],
       },
+      {
+        selector: hslHwbSel,
+        decls: [
+          { name: '--gamut--cx-mx', expr: 'calc(max(var(--gamut--cx-8r,0), var(--gamut--cx-8g,0), var(--gamut--cx-8b,0)) / 255)' },
+          { name: '--gamut--cx-mn', expr: 'calc(min(var(--gamut--cx-8r,0), var(--gamut--cx-8g,0), var(--gamut--cx-8b,0)) / 255)' },
+        ],
+      },
     ],
   };
   const X = ['var(--gamut--cx-x0x,0)', 'var(--gamut--cx-x0y,0)', 'var(--gamut--cx-x0z,0)'];
@@ -193,12 +197,17 @@ export function extractPart() {
   const rgb = ['var(--gamut-srgb-r)', 'var(--gamut-srgb-g)', 'var(--gamut-srgb-b)'];
   const [rc, gc, bc] = rgb;
   const mx = 'var(--gamut--cx-mx,0)', mn = 'var(--gamut--cx-mn,0)';
-  // Exact 1-register branch flags (hf: 0..15 = dR + 2*dB + 4*hasD + 8*turn); gam() is strictly monotone so
-  // dR/dB/hasD compare linear lr/lg/lb while turn uses gamma mx/mn.
+  // Exact 1-register branch flags (hf: 0..87 = dR + 2*dB + 4*hasD + 8*(kMx+1) + 32*(kMn+1)):
+  // gam() is strictly monotone so dR/dB/hasD compare linear lr/lg/lb; kMx/kMn in {-1,0,+1} classify linear vs gamma
+  // branch with 1 read of lmx/lmn each, cutting mx/mn var expansion 3x while preserving full double precision.
   reg('--gamut--cx-hf', '<number>', false, 0);
   const dR = 'var(--gamut--cx-dr,0)', dB = 'var(--gamut--cx-dg,0)';
   const hasD = 'mod(round(down, var(--gamut--cx-hf) / 4, 1), 2)';
-  const turn = 'round(down, var(--gamut--cx-hf) / 8, 1)';
+  const turn = `max(0, sign(abs(${mx} + ${mn} - 1) - 1))`;
+  const gam1 = (v, k) => {
+    const a = `abs(${k})`, s = `(${k} + 1 - ${a})`;
+    return `(${s} * ((12.92 - 11.865 * ${a}) * (pow(${s} * ${v} + (1 - ${a}) * 0.0078125, 1 - ${a} * 7 / 12) - (1 - ${a}) * 0.0078125) - 0.055 * ${a}))`;
+  };
   const hNum = `((2 * ${dB} - ${dR}) * ${rc} + (1 - ${dR} - ${dB}) * ${gc} + (2 * ${dR} - 1 - ${dB}) * ${bc})`;
   const h6 = `(${hNum} / max(${mx} - ${mn}, 1e-30) + 2 * (${dR} + ${dB}))`;
   const lmsRaw = mul(TO_LMS, X);
@@ -271,9 +280,14 @@ export function extractPart() {
     {
       selector: hslHwbSel,
       decls: [
-        { name: '--gamut--cx-mx', expr: `max(${rc}, ${gc}, ${bc})` },
-        { name: '--gamut--cx-mn', expr: `min(${rc}, ${gc}, ${bc})` },
-        { name: '--gamut--cx-hf', expr: `calc(max(0, sign(max(${lin[1]}, ${lin[2]}) - ${lin[0]})) + 2 * max(0, sign(${lin[2]} - max(${lin[0]}, ${lin[1]}))) + 4 * sign(max(${lin[0]}, ${lin[1]}, ${lin[2]}) - min(${lin[0]}, ${lin[1]}, ${lin[2]})) + 8 * max(0, sign(abs(${mx} + ${mn} - 1) - 1)))` },
+        // gamExp() is strictly monotone; kMx/kMn in hf cut gam1() to 1 read of lmx/lmn each (3x smaller var expansion, full f64!)
+        { name: '--gamut--cx-lmx', expr: `max(${lin[0]}, ${lin[1]}, ${lin[2]})` },
+        { name: '--gamut--cx-lmn', expr: `min(${lin[0]}, ${lin[1]}, ${lin[2]})` },
+        { name: '--gamut--cx-hf', expr: `calc(max(0, sign(max(${lin[1]}, ${lin[2]}) - ${lin[0]})) + 2 * max(0, sign(${lin[2]} - max(${lin[0]}, ${lin[1]}))) + 4 * sign(var(--gamut--cx-lmx,0) - var(--gamut--cx-lmn,0)) + 8 * (sign(round(to-zero, var(--gamut--cx-lmx,0) / 0.0031308, 1)) + 1) + 32 * (sign(round(to-zero, var(--gamut--cx-lmn,0) / 0.0031308, 1)) + 1))` },
+        { name: '--gamut--cx-kmx', expr: 'calc(mod(round(down, var(--gamut--cx-hf) / 8, 1), 4) - 1)' },
+        { name: '--gamut--cx-kmn', expr: 'calc(round(down, var(--gamut--cx-hf) / 32, 1) - 1)' },
+        { name: '--gamut--cx-mx', expr: `calc(${gam1('var(--gamut--cx-lmx,0)', 'var(--gamut--cx-kmx,0)')})` },
+        { name: '--gamut--cx-mn', expr: `calc(${gam1('var(--gamut--cx-lmn,0)', 'var(--gamut--cx-kmn,0)')})` },
         { name: '--gamut--cx-dr', expr: 'mod(var(--gamut--cx-hf), 2)' },
         { name: '--gamut--cx-dg', expr: 'mod(round(down, var(--gamut--cx-hf) / 2, 1), 2)' },
         { name: '--gamut--cx-h6', expr: `calc(${h6})` },

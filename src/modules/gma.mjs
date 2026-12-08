@@ -52,13 +52,15 @@ export function hctGamutTransformPart() {
   });
 }
 
-export function minde3dPart() {
+export function minde3dPart({ sharedGuard = false } = {}) {
+  const inVar = sharedGuard ? 'var(--gamut--aq-in)' : 'var(--gamut--hm-src)';
   const built = hwMinde3dSpec({
     prefix: '--gamut--hm-',
     steps: 3,
-    inExpr: 'var(--gamut--hm-src)',
+    inExpr: inVar,
   });
-  return `${noneHueGuardCss('.minde-3d', { prop: '--gamut--hm-src', src: 'var(--gamut-in)', prefix: '--gamut--hmq-' })}\n${compilePartClass({
+  const guardCss = sharedGuard ? '' : `${noneHueGuardCss('.minde-3d', { prop: '--gamut--hm-src', src: 'var(--gamut-in)', prefix: '--gamut--hmq-' })}\n`;
+  return `${guardCss}${compilePartClass({
     name: 'minde-3d',
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
     registers: built.registers,
@@ -68,8 +70,8 @@ export function minde3dPart() {
   })}`;
 }
 
-export function ciede2000FitPart() {
-  return hwCiede2000FitPart({ cls: 'ciede2000-fit', prefix: '--gamut--c' });
+export function ciede2000FitPart({ sharedGuardSelectors = null } = {}) {
+  return hwCiede2000FitPart({ cls: 'ciede2000-fit', prefix: '--gamut--c', sharedGuardSelectors });
 }
 
 export function cam16FitPart() {
