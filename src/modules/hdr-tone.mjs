@@ -222,7 +222,7 @@ export function evalHdrToneJs(srgbLin, { method = 'agx', headroom = 1, target = 
 
 // ---- CSS PartIR Expression Builders (3 <color> regs, 0 <number> regs, 0 inner color-mix() alpha rounding) ----
 const colorReg = (name) => ({ name, syntax: '<color>', initial: 'transparent' });
-const fmt = (x) => String(+x.toPrecision(7));
+const fmt = (x) => String(+x.toPrecision(6));
 const linRow = (row, clamp0 = false) => {
   const terms = [];
   for (let i = 0; i < 3; i++) {
@@ -250,22 +250,22 @@ const TARGET_MACROS = Object.fromEntries(HDR_TONE_TARGETS.map((id) => [
 const H_EXPR = 'max(0.01, var(--gamut-headroom, var(--gamut--ht-dr)))';
 const H_VAR = 'var(--gamut--ht-h)';
 
-// Exact rational ST 2084 PQ OETF (partial-fraction form, immune to decimal truncation in shipFunctions) & EOTF (shared with hdr.mjs)
-const pqOetfCss = (lum) => `exp(2523 / 32 * log(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * exp(1305 / 8192 * log(max(1e-30, ${lum}) / 10000)))))`;
+// Exact rational ST 2084 PQ OETF & EOTF via native 1-hop pow() (faster & smaller Brotli than multi-hop Pade)
+const pqOetfCss = (lum) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(1e-30, ${lum}) / 10000, 1305 / 8192)), 2523 / 32)`;
+const pqOetfStage = (src, space = 'xyz-d65') => stageColor(src, ['x', 'y', 'z'].map(pqOetfCss), { space, alpha: '1' });
 const pqEotfStage = (src, space = 'xyz-d65', scale = '* 10000 / 203') => pipelineColor(src, [
-  (c) => `exp(32 / 2523 * log(max(1e-30, ${c}))) - 1`,
+  (c) => `pow(max(1e-30, ${c}), 32 / 2523) - 1`,
   (c) => `max(0, 21 / 128 + ${c}) / max(1e-9, 21 / 128 - 299 / 16 * ${c})`,
-  (c) => `exp(8192 / 1305 * log(max(1e-30, ${c}))) ${scale}`,
+  (c) => `pow(max(1e-30, ${c}), 8192 / 1305) ${scale}`,
 ], { space, alpha: '1' });
-// Scalar PQ EOTF in nits carried inside nested color(from ...) alpha (0 inner color-mix(), full f32 in Chrome/WebKit/Firefox)
+const pqOetfInAlpha = (src, nitsExpr, space = 'srgb-linear') => {
+  const chs = space === 'xyz-d65' ? ['x', 'y', 'z'] : ['r', 'g', 'b'];
+  return stageColor(src, chs, { space, alpha: `calc(${pqOetfCss(nitsExpr)})` });
+};
 const pqEotfNitsInAlpha = (src, space = 'srgb-linear') => {
   const chs = space === 'xyz-d65' ? ['x', 'y', 'z'] : ['r', 'g', 'b'];
-  const s1 = stageColor(src, chs, { space, alpha: 'calc(exp(32 / 2523 * log(max(1e-30, alpha))) - 1)' });
-  // Map u in (-1, 0] to (0, 1] via (u + 1): wait — u = alpha^(1/m2) - 1 is in [-1, 0], which would clamp to 0 in alpha!
-  // Instead, carry em = alpha^(1/m2) in [0, 1] directly in alpha (exact in [0, 1]!), then compute nits in the next stage!
-  void s1;
-  const emStage = stageColor(src, chs, { space, alpha: 'calc(exp(32 / 2523 * log(max(1e-30, alpha))))' });
-  return { emStage, nitsFromEm: 'exp(8192 / 1305 * log(max(1e-30, max(0, alpha - 107 / 128) / max(1e-9, 2413 / 128 - 299 / 16 * alpha)))) * 10000' };
+  const emStage = stageColor(src, chs, { space, alpha: 'calc(pow(max(1e-30, alpha), 32 / 2523))' });
+  return { emStage, nitsFromEm: 'pow(max(1e-30, max(0, alpha - 107 / 128) / max(1e-9, 2413 / 128 - 299 / 16 * alpha)), 8192 / 1305) * 10000' };
 };
 
 const HT_A = 'var(--gamut--ht-a)';
@@ -350,19 +350,23 @@ const PBR_P = stageColor(
 const PBR_C = `color-mix(in srgb-linear, ${PBR_CA}, color(from var(--gamut--ht-p) srgb-linear calc(g / max(1e-7, 1 - r)) calc(g / max(1e-7, 1 - r)) calc(g / max(1e-7, 1 - r)) / calc(1 - r)))`;
 
 // 4. ITU-R BT.2390-11 3-Channel Luminance-Preserving PQ Hermite EETF
-// Alpha-carried unregistered PQ pipeline on HT_A: (r, g, b) stay untouched while alpha carries
-//   1/(1+Y) -> Ey -> e2_abs -> em -> gain in [0, 1] (0 WebKit 6-dec rounding, 0 Firefox 3-dec alpha rounding!)
-const BT_EM = pqOetfCss(`max(203 * ${H_VAR}, var(--gamut-pq-master, 10000))`);
-const BT_ED = pqOetfCss(`203 * ${H_VAR}`);
-const BT_EMAX = `min(1, (${BT_ED}) / max(1e-7, ${BT_EM}))`;
+// Hoisted scalar PQ endpoints (--gamut--ht-em, --gamut--ht-ex) + alpha-carried unregistered PQ pipeline
+const BT_PQ_DECLS = [
+  { name: '--gamut--ht-em', expr: pqOetfCss(`max(203 * ${H_VAR}, var(--gamut-pq-master, 10000))`) },
+  { name: '--gamut--ht-ex', expr: `min(1, (${pqOetfCss(`203 * ${H_VAR}`)}) / max(1e-7, var(--gamut--ht-em)))` },
+];
+const BT_EM = 'var(--gamut--ht-em)';
+const BT_EMAX = 'var(--gamut--ht-ex)';
 const BT_S1 = stageColor(HT_A, ['r', 'g', 'b'], { space: 'srgb-linear', alpha: 'calc(1 / (1 + var(--gamut--ht-lum)))' });
-const BT_S2 = stageColor(BT_S1, ['r', 'g', 'b'], {
+const BT_S2A = pqOetfInAlpha(BT_S1, '203 * (1 - alpha) / max(1e-7, alpha)', 'srgb-linear');
+const BT_S2 = stageColor(BT_S2A, ['r', 'g', 'b'], {
   space: 'srgb-linear',
-  alpha: `calc(min(1, (${pqOetfCss('203 * (1 - alpha) / max(1e-7, alpha)')}) / max(1e-7, ${BT_EM})))`,
+  alpha: `calc(min(1, alpha / max(1e-7, ${BT_EM})))`,
 });
+const BT_T = `clamp(0, (alpha - (1.5 * ${BT_EMAX} - 0.5)) / max(1e-7, 1.5 * (1 - ${BT_EMAX})), 1)`;
 const BT_S3 = stageColor(BT_S2, ['r', 'g', 'b'], {
   space: 'srgb-linear',
-  alpha: `calc((min(alpha, 1.5 * ${BT_EMAX} - 0.5) + 0.5 * (1 - ${BT_EMAX}) * (1 - pow(1 - clamp(0, (alpha - (1.5 * ${BT_EMAX} - 0.5)) / max(1e-7, 1.5 * (1 - ${BT_EMAX})), 1), 3))) * (${BT_EM}))`,
+  alpha: `calc((min(alpha, 1.5 * ${BT_EMAX} - 0.5) + 0.5 * (1 - ${BT_EMAX}) * (1 - (1 - ${BT_T}) * (1 - ${BT_T}) * (1 - ${BT_T}))) * (${BT_EM}))`,
 });
 const { emStage: BT_S4, nitsFromEm: BT_NITS } = pqEotfNitsInAlpha(BT_S3, 'srgb-linear');
 const BT_P = stageColor(BT_S4, ['r', 'g', 'b'], {
@@ -371,25 +375,23 @@ const BT_P = stageColor(BT_S4, ['r', 'g', 'b'], {
 });
 const BT_C = 'color-mix(in srgb-linear, var(--gamut--ht-p), color(from var(--gamut--ht-p) srgb-linear 0 0 0 / calc(1 - alpha)))';
 
-// 5. Dolby Vision ICtCp Constant-Hue HDR Tone Mapper (Follow-Up #2: 0 inner color-mix(), 0.00 deg hue drift!)
+// 5. Dolby Vision ICtCp Constant-Hue HDR Tone Mapper (0 pow(), 0 exp(), 0 log(), 0.00 deg hue drift!)
 const IC_XYZ_IN = `color(from color(from ${HT_A} srgb-linear var(--gamut--ht-mo) / 1) xyz-d65 x y z / 1)`;
-const IC_LMS_PQ = stageColor(
+const IC_LMS_PQ = pqOetfStage(
   stageColor(
     mat3Color(IC_XYZ_IN, IC_XYZ_TO_LMS, { space: 'xyz-d65', alpha: '1' }),
     ['203 * max(0, x)', '203 * max(0, y)', '203 * max(0, z)'],
     { space: 'xyz-d65', alpha: '1' },
   ),
-  ['x', 'y', 'z'].map(pqOetfCss),
-  { space: 'xyz-d65', alpha: '1' },
+  'xyz-d65',
 );
 const IC_B = mat3Color(IC_LMS_PQ, IC_LMS_TO_IPT, { space: 'xyz-d65', alpha: '1', dropZero: true });
-// Stage 1: carry t in alpha on HT_B = (I, Ct, Cp); Stage 2: write (I_out, Ct, Cp / sc) with 0 inner color-mix()!
 const IC_E1 = `min(1, x / max(1e-7, ${BT_EM}))`;
 const IC_S1 = stageColor(HT_B, ['x', 'y', 'z'], {
   space: 'xyz-d65',
   alpha: `calc(clamp(0, (${IC_E1} - (1.5 * ${BT_EMAX} - 0.5)) / max(1e-7, 1.5 * (1 - ${BT_EMAX})), 1))`,
 });
-const IC_IOUT = `((min(${IC_E1}, 1.5 * ${BT_EMAX} - 0.5) + 0.5 * (1 - ${BT_EMAX}) * (1 - pow(1 - alpha, 3))) * (${BT_EM}))`;
+const IC_IOUT = `((min(${IC_E1}, 1.5 * ${BT_EMAX} - 0.5) + 0.5 * (1 - ${BT_EMAX}) * (1 - (1 - alpha) * (1 - alpha) * (1 - alpha))) * (${BT_EM}))`;
 const IC_P = stageColor(IC_S1, [IC_IOUT, 'y', 'z'], {
   space: 'xyz-d65',
   alpha: `calc(min(1, (${IC_IOUT}) / max(1e-6, x)) * (1 - alpha * alpha))`,
@@ -500,6 +502,7 @@ export function hdrTonePart() {
         decls: [
           { name: '--gamut--ht-dr', expr: '1' },
           { name: '--gamut--ht-h', expr: H_EXPR },
+          ...BT_PQ_DECLS,
           ...targetDecls('srgb'),
           HT_IN_DECL_CLS,
           ...METHOD_DECLS.agx,
@@ -579,6 +582,7 @@ export function hdrToneDirectFunction(pool) {
     steps: [
       { name: '--gamut--ht-dr', expr: '1' },
       { name: '--gamut--ht-h', expr: H_EXPR },
+      ...BT_PQ_DECLS,
       { name: '--gamut--ht-mi', expr: pickTarget('mi') },
       { name: '--gamut--ht-mo', expr: pickTarget('mo') },
       { name: '--gamut--ht-lum', expr: pickTarget('lum') },

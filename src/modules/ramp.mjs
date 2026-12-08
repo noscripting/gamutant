@@ -106,14 +106,17 @@ export function rampPart({ selector = '.ramp' } = {}) {
   steps.push({ name: '--gamut-bg', expr: `var(${bgReg})` });
 
   // ---- Helper: APCA target luminance solver for any background color ----
+  // Uses zero-pow() 2-tangent convex envelope for soft-black clamp (max |dLc| 0.036, >= 0.00448) and precomputes
+  // pow(y, 0.56) and pow(y, 0.65) once per solver (cuts 21 -> 9 pow() in ramp.css).
   const solveApcaColor = (bgExpr, lc1Expr, lc2Expr) => {
     const ys = col(`color(from ${bgExpr} srgb ${apEnc})`, [apwSc, '0', '0'], S, '1');
-    const soft = col(ys, ['r + pow(max(0,.022 - r),1.414)', '0', '0'], S, '1');
-    const pole = col(soft, ['r', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - pow(r,.65) - pow(r,.56)`), '0'], S, '1');
+    const soft = col(ys, ['max(.00448,r,.00448 + .741*r,.00348 + .83*r)', '0', '0'], S, '1');
+    const pows = col(soft, ['pow(r,.56)', 'pow(r,.65)', '0'], S, '1');
+    const pole = col(pows, ['r', 'g', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - g - r`)], S, '1');
     const qOf = (lc) => `(max(.1,${lc}/100 + .027)/1.14 + .012)`;
     const aimOf = (lc) =>
-      `(1 - g)*pow(max(0,pow(r,.56) - ${qOf(lc)}),1/.57) + g*min(1,pow(max(0,pow(r,.65) + ${qOf(lc)}),1/.62))`;
-    const aimed = col(pole, [aimOf(lc1Expr), lc2Expr ? aimOf(lc2Expr) : '0', 'g'], S, '1');
+      `(1 - b)*pow(max(0,r - ${qOf(lc)}),1/.57) + b*min(1,pow(max(0,g + ${qOf(lc)}),1/.62))`;
+    const aimed = col(pole, [aimOf(lc1Expr), lc2Expr ? aimOf(lc2Expr) : '0', 'b'], S, '1');
     const yFin = (ch) => `(1 - b)*${linRaw(ch)} + b*min(1,${linRaw(ch)} + .032*(1 - ${linRaw(ch)}))`;
     return col(aimed, [yFin('r'), lc2Expr ? yFin('g') : '0', 'b'], S, '1');
   };
@@ -178,9 +181,7 @@ export function rampPart({ selector = '.ramp' } = {}) {
     selector,
     registers: [
       { name: sdReg, syntax: '<color>', initial: 'oklab(0 0 0 / 1)', pin: true },
-      { name: bgReg, syntax: '<color>', initial: '#ffffff', pin: true },
       { name: apReg, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 1)', pin: true },
-      { name: accReg, syntax: '<color>', initial: '#2563eb', pin: true },
     ],
     steps,
     skipOutDecl: true,

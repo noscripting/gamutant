@@ -161,14 +161,15 @@ function deltaEIr({ useFn = false } = {}) {
   const p2 = `lab(from ${B} l a b / 1)`;
   const cm = `color-mix(in lab, lab(from ${v('p1')} l hypot(a, b) 0 / 1), lab(from ${v('p2')} l hypot(a, b) 0 / 1))`;
   const gExpr = `lab(from ${cm} calc(1.5 - .5 / sqrt(1 + exp(7 * log(25 / max(.002, a))))) 0 calc(1 + .015 * (l - 50) * (l - 50) / sqrt(20 + (l - 50) * (l - 50))) / 1)`;
-  const glExpr = `lab(from ${v('g')} l none none / 1)`;
+  const gRef = `var(${pre}g, black)`;
+  const glExpr = `lab(from ${gRef} l none none / 1)`;
   const primeOf = (pv) => {
     const m = `color-mix(in lab, lab(from ${pv} none a b / 1), ${v('gl')})`;
     return `lch(from lab(from ${m} 50 calc(1000 * l * a) calc(1000 * b) / 1) 50 calc(c / 1000) h / 1)`;
   };
   const diffLab = `color-mix(in lab, lab(from ${v('p2')} calc(l / 2) a b / 1), lab(from ${v('p1')} calc(50 - l / 2) calc(-1 * a) calc(-1 * b) / 1))`;
   const dlExpr = `lab(from ${diffLab} 0 calc(4 * (l - 25)) hypot(2 * (l - 25), a, b) / 1)`;
-  const tlExpr = `lab(from color-mix(in lab, lab(from ${v('dl')} none a none / 1), lab(from ${v('g')} b none none / 1)) 0 calc(a / l) none / 1)`;
+  const tlExpr = `lab(from color-mix(in lab, lab(from ${v('dl')} none a none / 1), lab(from ${gRef} b none none / 1)) 0 calc(a / l) none / 1)`;
   const ccMix = `color-mix(in lch, lch(from ${v('q1')} calc(c / 4) none 0 / 1), lch(from ${v('q2')} none c 0 / 1))`;
   const c1 = '(4 * l)';
   const sc = '(1 + .09 * l + .0225 * a)';
@@ -279,7 +280,7 @@ function contrastScoreIr({ useFn = false } = {}) {
   const fgLin = `color(from ${FG} srgb-linear ${v('in')})`;
   const bgLin = `color(from ${BG} srgb-linear ${v('in')})`;
   const ywExpr = `color-mix(in srgb-linear, color(from ${v('fg')} srgb-linear ${v('yw0')} none 0 / 1), color(from ${v('bg')} srgb-linear none ${v('yw0')} 0 / 1))`;
-  const softCh = (ch) => `(${ch} + max(0, ${APCA_SOFT_CLAMP.threshold} - ${ch}) * (1.198 * sqrt(max(0, ${APCA_SOFT_CLAMP.threshold} - ${ch})) + 0.0285))`;
+  const softCh = (ch) => `max(0.00448, ${ch}, 0.00448 + 0.741 * ${ch}, 0.00348 + 0.83 * ${ch})`;
   const scaledSrgb = (src) => `color(from ${src} srgb clamp(0, 1055 * r - 0.055, 1054.945) clamp(0, 1055 * g - 0.055, 1054.945) clamp(0, 1055 * b - 0.055, 1054.945) / 1)`;
   const yaFg = `color(from ${scaledSrgb(v('fg'))} srgb-linear ${v('ya0')} none 0 / 1)`;
   const yaBg = `color(from ${scaledSrgb(v('bg'))} srgb-linear none ${v('ya0')} 0 / 1)`;

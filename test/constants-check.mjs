@@ -122,6 +122,18 @@ for (const [id, prof] of Object.entries(PRESS_PROFILES)) {
     REF.push([`Press ${id} YN Minv (2-sig), row ${i + 1}`, r.map((x) => +x.toPrecision(2))]);
   });
 }
+// Hardware xyz-d50 -> oklab 3-lane cbrt() matrices derived from Color.js Bradford D65->D50 and OkLab M1^-1 / M2^-1 (.gamut-soft-proof)
+{
+  const brad65to50 = [0, 1, 2].map((k) => new Color('xyz-d65', [0, 1, 2].map((j) => +(j === k))).to('xyz-d50').coords);
+  const bradM = [0, 1, 2].map((i) => [0, 1, 2].map((j) => brad65to50[j][i]));
+  const okM1Inv = inv(XYZ_TO_LMS_OK);
+  const okM1Inv8 = camMmul(okM1Inv, bradM).map((r) => r.map((v) => 0.125 * v));
+  okM1Inv8.forEach((r, i) => REF.push([`OkLab 0.125 * M1^-1 * Bradford(D65->D50), row ${i + 1}`, r]));
+  const okM2Inv2 = inv(LMS_TO_OK).map((r) => r.map((v) => 2 * v));
+  REF.push(['OkLab -> Lab L* (0.001 * 116 * 2 * M2^-1 row 2)', okM2Inv2[1].map((v) => 0.116 * v)]);
+  REF.push(['OkLab -> Lab a* (500 * 2 * (M2^-1 row 1 - row 2))', [0, 1, 2].map((j) => 500 * (okM2Inv2[0][j] - okM2Inv2[1][j]))]);
+  REF.push(['OkLab -> Lab b* (200 * 2 * (M2^-1 row 2 - row 3))', [0, 1, 2].map((j) => 200 * (okM2Inv2[1][j] - okM2Inv2[2][j]))]);
+}
 // Machado 2009 opponent-channel Daltonization error projection matrices E_proj * (I - M_cvd) (.gamut-daltonize)
 for (const [kind, mat] of Object.entries(DALTONIZE_DELTA)) {
   mat.forEach((r, i) => REF.push([`Daltonize ${kind} delta, row ${i + 1}`, r]));

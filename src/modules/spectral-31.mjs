@@ -382,90 +382,51 @@ function illDecls(spd, uvPower, lmsW) {
   return decls;
 }
 
-// 1-pow zero-exp/zero-log Planckian blackbody SPD:
-//   E = pow(1 + 1000/(1024*T), 1024) ≈ exp(1000/T), e5 = pow(E, -25.693) ≈ exp(-C560/T),
-//   S(nm) = (560/nm)^5 / (pow(E, (C2/nm - C560)/1000) - e5)  (f32 max err 0.33/255 across 1500..25000 K!)
-function planckBandExpr(nm, eVar, e5Var) {
-  if (nm === 560) return `(1/(1 - ${e5Var}))`;
-  const s5 = fmt((560 / nm) ** 5, 4);
-  const d = fmt((C2 / nm - C560) / 1000, 4);
-  return `(${s5}/(pow(${eVar},${d}) - ${e5Var}))`;
+// Zero-pow/zero-exp/zero-log [2/2] Pade Planckian blackbody SPD (3-lane SIMD color() + nested alpha e5):
+//   u = 1000 / clamp(1500, T, 25000) in [0.04, 0.6667], z = d*u/16 in [-0.214, 0.428],
+//   exp(d*u) ≈ ((12 + z*(6 + z)) / (12 + z*(-6 + z)))^16 (max rel err 3.2e-4),
+//   e5 = exp(-C560/T) ≈ ((12 + za*(-6 + za)) / (12 + za*(6 + za)))^32 carried in nested alpha (full f32 in all 3!).
+function kelvinIllDecls() {
+  const uVar = `var(${PN('u')},.15385)`;
+  const colA = (src, tpl) => `color(from ${src} srgb-linear ${tpl})`;
+  const bankSpd = (k) => {
+    const i0 = 3 * k;
+    const zLanes = [0, 1, 2].map((j) => {
+      const idx = i0 + j;
+      if (idx >= 31) return '0';
+      const nm = SPECTRAL_31_WL[idx];
+      if (nm === 560) return '0';
+      const d16 = fmt((C2 / nm - C560) / 16000, 4);
+      return `calc(${d16}*${uVar})`;
+    });
+    const zCol = `color(srgb-linear ${zLanes.join(' ')}/calc(${fmt(C560 / 32000, 4)}*${uVar}))`;
+    const expCol = colA(colA(colA(zCol, VF('pd')), VF('p4a')), VF('p8'));
+    const outLanes = [0, 1, 2].map((j) => {
+      const idx = i0 + j;
+      if (idx >= 31) return '0';
+      const nm = SPECTRAL_31_WL[idx];
+      const ch = 'rgb'[j];
+      if (nm === 560) return 'calc(1/(1 - alpha))';
+      const s5 = fmt((560 / nm) ** 5, 4);
+      return `calc(${s5}/(${ch} - alpha))`;
+    });
+    return col(expCol, outLanes[0], outLanes[1], outLanes[2]);
+  };
+  return [
+    { name: PN('u'), expr: 'calc(1000/clamp(1500,var(--gamut-kelvin,6500),25000))' },
+    { name: PN('pd'), expr: 'calc((12 + r*(6 + r))/(12 + r*(-6 + r))) calc((12 + g*(6 + g))/(12 + g*(-6 + g))) calc((12 + b*(6 + b))/(12 + b*(-6 + b)))/calc((12 + alpha*(-6 + alpha))/(12 + alpha*(6 + alpha)))' },
+    { name: PN('p4a'), expr: 'calc(r*r*r*r) calc(g*g*g*g) calc(b*b*b*b)/calc(alpha*alpha*alpha*alpha)' },
+    { name: PN('p8'), expr: 'calc(r*r*r*r) calc(g*g*g*g) calc(b*b*b*b)/calc(alpha*alpha*alpha*alpha*alpha*alpha*alpha*alpha)' },
+    ...Array.from({ length: 11 }, (_, k) => ({ name: PN(`k${k}`), expr: bankSpd(k) })),
+    ...Array.from({ length: 11 }, (_, k) => ({ name: PN(`f${k}`), expr: mulVec(V(`r${k}`), VF(`k${k}`, 'red')) })),
+    { name: PN('lw'), expr: sum11(Array.from({ length: 11 }, (_, k) => colT(VF(`k${k}`, 'red'), VF(`c${k}`)))) },
+  ];
 }
-
-// Exact 5-knot quadrature weights for Planck white-point LMS_w(T) (max rel err 0.025% across 1500..25000 K)
-const PLANCK_LW_KNOTS = [430, 480, 540, 590, 640];
-const PLANCK_LW_WEIGHTS = (() => {
-  const Ts = [1500, 1800, 2200, 2856, 3500, 4500, 6500, 9000, 12000, 18000, 25000];
-  const bv = (nm, T) => {
-    const E = (1 + 1000 / (1024 * T)) ** 1024, e5 = E ** -25.693;
-    return nm === 560 ? 1 / (1 - e5) : ((560 / nm) ** 5) / (E ** ((C2 / nm - C560) / 1000) - e5);
-  };
-  const solve = (A, y) => {
-    const n = A[0].length;
-    const M = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
-    const rhs = Array.from({ length: n }, (_, i) => A.reduce((s, r, k) => s + r[i] * y[k], 0));
-    for (let i = 0; i < n; i++) {
-      let p = i; for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
-      [M[i], M[p]] = [M[p], M[i]]; [rhs[i], rhs[p]] = [rhs[p], rhs[i]];
-      const d = M[i][i];
-      for (let j = i; j < n; j++) M[i][j] /= d; rhs[i] /= d;
-      for (let r = 0; r < n; r++) if (r !== i) { const f = M[r][i]; for (let j = i; j < n; j++) M[r][j] -= f * M[i][j]; rhs[r] -= f * rhs[i]; }
-    }
-    return rhs;
-  };
-  const A = Ts.map((T) => PLANCK_LW_KNOTS.map((nm) => bv(nm, T)));
-  return [0, 1, 2].map((c) => {
-    const y = Ts.map((T) => SPECTRAL_31_WL.reduce((s, nm, i) => s + bv(nm, T) * CMF_B[i][c], 0));
-    return solve(A.map((r, k) => r.map((v) => v / y[k])), y.map(() => 1));
-  });
-})();
 
 const STATIC_ILL_LMS = SPECTRAL_31_ILLUMINANT_IDS.map((id) => {
   const spd = SPECTRAL_31_ILLUMINANTS[id];
   return [0, 1, 2].map((c) => SPECTRAL_31_WL.reduce((s, _, i) => s + spd[i] * CMF_B[i][c], 0));
 });
-
-// Unified 8-illuminant (7 CIE + continuous Kelvin) SPD table + analytic LMS_w driven by binary weights w0..w7
-function unifiedIllDecls() {
-  const eVar = `var(${PN('e')},1)`, e5Var = `var(${PN('e5')},0)`;
-  const spds = SPECTRAL_31_ILLUMINANT_IDS.map((id) => SPECTRAL_31_ILLUMINANTS[id]);
-  const uvs = SPECTRAL_31_ILLUMINANT_IDS.map((id) => SPECTRAL_31_UV[id]);
-  const W = (j) => `var(${PN(`w${j}`)},0)`;
-  const bandExpr = (idx) => {
-    const terms = spds.map((s, j) => `${W(j)}*${fmt(s[idx], 3)}`);
-    terms.push(`${W(7)}*${planckBandExpr(SPECTRAL_31_WL[idx], eVar, e5Var)}`);
-    return `(${terms.join(' + ')})`;
-  };
-  const kpDecls = PLANCK_LW_KNOTS.map((nm, j) => ({ name: PN(`k${j}`), expr: `calc(${planckBandExpr(nm, eVar, e5Var)})` }));
-  const lwChan = (c) => {
-    const staticTerms = STATIC_ILL_LMS.map((l, j) => `${W(j)}*${fmt(l[c], 4)}`);
-    const kSum = dotExpr(PLANCK_LW_WEIGHTS[c], PLANCK_LW_KNOTS.map((_, j) => `var(${PN(`k${j}`)},0)`), 4).replace(/^calc\(/, '(');
-    return `calc(${staticTerms.join(' + ')} + ${W(7)}*${kSum})`;
-  };
-  const decls = [
-    { name: PN('e'), expr: 'pow(1 + 1000/(1024*clamp(1500,var(--gamut-kelvin,6500),25000)),1024)' },
-    { name: PN('e5'), expr: `pow(${eVar},-25.693)` },
-    ...kpDecls,
-    { name: PN('id'), expr: `calc(var(${PN('b0')},0) + var(${PN('b1')},0) + var(${PN('b2')},0))` },
-    { name: PN('w0'), expr: `max(0,1 - ${V('id')})` },
-    ...Array.from({ length: 7 }, (_, j) => ({
-      name: PN(`w${j + 1}`),
-      expr: `max(0,1 - abs(${V('id')} - ${j + 1}))`,
-    })),
-  ];
-  for (let k = 0; k < 11; k++) {
-    const i0 = 3 * k;
-    const lanes = k < 10
-      ? [`calc(r*${bandExpr(i0)})`, `calc(g*${bandExpr(i0 + 1)})`, `calc(b*${bandExpr(i0 + 2)})`]
-      : [`calc(r*${bandExpr(30)})`, '0', '0'];
-    decls.push({ name: PN(`i${k}`), expr: lanes.join(' ') });
-  }
-  const uvTerms = uvs.map((v, j) => `${W(j)}*${fmt(v, 3)}`);
-  uvTerms.push(`${W(7)}*(1 - ${e5Var})*${planckBandExpr(365, eVar, e5Var)}`);
-  decls.push({ name: PN('uv'), expr: `calc(${uvTerms.join(' + ')})` });
-  decls.push({ name: PN('lw'), expr: `color(srgb-linear ${lwChan(0)} ${lwChan(1)} ${lwChan(2)}/1)` });
-  return decls;
-}
 
 // Shared basis template for bank k (emitted ONCE, shared by primary u0..u10 and secondary v0..v10!)
 function basisBankTpl(k) {
@@ -583,6 +544,7 @@ export function spectral31Part() {
   const helperDecls = [
     { name: PN('ng'), expr: 'calc(-1*r) calc(-1*g) calc(-1*b)' },
     { name: PN('sq'), expr: 'calc(r*r) calc(g*g) calc(b*b)' },
+    { name: PN('p4'), expr: 'calc(r*r*r*r) calc(g*g*g*g) calc(b*b*b*b)' },
     { name: PN('ns'), expr: 'calc(-1*r*r) calc(-1*g*g) calc(-1*b*b)' },
     { name: PN('x2'), expr: 'calc(2*r) calc(2*g) calc(2*b)' },
     { name: PN('cl'), expr: 'clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)' },
@@ -590,8 +552,8 @@ export function spectral31Part() {
     { name: PN('m'), expr: 'color(srgb-linear var(--gamut-metamer-1,var(--gamut-metamer,0)) var(--gamut-metamer-2,0) var(--gamut-metamer-3,0)/1)' },
     { name: PN('in'), expr: col('var(--gamut--s3-in)', 'r', 'g', 'b') },
     { name: PN('in2'), expr: col('var(--gamut-glaze,var(--gamut-pigment-2,#2f42c5))', 'r', 'g', 'b') },
-    // Unified 8-illuminant SPD + analytic LMS_w (d65, a, d50, fl2, fl11, led-b1, sodium-hps, continuous kelvin)
-    ...unifiedIllDecls(),
+    // Fast direct D65 illuminant default (0 pow(), 0 weight blending on default elements!)
+    ...illDecls(SPECTRAL_31_ILLUMINANTS.d65, SPECTRAL_31_UV.d65, STATIC_ILL_LMS[0]),
     ...cmfDecls,
     // Shared basis templates bk0..bk10 (emitted ONCE, reused by u0..u10 and v0..v10!)
     ...Array.from({ length: 11 }, (_, k) => ({
@@ -678,7 +640,6 @@ export function spectral31Part() {
     { name: PN('gp'), expr: `${glazePLane('r')} ${glazePLane('g')} ${glazePLane('b')}` },
     { name: PN('gt'), expr: `${glazeT2Lane('r')} ${glazeT2Lane('g')} ${glazeT2Lane('b')}` },
     { name: PN('ig'), expr: `${invGLane('r')} ${invGLane('g')} ${invGLane('b')}` },
-    // h2 = 1/r (2x scaled so mulHalf(t_k, q_k) = 0.5 * T^2 * (2 / (1/g - p)) = T^2 / (1/g - p) directly, dropping 11 colT(...,x2)!)
     { name: PN('h2'), expr: 'calc(1/r) calc(1/g) calc(1/b)' },
     ...Array.from({ length: 11 }, (_, k) => ({
       name: PN(`g${k}`),
@@ -710,21 +671,22 @@ export function spectral31Part() {
   ];
 
   const baseSel = '.spectral-31,.metamer,.spectral-km,.spectral-glaze,.spectral-thin-film,.spectral-fluoresce';
+  const kelvinDecls = kelvinIllDecls();
 
-  // Binary 3-bit @container illuminant dispatch (3 @container rules cover all 8 core illuminants: d65..kelvin!)
-  //   0=d65, 1=a, 2=d50, 3=fl2, 4=fl11, 5=led-b1/ledb1, 6=sodium-hps/hps, 7=kelvin
+  // Direct per-illuminant @container dispatch (zero runtime overhead on default D65 elements!)
   const illContainerBlocks = [
+    ...SPECTRAL_31_ILLUMINANT_IDS.map((id, idx) => ({ id, idx })).filter(({ id }) => id !== 'd65').map(({ id, idx }) => {
+      const cond = id === 'led-b1' ? 'style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1)'
+        : id === 'sodium-hps' ? 'style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps)'
+          : `style(--gamut-illuminant:${id})`;
+      return {
+        at: `@container ${cond}`,
+        rules: [{ selector: baseSel, decls: illDecls(SPECTRAL_31_ILLUMINANTS[id], SPECTRAL_31_UV[id], STATIC_ILL_LMS[idx]) }],
+      };
+    }),
     {
-      at: '@container style(--gamut-illuminant:a) or style(--gamut-illuminant:fl2) or style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1) or style(--gamut-illuminant:kelvin)',
-      rules: [{ selector: baseSel, decls: [{ name: PN('b0'), expr: '1' }] }],
-    },
-    {
-      at: '@container style(--gamut-illuminant:d50) or style(--gamut-illuminant:fl2) or style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps) or style(--gamut-illuminant:kelvin)',
-      rules: [{ selector: baseSel, decls: [{ name: PN('b1'), expr: '2' }] }],
-    },
-    {
-      at: '@container style(--gamut-illuminant:fl11) or style(--gamut-illuminant:led-b1) or style(--gamut-illuminant:ledb1) or style(--gamut-illuminant:sodium-hps) or style(--gamut-illuminant:hps) or style(--gamut-illuminant:kelvin)',
-      rules: [{ selector: baseSel, decls: [{ name: PN('b2'), expr: '4' }] }],
+      at: '@container style(--gamut-illuminant:kelvin)',
+      rules: [{ selector: baseSel, decls: kelvinDecls }],
     },
   ];
 
@@ -734,9 +696,12 @@ export function spectral31Part() {
       const sel = id === 'led-b1' ? '.illuminant-led-b1,.illuminant-ledb1'
         : id === 'sodium-hps' ? '.illuminant-sodium-hps,.illuminant-hps'
           : `.illuminant-${id}`;
-      return { selector: sel, decls: [{ name: '--gamut-illuminant', expr: id }, { name: PN('id'), expr: String(idx) }] };
+      return {
+        selector: sel,
+        decls: [{ name: '--gamut-illuminant', expr: id }, ...illDecls(SPECTRAL_31_ILLUMINANTS[id], SPECTRAL_31_UV[id], STATIC_ILL_LMS[idx])],
+      };
     }),
-    { selector: '.illuminant-kelvin,.spectral-kelvin', decls: [{ name: '--gamut-illuminant', expr: 'kelvin' }, { name: PN('id'), expr: '7' }] },
+    { selector: '.illuminant-kelvin,.spectral-kelvin', decls: [{ name: '--gamut-illuminant', expr: 'kelvin' }, ...kelvinDecls] },
   ];
 
   coreCache = `${noneHueGuardCss(baseSel, { prop: '--gamut--s3-in', src: 'var(--gamut-substrate,var(--gamut-pigment-1,var(--gamut-in,#808080)))', prefix: '--gamut--s3q-' })}\n${compileFamilyClass({
@@ -892,9 +857,10 @@ let fluoresceCache;
 export function spectralFluorescePart() {
   if (fluoresceCache) return fluoresceCache;
   const qy = 'clamp(0,var(--gamut-quantum-yield,.85),3)';
-  // Zero-exp Gaussian exp(-0.5*z^2) ≈ pow(1 + z^2/1024, -512) (f32 max err 0.18/255, 1 colT per bank!)
-  const gLane = (c) => `pow(1 + ${c}*${c}/1024,-512)`;
-  const evalGauss = (zCol) => colT(zCol, 'var(--gamut--fl-g,0)');
+  // Zero-pow/zero-exp Gaussian exp(-0.5*z^2) via [2/2] Pade^16 (max err 4.5e-7, 0 pow()!)
+  const gT = (c) => `min(1.25,.03125*${c}*${c})`;
+  const gPd = (c) => `calc((12 + ${c}*(-6 + ${c}))/(12 + ${c}*(6 + ${c})))`;
+  const evalGauss = (zCol) => colT(colT(colT(colT(zCol, 'var(--gamut--fl-t,0)'), 'var(--gamut--fl-g,0)'), VF('p4')), VF('p4'));
 
   const exBank = (k) => {
     const i0 = 3 * k;
@@ -935,7 +901,8 @@ export function spectralFluorescePart() {
       {
         selector: '.spectral-fluoresce',
         decls: [
-          { name: '--gamut--fl-g', expr: `${gLane('r')} ${gLane('g')} ${gLane('b')}` },
+          { name: '--gamut--fl-t', expr: `${gT('r')} ${gT('g')} ${gT('b')}` },
+          { name: '--gamut--fl-g', expr: `${gPd('r')} ${gPd('g')} ${gPd('b')}` },
           { name: '--gamut--fl-x', expr: 'color(srgb-linear var(--gamut-ex-nm,395) calc(1/clamp(10,var(--gamut-ex-bw,35),120)) 0/1)' },
           { name: '--gamut--fl-m', expr: 'color(srgb-linear var(--gamut-em-nm,525) calc(1/clamp(10,var(--gamut-em-bw,28),120)) 0/1)' },
           { name: '--gamut--fl-ex', expr: exReg },

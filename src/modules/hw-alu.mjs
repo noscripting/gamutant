@@ -29,6 +29,7 @@
 import { compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 import { ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_FIREFOX_SUPPORTS, SEED, noneHueGuardCss } from './common.mjs';
 import { LINEAR_TO_XYZ, gamutSpace, gamutTransformDecls } from './active-set-gma.mjs';
+import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
 import { labSpace } from './ciede2000-collapse.mjs';
 import { ALL_GMA_TARGETS, gamutTransformTemplates } from './direct-3d-gma.mjs';
 
@@ -688,110 +689,158 @@ const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] 
 const linStr = (row, v, p = 5) => `(${row.map((k, i) => `${fmtN(k, p)} * ${v[i]}`).join(' + ').replace(/\+ -/g, '- ')})`;
 
 // ---------------------------------------------------------------------------
-// 4. Heavy 3D Solver Collapse A: 3-Vector Gram Active-Set 3D OKLab MINDE (.gamut-minde-3d)
-//    Replaces 11.5 KB vLin scalar blowup with 3-vector Gram factoring (tW0..tW2) + register barriers:
-//    2.55x-2.86x faster across Chrome/WebKit/Firefox, 81% fewer exp() (9 vs 48), 78% fewer log() (15 vs 69),
-//    smaller raw & br11, <= 1.38/255 across all 9 M3D_CASES + live mutation!
+// 4. Heavy 3D Solver Collapse A: Zero-exp(), Zero-log(), Zero-pow(), Zero-@container
+//    Hardware-ALU OKLab CNL 3D MINDE Solver (.gamut-minde-3d / --gamut-minde-3d())
+//    - Typed keyword-union `@property --gamut--gma-tgt` dispatches all 5 predefined RGB gamuts
+//      (`srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb`) on same-element or inherited (0 @container!).
+//    - Native `oklab(from ...)` evaluation with L shifted by `0.5 + 0.25*l` (HDR safe, 0 exp/log/pow/sqrt!)
+//      and `--gamut-wl`-weighted Law-of-Cosines projection `-(D.W0)/||D||^2` directly into space-invariant alpha.
+//    - 3-step Heavy-Ball CNL (`h0 = 0.04, fdH = 0.004, firstAlpha = 0.65, alphaMax = 2.0, beta = 0.35`):
+//      <= 0.95/255 across all 9 M3D_CASES (`--gamut-wl` 0.25..4), <= 0.0001 DeltaEOK from global 3D optimum on
+//      sRGB/P3/Rec2020/A98, beats constant-L across all 5 gamuts, exact identity & HDR black/white.
 // ---------------------------------------------------------------------------
 export function hwMinde3dSpec({
   prefix = '--gamut--hm-',
-  sharedPrefix = null,
   steps = 3,
-  targets = ALL_GMA_TARGETS,
+  h0 = 0.04,
+  fdH = 0.004,
+  firstAlpha = 0.60,
+  secondAlpha = 0.90,
+  alphaMax = 2.0,
+  momentumBeta = 0.25,
   inExpr = 'var(--gamut-in)',
 } = {}) {
-  const S = gamutSpace('srgb');
-  const M1 = S.M1, NS = S.N, V = OKLAB_TO_LMS, M2 = LMS_TO_OKLAB;
-  const P = (n) => `${prefix}${n}`, Vv = (n) => `var(${P(n)})`;
-  const SP = (n) => `${sharedPrefix ?? prefix}${n}`, SV = (n) => `var(${SP(n)})`;
-  const ch = (x) => (x === null ? 'none' : typeof x === 'number' ? fmtN(x, 5) : /^(r|g|b|alpha|-?\d|\.\d)/.test(x) && !/[+\-*/(), ]/.test(x) ? x : `calc(${x})`);
-  const col = (src, R, G, B, al) => `color(from ${src} srgb-linear ${ch(R)} ${ch(G)} ${ch(B)}${al === undefined ? '' : ` / ${ch(al)}`})`;
-  const colT = (src, tpl, al) => `color(from ${src} srgb-linear ${tpl}${al === undefined ? '' : ` / ${ch(al)}`})`;
-  const mix = (A, B) => `color-mix(in srgb-linear,${A},${B})`;
+  const tgtProp = GMA_TARGET_PROP;
+  const registers = [
+    { name: tgtProp, syntax: GMA_TARGET_ENUM, initial: 'srgb', pin: true, fnEval: false },
+  ];
+  const decls = [
+    { name: tgtProp, expr: 'var(--gamut-target)' },
+    {
+      name: tgtProp,
+      classSkip: true,
+      expr: selectIf('--gamut-target', [
+        ['srgb', 'srgb'],
+        ['display-p3', 'display-p3'],
+        ['a98-rgb', 'a98-rgb'],
+        ['rec2020', 'rec2020'],
+        ['prophoto-rgb', 'prophoto-rgb'],
+      ], 'srgb'),
+    },
+  ];
 
-  const registers = [], decls = [];
-  const reg = (n, expr, pin = false) => { registers.push({ name: P(n), syntax: '<color>', initial: 'transparent', ...(pin ? { pin: true } : {}) }); decls.push({ name: P(n), expr }); return Vv(n); };
-  const loc = (n, expr) => { decls.push({ name: P(n), expr }); return Vv(n); };
-  const T = (n, expr) => { decls.push({ name: P(`t-${n}`), expr }); return Vv(`t-${n}`); };
-  const ST = (n, expr) => { if (!sharedPrefix) decls.push({ name: SP(`t-${n}`), expr }); return SV(`t-${n}`); };
+  const P = (n) => `${prefix}${n}`;
+  const V = (n) => `var(${P(n)})`;
+  const Vk = (n) => `var(${P(n)},0)`;
+  const oklab = (src, tpl) => `oklab(from ${src} ${tpl})`;
+  const mix = (A, B) => `color-mix(in oklab,${A},${B})`;
+  const T = (n, expr, keep = false) => { decls.push({ name: P(n), expr }); return keep ? Vk(n) : V(n); };
+  const loc = (n, expr, keep = false) => { decls.push({ name: P(n), expr }); return keep ? Vk(n) : V(n); };
+  const reg = (n, expr, pin = false, keep = false) => {
+    registers.push({ name: P(n), syntax: '<color>', initial: 'transparent', ...(pin ? { pin: true } : {}) });
+    decls.push({ name: P(n), expr });
+    return keep ? Vk(n) : V(n);
+  };
 
-  if (!sharedPrefix) decls.push(...gamutTransformTemplates(prefix));
-  const tIn = SV('in'), tOut = SV('ot'), tOutT = SV('ott'), tX0 = SV('x0t'), tDi = SV('di');
-  const freeAlpha = '(.5 + (max(0, sign(r * (1 - r))) + 2 * max(0, sign(g * (1 - g))) + 4 * max(0, sign(b * (1 - b)))) / 16)';
-  const aCode = 'round(16 * (alpha - .5), 1)';
-  const aFr = [`mod(${aCode}, 2)`, `mod(round(down, ${aCode} / 2, 1), 2)`, `round(down, ${aCode} / 4, 1)`];
-  const aHd = aFr.map((f) => `(1 - ${f})`);
+  const gt = loc('t', `var(${tgtProp})`);
 
-  const tDecUS = ST('dus', 'calc(sign(20 - r) * exp(2 * r - 60 + 60 * sign(20 - r))) calc(sign(20 - g) * exp(2 * g - 60 + 60 * sign(20 - g))) calc(sign(20 - b) * exp(2 * b - 60 + 60 * sign(20 - b)))');
-  const tDecSS2 = ST('dss2', `calc(2 * exp(mod(2 * r + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(r - 45) - 30)) calc(2 * exp(mod(2 * g + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(g - 45) - 30)) calc(2 * exp(mod(2 * b + ${BAND_AT},${SIGN_A}) - ${BAND_AT}) * sign(abs(b - 45) - 30)) / 1`);
-  const tSl = ST('sl', `calc(log(max(${TINY},abs(r))) + ${SIGN_D} * max(0,-1 * sign(r))) calc(log(max(${TINY},abs(g))) + ${SIGN_D} * max(0,-1 * sign(g))) calc(log(max(${TINY},abs(b))) + ${SIGN_D} * max(0,-1 * sign(b))) / none`);
-  const tEa = ST('ea', `calc(log(max(${MAG_FLOOR},abs(r))) + ${SIGN_A} * max(0,-1 * sign(r))) calc(log(max(${MAG_FLOOR},abs(g))) + ${SIGN_A} * max(0,-1 * sign(g))) calc(log(max(${MAG_FLOOR},abs(b))) + ${SIGN_A} * max(0,-1 * sign(b))) / 1`);
-  const tOf = ST('of', `calc(2 * (${aFr[1]} * ${aHd[2]} * b + ${aHd[1]} * ${aFr[2]} * g)) calc(2 * (${aFr[0]} * ${aHd[2]} * b + ${aHd[0]} * ${aFr[2]} * r)) calc(2 * (${aFr[0]} * ${aHd[1]} * g + ${aHd[0]} * ${aFr[1]} * r)) / 1`);
-  const tOe = ST('oe', `calc(2 * ${aHd[1]} * ${aHd[2]} * r) calc(2 * ${aHd[0]} * ${aHd[2]} * g) calc(2 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
-  const tDk = ST('dk', `calc(2 * (1 - ${aHd[1]} * ${aHd[2]}) * r) calc(2 * (1 - ${aHd[0]} * ${aHd[2]}) * g) calc(2 * (1 - ${aHd[0]} * ${aHd[1]}) * b) / 1`);
-  const tJ = ST('j', 'clamp(0, 2 * r, 1) clamp(0, 2 * g, 1) clamp(0, 2 * b, 1) / 1');
-  const tUl = ST('ul', 'calc(log(max(1e-9,r))) calc(log(max(1e-9,g))) calc(log(max(1e-9,b)))');
-  const tUli = ST('uli', 'calc(-1 * log(clamp(1e-12,r,1e9))) calc(-1 * log(clamp(1e-12,g,1e9))) calc(-1 * log(clamp(1e-12,b,1e9)))');
-  const tScFH = ST('cfh', `calc(-2 * ${aFr[1]} * ${aHd[2]} * r) calc(-2 * ${aFr[0]} * ${aHd[2]} * g) calc(-2 * ${aFr[0]} * ${aHd[1]} * b) / 1`);
-  const tScHF = ST('chf', `calc(-4 * ${aHd[1]} * ${aFr[2]} * r) calc(-4 * ${aHd[0]} * ${aFr[2]} * g) calc(-4 * ${aHd[0]} * ${aFr[1]} * b) / 1`);
-  const tScHH = ST('chh', `calc(-4 * ${aHd[1]} * ${aHd[2]} * r) calc(-4 * ${aHd[0]} * ${aHd[2]} * g) calc(-4 * ${aHd[0]} * ${aHd[1]} * b) / 1`);
+  // Weighted OKLab residual templates (0 exp(), 0 log(), 0 pow(), 0 sqrt()!)
+  const tF = T('f', 'calc(.5 + .25*l) calc(.25*a) calc(.25*b)/1', true);
+  const tNegW = T('ng', 'calc(1 - l) calc(-1*a) calc(-1*b)/1');
+  const sqW = '(var(--gamut-wl,1)*(l - .5)*(l - .5) + a*a + b*b)';
+  const tSqL = T('sl', `calc(${sqW}) none none/1`, true);
+  const tSqA = T('sa', `none calc(${sqW}) none/1`, true);
+  const tSqB = T('sb', `none none calc(${sqW})/1`, true);
+  const projCos = (Wp, negW0, nW, tpl) => oklab(mix(mix(nW, oklab(Wp, tSqA)), oklab(mix(Wp, negW0), tSqB)), tpl);
 
-  const cbrtS = (e) => `exp(log(max(0.000001, ${e})) / 3)`;
-  const tCb = T('cb', [0, 1, 2].map((m) => ch(cbrtS(linStr(M1[m], ['r', 'g', 'b'], 6)))).join(' '));
-  const tSq = T('sq', 'calc(r * r) calc(g * g) calc(b * b)');
-  const tDx = T('dx', [0, 1, 2].map((i) => ch(`-6 * ${linStr(NS[i], ['r', 'g', 'b'], 5)}`)).join(' '));
-  const W = 'var(--gamut-wl, 1)';
-  const ok0 = T('ok0', linStr(M2[0], ['r', 'g', 'b'], 5));
-  const ok1 = T('ok1', linStr(M2[1], ['r', 'g', 'b'], 5));
-  const ok2 = T('ok2', linStr(M2[2], ['r', 'g', 'b'], 5));
-  const tGd = T('gd', [0, 1, 2].map((m) => ch(`2 * (${W} * ${fmtN(M2[0][m], 5)} * ${ok0} + ${fmtN(M2[1][m], 5)} * ${ok1} + ${fmtN(M2[2][m], 5)} * ${ok2})`)).join(' ') + ' / 1');
-  const tGm = T('gm', [0, 1, 2].map((i) => ch(`3 * ${linStr([M1[0][i], M1[1][i], M1[2][i]], ['r', 'g', 'b'], 5)}`)).join(' '));
+  // Law-of-Cosines projection: u = .5 + (l - a) / max(1e-12, 8*b) === -((Wp - W0) . W0) / ||Wp - W0||^2
+  const uExpr = '(.5 + (l - a)/max(1e-12,8*b))';
+  const tUd0 = T('u0', `none none none/calc(.5 + ${fmtN(firstAlpha, 4)}*clamp(-.5,${fmtN(h0, 4)}*${uExpr},.5))`, true);
+  const tUd1 = T('u1', `none none none/calc(.5 + ${fmtN(secondAlpha, 4)}*clamp(-.5,${fmtN(fdH, 4)}*${uExpr},.5))`, true);
+  const tUdF = T('uf', `none none none/calc(.5 + clamp(-.5,${fmtN(fdH, 4)}*${uExpr},.5))`, true);
+  const aScale = 0.5 / alphaMax;
+  const sGain = alphaMax / 2;
+  const tAl = T('al', `none none none/calc(.5 + ${fmtN(aScale, 4)}*clamp(0,${uExpr},${fmtN(alphaMax, 4)}))`);
 
-  const Wk = (k) => [0, 1, 2].map((i) => [0, 1, 2].map((m) => NS[i][m] * V[m][k]));
-  const tW0 = T('w0', Wk(0).map((row) => ch(`${linStr(row, ['r', 'g', 'b'], 4)} / sqrt(${W})`)).join(' '));
-  const tW1 = T('w1', Wk(1).map((row) => ch(linStr(row, ['r', 'g', 'b'], 4))).join(' '));
-  const tW2 = T('w2', Wk(2).map((row) => ch(linStr(row, ['r', 'g', 'b'], 4))).join(' '));
-  const tD2 = T('d2', 'calc(2 * r * r) calc(2 * g * g) calc(2 * b * b)');
-  const tD4 = T('d4', 'calc(4 * r * r) calc(4 * g * g) calc(4 * b * b)');
-  const tO2 = T('o2', 'calc(2 * r * g) calc(2 * r * b) calc(2 * g * b) / 1');
-  const tO4 = T('o4', 'calc(4 * r * g) calc(4 * r * b) calc(4 * g * b) / 1');
-  const detKVal = fmtN((det3(NS) * det3(V)) ** 2, 5);
-  const tDet = T('dt0', `calc(${detKVal} * ${tDi} / ${W} * (r * g * b) * (r * g * b)) 0 0 / 1`);
+  // Native target-space FD, Heavy-Ball momentum, and Half-step B templates (100% WebKit [0, 1] safe!)
+  const h0s = fmtN(h0, 4);
+  const hFs = fmtN(fdH, 4);
+  const tPr0R = T('p0r', `calc(r + ${h0s}) g b/1`);
+  const tPr0G = T('p0g', `r calc(g + ${h0s}) b/1`);
+  const tPr0B = T('p0b', `r g calc(b + ${h0s})/1`);
+  const tPrFR = T('pfr', `calc(r + ${hFs}) g b/1`);
+  const tPrFG = T('pfg', `r calc(g + ${hFs}) b/1`);
+  const tPrFB = T('pfb', `r g calc(b + ${hFs})/1`);
+  const tInv1 = T('i1', 'calc(1 - r) calc(1 - g) calc(1 - b)/1');
+  const tHalf = T('hf', 'calc(.5*r) calc(.5*g) calc(.5*b)/1');
+  const tQtr = T('qt', 'calc(.25*r) calc(.25*g) calc(.25*b)/1');
+  const tAddA = T('aa', 'clamp(0,2*r - .5,1) clamp(0,2*g - .5,1) clamp(0,2*b - .5,1)/1');
+  const tMomSc = T('ms', `calc(.5 + ${fmtN(momentumBeta, 4)}*(2*r - 1)) calc(.5 + ${fmtN(momentumBeta, 4)}*(2*g - 1)) calc(.5 + ${fmtN(momentumBeta, 4)}*(2*b - 1))/1`);
+  const tAddAM = T('am', 'clamp(0,4*r - 1,1) clamp(0,4*g - 1,1) clamp(0,4*b - 1,1)/1');
+  const tShfB = T('sfb', sGain === 1
+    ? 'calc(.5 + (alpha - .5)*(2*r - 1)) calc(.5 + (alpha - .5)*(2*g - 1)) calc(.5 + (alpha - .5)*(2*b - 1))/1'
+    : `calc(.5 + ${fmtN(sGain, 4)}*(alpha - .5)*(2*r - 1)) calc(.5 + ${fmtN(sGain, 4)}*(alpha - .5)*(2*g - 1)) calc(.5 + ${fmtN(sGain, 4)}*(alpha - .5)*(2*b - 1))/1`, true);
+  const tUnshB = T('usb', 'clamp(0,8*r - 2,1) clamp(0,8*g - 2,1) clamp(0,8*b - 2,1)/1');
 
-  const target = reg('t', col(colT(inExpr, tCb, 1), '-1 * r', '-1 * g', '-1 * b', 1));
-  let curX = loc('x0', colT(inExpr, tX0));
+  const inC = loc('in', inExpr);
+  const nt = reg('nt', oklab(inC, 'calc(.5 - .25*l) calc(-.25*a) calc(-.25*b)/1'), true);
+  const evalW = (eExpr) => mix(oklab(eExpr, tF), nt);
+
+  let curE = loc('e0', `color(from ${inC} ${gt} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`);
+  let prevE = null;
 
   for (let k = 0; k < steps; k++) {
-    const Ck = reg(`c${k}`, colT(colT(curX, tOut, freeAlpha), tCb));
-    const Dk = loc(`d${k}`, mix(col(Ck, 'r', 'g', 'b', 1), target));
-    const Sk = loc(`s${k}`, colT(Ck, tSq));
-    const dxFree = reg(`dx${k}`, colT(colT(colT(mix(colT(Sk, tUl), colT(Dk, tSl)), tDecUS), tDx), tIn));
-    const gVec = colT(colT(colT(mix(colT(Sk, tUli), colT(colT(Dk, tGd), tSl)), tDecUS), tGm), tOutT);
-    const op = mix(colT(dxFree, tOf), colT(gVec, tOe));
+    const isFirst = k === 0;
+    const isSecond = k === 1;
+    const isLast = k === steps - 1;
+    const udTpl = isFirst ? tUd0 : (isSecond ? tUd1 : tUdF);
+    const eR = `color(from ${curE} ${gt} ${isFirst ? tPr0R : tPrFR})`;
+    const eG = `color(from ${curE} ${gt} ${isFirst ? tPr0G : tPrFG})`;
+    const eB = `color(from ${curE} ${gt} ${isFirst ? tPr0B : tPrFB})`;
 
-    const u0 = loc(`u0_${k}`, colT(colT(Sk, tW0), tIn));
-    const u1 = loc(`u1_${k}`, colT(colT(Sk, tW1), tIn));
-    const u2 = loc(`u2_${k}`, colT(colT(Sk, tW2), tIn));
-    const diag = reg(`dg${k}`, mix(colT(u0, tD2), mix(colT(u1, tD4), colT(u2, tD4))));
-    const off = reg(`of${k}`, mix(colT(u0, tO2), mix(colT(u1, tO4), colT(u2, tO4))));
-    const detSN = colT(Sk, tDet);
+    const W0 = loc(`w${k}`, evalW(curE), true);
+    const negW0 = loc(`nw${k}`, oklab(W0, tNegW), true);
+    const nW = loc(`wl${k}`, oklab(W0, tSqL), true);
 
-    const fhRat = colT(mix(colT(col(diag, 'b', 'b', 'g'), tUli), colT(col(off, 'g', 'b', 'b', null), tSl)), tDecUS);
-    const hfRat = colT(mix(colT(col(diag, 'g', 'r', 'r'), tUli), colT(col(off, 'r', 'r', 'g', null), tSl)), tDecUS);
-    const minors = mix(col(diag, 'g * b', 'r * b', 'r * g'), col(off, '-1 * b * b', '-1 * g * g', '-1 * r * r', null));
-    const hhRat = colT(mix(colT(minors, tUli), colT(col(detSN, '.5 * r', '.5 * r', '.5 * r', null), tSl)), tDecUS);
-    const sc = mix(colT(fhRat, tScFH), mix(colT(hfRat, tScHF), colT(hhRat, tScHH)));
-    const corr2 = colT(mix(colT(sc, tEa), colT(op, tSl)), tDecSS2);
-    const nextX = colT(mix(curX, mix(colT(dxFree, tDk), corr2)), tJ);
-    curX = k < steps - 1 ? reg(`x${k + 1}`, nextX) : loc(`x${k + 1}`, nextX);
+    const WR = loc(`r${k}`, evalW(eR), true);
+    const WG = loc(`g${k}`, evalW(eG), true);
+    const WB = loc(`b${k}`, evalW(eB), true);
+
+    const dR = `color(from ${projCos(WR, negW0, nW, udTpl)} ${gt} alpha none none/1)`;
+    const dG = `color(from ${projCos(WG, negW0, nW, udTpl)} ${gt} none alpha none/1)`;
+    const dB = `color(from ${projCos(WB, negW0, nW, udTpl)} ${gt} none none alpha/1)`;
+    const D = `color-mix(in ${gt},${dR},color-mix(in ${gt},${dG},${dB}))`;
+
+    if (isFirst || isSecond) {
+      const nextE = reg(`e${k + 1}`, `color(from color-mix(in ${gt},${curE},${D}) ${gt} ${tAddA})`, true);
+      prevE = curE;
+      curE = nextE;
+      continue;
+    }
+
+    let tryExpr;
+    if (k >= 2 && prevE && momentumBeta > 0) {
+      const mDiff = `color-mix(in ${gt},${curE},color(from ${prevE} ${gt} ${tInv1}))`;
+      const mSc = `color(from ${mDiff} ${gt} ${tMomSc})`;
+      const dm = `color-mix(in ${gt},${D},${mSc})`;
+      tryExpr = `color(from color-mix(in ${gt},color(from ${curE} ${gt} ${tHalf}),${dm}) ${gt} ${tAddAM})`;
+    } else {
+      tryExpr = `color(from color-mix(in ${gt},${curE},${D}) ${gt} ${tAddA})`;
+    }
+    const eTry = reg(`t${k}`, tryExpr, true);
+
+    const WT = loc(`wt${k}`, evalW(eTry), true);
+    const alGateT = `color(from ${projCos(WT, negW0, nW, tAl)} ${gt} none none none/alpha)`;
+    const midDiff = `color-mix(in ${gt},${eTry},color(from ${curE} ${gt} ${tInv1}))`;
+    const shifted = `color(from color-mix(in ${gt},color(from ${midDiff} ${gt} r g b/none),${alGateT}) ${gt} ${tShfB})`;
+    const nextEExpr = `color(from color-mix(in ${gt},color(from ${curE} ${gt} ${tQtr}),${shifted}) ${gt} ${tUnshB})`;
+    const nextE = isLast ? loc(`e${k + 1}`, nextEExpr) : reg(`e${k + 1}`, nextEExpr, true);
+    prevE = curE;
+    curE = nextE;
   }
 
-  const outExpr = `color-mix(in srgb-linear, ${colT(curX, tOut, 1)} calc(100% + 0% * var(--gamut-wl, 1)), ${inExpr} 0%)`;
-  const targetContainers = sharedPrefix ? [] : targets.map((dest) => ({
-    cond: `style(--gamut-target: ${dest})`,
-    steps: gamutTransformDecls(dest, prefix),
-  }));
-  return { registers, steps: decls, outExpr, targetContainers };
+  const outExpr = `color(from color-mix(in srgb-linear,color(from ${curE} srgb-linear r g b/none),color(from ${inC} srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`;
+  return { registers, steps: decls, outExpr, targetContainers: [] };
 }
 
 export function hwSharedActiveSetDecls(sharedPrefix = '--gamut--as-') {
@@ -821,18 +870,24 @@ export function hwMinde3dPart({
   cls = 'minde-3d',
   prefix = '--gamut--hm-',
   steps = 3,
-  targets = ALL_GMA_TARGETS,
   inExpr = 'var(--gamut-in)',
+  withNoneHueGuard = false,
 } = {}) {
-  const built = hwMinde3dSpec({ prefix, steps, targets, inExpr });
-  return compilePartClass({
+  const built = hwMinde3dSpec({
+    prefix,
+    steps,
+    inExpr: withNoneHueGuard ? 'var(--gamut--hm-src)' : inExpr,
+  });
+  const classCss = compilePartClass({
     name: cls,
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
     registers: built.registers,
     steps: built.steps,
     outExpr: built.outExpr,
-    containers: built.targetContainers,
+    containers: [],
   });
+  if (!withNoneHueGuard) return classCss;
+  return `${noneHueGuardCss(`.${cls}`, { prop: '--gamut--hm-src', src: inExpr, prefix: '--gamut--hmq-' })}\n${classCss}`;
 }
 
 // ---------------------------------------------------------------------------

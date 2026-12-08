@@ -1,9 +1,9 @@
-/*! gamutant.css 0.0.7, daltonize.css: the daltonize part alone
+/*! gamutant.css 0.0.8, daltonize.css: the daltonize part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-daltonize{--gamut--kal:clamp(0,var(--gamut-severity,1),1)*clamp(0,var(--gamut-strength,.7),1);--gamut--kp:clamp(0,r,1) clamp(0,g + var(--gamut--kal)*(-.2967*r + .3684*g - .0717*b),1) clamp(0,b + var(--gamut--kal)*(.8901*r - 1.1052*g + .2151*b),1)/alpha;--gamut-out:color(from color(from var(--gamut-in,#dc2626) srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha) srgb-linear var(--gamut--kp))}
-.gamut-daltonize-protan,.gamut-daltonize.gamut-daltonize-protan{--gamut--kp:clamp(0,r,1) clamp(0,g + var(--gamut--kal)*(-.2967*r + .3684*g - .0717*b),1) clamp(0,b + var(--gamut--kal)*(.8901*r - 1.1052*g + .2151*b),1)/alpha}
-.gamut-daltonize-deutan,.gamut-daltonize.gamut-daltonize-deutan{--gamut--kp:clamp(0,r + var(--gamut--kal)*(.2847*r - .3873*g + .1026*b),1) clamp(0,g + var(--gamut--kal)*(.098*r - .1146*g + .0166*b),1) clamp(0,b + var(--gamut--kal)*(.8256*r - 1.1044*g + .2788*b),1)/alpha}
-.gamut-daltonize-tritan,.gamut-daltonize.gamut-daltonize-tritan{--gamut--kp:clamp(0,r + var(--gamut--kal)*(-.0045*r - .6568*g + .6613*b),1) clamp(0,g + var(--gamut--kal)*(.004*r + .5877*g - .5917*b),1) clamp(0,b,1)/alpha}}
+.gamut-daltonize{--gamut--kaf:clamp(0,var(--gamut-severity,1),1)*clamp(0,var(--gamut-strength,.7),1);--gamut--ks:clamp(0,r,1) clamp(0,g + var(--gamut--kaf)*(-.2967*r + .3684*g - .0717*b),1) clamp(0,b + var(--gamut--kaf)*(.8901*r - 1.1052*g + .2151*b),1)/alpha;--gamut-out:color(from color(from var(--gamut-in,#dc2626) srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha) srgb-linear var(--gamut--ks))}
+.gamut-daltonize-protan,.gamut-daltonize.gamut-daltonize-protan{--gamut--ks:clamp(0,r,1) clamp(0,g + var(--gamut--kaf)*(-.2967*r + .3684*g - .0717*b),1) clamp(0,b + var(--gamut--kaf)*(.8901*r - 1.1052*g + .2151*b),1)/alpha}
+.gamut-daltonize-deutan,.gamut-daltonize.gamut-daltonize-deutan{--gamut--ks:clamp(0,r + var(--gamut--kaf)*(.2847*r - .3873*g + .1026*b),1) clamp(0,g + var(--gamut--kaf)*(.098*r - .1146*g + .0166*b),1) clamp(0,b + var(--gamut--kaf)*(.8256*r - 1.1044*g + .2788*b),1)/alpha}
+.gamut-daltonize-tritan,.gamut-daltonize.gamut-daltonize-tritan{--gamut--ks:clamp(0,r + var(--gamut--kaf)*(-.0045*r - .6568*g + .6613*b),1) clamp(0,g + var(--gamut--kaf)*(.004*r + .5877*g - .5917*b),1) clamp(0,b,1)/alpha}}

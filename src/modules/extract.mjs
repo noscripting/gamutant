@@ -83,15 +83,11 @@ export function extractPart() {
   //   --gamut--cx-p2: (qh_x + 4096*a_lo6, qh_y + 4096*a_mid7, qh_z + 4096*a_hi6 + 262144*s8)  [18..19b each <= 524,287]
   // Readback packs all 75 channel bits into 5 exact <number> registers:
   //   p2{x,y,z} = se + 256 * ql5 (13b each), qa = qhx + 4096 * qhy_lo6 (18b), qb = qhz + 4096 * qhy_hi6 (18b).
-  reg('--gamut--cx-qa', '<number>', false, 0);
-  reg('--gamut--cx-qb', '<number>', false, 0);
   const qhBits = {};
   for (const c of ['x', 'y', 'z']) {
     reg(`--gamut--cx-p2${c}`, '<number>', false, 0);
     const seBits = digitsRange(`${c}s`, '--gamut--cx-p1', c, 0, 8, 'xyz', false, 1);
-    qhBits[c] = c === 'y'
-      ? [digitsRange('yh', '--gamut--cx-p2', 'y', 0, 6, 'xyz', false), digitsRange('yh', '--gamut--cx-p2', 'y', 6, 12, 'xyz', false)]
-      : digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
+    qhBits[c] = digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 12, 'xyz', false);
     const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 13, 'xyz', true, 1);
     readNoIf.push(
       { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits} + ${qlBits})` },
@@ -101,11 +97,9 @@ export function extractPart() {
     );
   }
   readNoIf.push(
-    { name: '--gamut--cx-qa', expr: `calc(${qhBits.x} + 4096 * (${qhBits.y[0]}))` },
-    { name: '--gamut--cx-qb', expr: `calc(${qhBits.z} + 64 * (${qhBits.y[1]}))` },
-    { name: '--gamut--cx-qhx', expr: 'mod(var(--gamut--cx-qa), 4096)' },
-    { name: '--gamut--cx-qhy', expr: '(round(down, var(--gamut--cx-qa) / 4096, 1) + 64 * round(down, var(--gamut--cx-qb) / 4096, 1))' },
-    { name: '--gamut--cx-qhz', expr: 'mod(var(--gamut--cx-qb), 4096)' },
+    { name: '--gamut--cx-qhx', expr: `calc(${qhBits.x})` },
+    { name: '--gamut--cx-qhy', expr: `calc(${qhBits.y})` },
+    { name: '--gamut--cx-qhz', expr: `calc(${qhBits.z})` },
   );
   const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 18, 'xyz', true, 1 / 4096);
   const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 64);

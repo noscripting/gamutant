@@ -27,7 +27,7 @@ export const BUNDLE_TAG = Object.freeze({
 export const FIXED_ABI_EXACT = new Set([
   '--gamut--res', '--gamut--cc', '--gamut--in0', '--gamut--rb-o',
   '--gamut--p1', '--gamut--p2', '--gamut--p3',
-  '--gamut--mt-yf', '--gamut--mx-c1',
+  '--gamut--mt-yf', '--gamut--mx-c1', '--gamut--gma-tgt',
 ]);
 
 export const isFixedAbi = (n) => FIXED_ABI_EXACT.has(n)

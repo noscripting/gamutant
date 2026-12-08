@@ -6,7 +6,7 @@
 //   .theme-solve   0-frame coupled foreground and background APCA repair
 //   .paint-unmix   1-element 24-bit 3D 4-pigment physical Kubelka-Munk inverse paint unmixer (lab/solve)
 import { stageColor, dot3, mix4Channel } from './color-ir.mjs';
-import { IF_SUPPORTS, MACHADO_MATRICES as MACHADO, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP, noneHueGuardCss } from './common.mjs';
+import { IF_SUPPORTS, NOT_ALPHA_SUPPORTS, MACHADO_MATRICES as MACHADO, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP } from './common.mjs';
 import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
 import { emitBitReadback } from './metrics.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
@@ -94,7 +94,9 @@ const mix = (a, b, space) => `color-mix(in ${space}, ${a}, ${b})`;
 const destOut = (src, rule) => `color(from ${src} ${rule.tpl('dout', 'srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1')})`;
 const destLin = (src, rule) => `color(from ${src} srgb-linear ${rule.tpl('lin', 'r g b / alpha')})`;
 const linear = (src, rule = null) => (rule ? rgbTpl(rule, 'c01', src, RGB.map((ch) => `clamp(0, ${ch}, 1)`)) : rgb(src, RGB.map((ch) => `clamp(0, ${ch}, 1)`)));
-const soften = (y) => `(${y} + exp(1.414 * log(max(0, ${APCA_SOFT_CLAMP.threshold} - ${y}))))`;
+// Zero-pow, zero-sqrt 2-tangent convex envelope of APCA soft black clamp y + max(0, 0.022 - y)^1.414
+// (max |ΔY| = 1.0e-4, max |ΔLc| = 0.036 across [0, 1]; strictly >= 0.00448 so downstream pow() is interval-safe).
+const soften = (y) => `max(0.00448, ${y}, 0.00448 + 0.741 * ${y}, 0.00348 + 0.83 * ${y})`;
 
 const apcaPow = (x, p) => `exp(${p} * log(${x}))`;
 const warpCbrt = (ch, scale = 1) => (scale === 1 ? `exp(log(${ch}) / 3)` : `${scale} * exp(log(${ch}) / 3)`);
@@ -114,8 +116,8 @@ const observer = (rule, src, m, upper = true, key = null) => (m
 
 const SHARED_APCA_KEYS = new Set([
   'sev', 'q', 'c01', 'dout', 'lin', 'obs1', 'obs2', 'obs3', 'apenc', 'apw', 'wy', 'apy0', 'apy1', 'apy2', 'apy3',
-  'soft', 'aimb', 'rawb', 'rng', 'pass',
-  'p56', 'p57', 'p62', 'p65',
+  'soft', 'aimb', 'aimb1', 'rawb', 'rng', 'pass',
+  'p56', 'p57', 'p62', 'p65', 'q56', 'q57', 'q62', 'q65',
   'wflp', 'wab0', 'wf0',
   'ray-in', 'ray-bg', 'ray-pd', 'ray-offx', 'ray-q0', 'ray-q1', 'ray-q2', 'ray-q3', 'ray-u', 'ray-ub', 'ray-out',
 ]);
@@ -351,13 +353,14 @@ const apcaBar = (target) => `(max(0.1, ${target} / 100 + 0.027) / 1.14)`;
 const apcaBarRef = (rule, target) => (target === 'var(--gamut-lc, 60)' ? rule.tpl('q', `calc(${apcaBar(target)})`) : apcaBar(target));
 
 // Shared 4-observer APCA polarity vectors [3-lane obs 0..2, 1-lane obs 3] for dark (yB^0.56 - yF^0.57)
-// and light (yF^0.62 - yB^0.65), reusing the 3-lane macros on 1-lane obs 3 (r lane only is read).
+// and light (yF^0.62 - yB^0.65), using 1-lane macros on obs 3 to avoid 8 dead pow() evaluations per solver.
 function apcaPolarityVecs(rule, yF, yB, space) {
   const fwd = (src, key, exp, scale) => rgbTpl(rule, key, src, RGB.map((ch) => `${scale} * ${apcaPow(ch, exp)}`), space);
+  const fwd1 = (src, key, exp, scale) => rgbTpl(rule, key, src, [`${scale} * ${apcaPow('r', exp)}`, '0', '0'], space);
   const d3 = mix(fwd(yB[0], 'p56', '0.56', '2'), fwd(yF[0], 'p57', '0.57', '-2'), space);
   const l3 = mix(fwd(yF[0], 'p62', '0.62', '2'), fwd(yB[0], 'p65', '0.65', '-2'), space);
-  const d1 = mix(fwd(yB[1], 'p56', '0.56', '2'), fwd(yF[1], 'p57', '0.57', '-2'), space);
-  const l1 = mix(fwd(yF[1], 'p62', '0.62', '2'), fwd(yB[1], 'p65', '0.65', '-2'), space);
+  const d1 = mix(fwd1(yB[1], 'q56', '0.56', '2'), fwd1(yF[1], 'q57', '0.57', '-2'), space);
+  const l1 = mix(fwd1(yF[1], 'q62', '0.62', '2'), fwd1(yB[1], 'q65', '0.65', '-2'), space);
   return { d3, d1, l3, l1 };
 }
 
@@ -381,10 +384,11 @@ function apcaPole(rule, ys, target, { pinPole = false, wantHard = false } = {}) 
   const p = positive(`${+(1 + BLACK_POW57).toPrecision(6)} - ${apcaPow('g', '0.65')} - ${apcaPow('r', '0.56')}`);
   if (!wantHard) return (pinPole ? rule.pin : rule.unreg)('pole', rgb(ext, [p, 0, 0], space));
   const hardIn = rgb(rgb(ext, ['r', 'g', p], space), ['r + b * (g - r)', 0, 0], space, 'calc(0.5 + 0.5 * b)');
-  const bounds = (y) => `exp(log(max(0, exp((0.47 + 0.18 * alpha) * log(${y})) + (4 * alpha - 3) * ${q})) / (0.52 + 0.1 * alpha))`;
-  const aim = rgbTpl(rule, 'aimb', hardIn, RGB.map(bounds), space, 'alpha');
+  const bounds = (y) => `exp((1.895869 - 0.282966 * alpha) * log(max(0, exp((0.47 + 0.18 * alpha) * log(${y})) + (4 * alpha - 3) * ${q})))`;
+  const aim = rgbTpl(rule, 'aimb1', hardIn, [bounds('r'), '0', '0'], space, 'alpha');
   const raw = rgbTpl(rule, 'rawb', aim, RGB.map(linRaw), space, 'alpha');
-  return (pinPole ? rule.pin : rule.reg)('pole', rgb(raw, ['2 * alpha - 1', 'exp(log(r) / 3)', 0], space));
+  // Hardware oklab cbrt(r) on neutral gray (r, r, r) replaces exp(log(r) / 3) with 0 pow()/exp()/log().
+  return (pinPole ? rule.pin : rule.reg)('pole', rgb(rgb(raw, ['r', 'r', 'r'], space, 'alpha'), ['l', '2 * alpha - 1', 0], 'oklab'));
 }
 
 // Shared 4-observer srgb-linear ray solver kernel used by BOTH .apca-text and .wcag-cvd.
@@ -464,13 +468,16 @@ export function apcaTextPart({ sampleFn = false, shared = null } = {}) {
   const ys = luminances(rule, 'b', bg, true, { soft: true, register: sampleFn ? true : 'unreg' });
   const pole = apcaPole(rule, ys, target, { pinPole: !sampleFn, wantHard: false });
   const pd = shared ? 'var(--gamut--sv-ray-pd)' : poleDirOf(rule, pole, space);
-  const bounds = (y) => `exp(log(max(0, exp((0.47 + 0.18 * alpha) * log(${y})) + (4 * alpha - 3) * ${q})) / (0.52 + 0.1 * alpha))`;
+  const bounds = (y) => `exp((1.895869 - 0.282966 * alpha) * log(max(0, exp((0.47 + 0.18 * alpha) * log(${y})) + (4 * alpha - 3) * ${q})))`;
   // Negative limit when raw > 1 (unreachable white) is clamped to u=0 by invertWcagRay's clamp(0, ..., 1), so min(1, ...) is dead.
   const limCh = (ch) => `(2 * alpha - 1) * (1 - 0.88 * ${ch} - 0.12 * sqrt(${ch})) + (2 - 2 * alpha) * ${ch}`;
   const limits = ys.map((v, i) => {
-    const aim = rgbTpl(rule, 'aimb', mix(sampleFn ? rgb(v, RGB, space, 'none') : v, pd, space), RGB.map(bounds), space, 'alpha');
+    const aim = i === 1
+      ? rgbTpl(rule, 'aimb1', mix(sampleFn ? rgb(v, RGB, space, 'none') : v, pd, space), [bounds('r'), '0', '0'], space, 'alpha')
+      : rgbTpl(rule, 'aimb', mix(sampleFn ? rgb(v, RGB, space, 'none') : v, pd, space), RGB.map(bounds), space, 'alpha');
     const raw = rgbTpl(rule, 'rawb', aim, RGB.map(linRaw), space, 'alpha');
-    return (i === 0 && !sampleFn ? rule.pin : unreg)(i === 0 ? 'bound0' : 'limit1', rgbTpl(rule, 'alim', raw, RGB.map(limCh), space));
+    const limExpr = i === 1 ? rgb(raw, [limCh('r'), '0', '0'], space) : rgbTpl(rule, 'alim', raw, RGB.map(limCh), space);
+    return (i === 0 && !sampleFn ? rule.pin : unreg)(i === 0 ? 'bound0' : 'limit1', limExpr);
   });
   const sSoft = luminances(rule, 'f', seed, true, { soft: true, register: sampleFn ? true : 'unreg' });
   const keep = apcaPreserve(rule, sSoft, ys, q, target, space);
@@ -554,17 +561,19 @@ export function brandRepairPart(readback = brandReadback, { projFn = false, shar
   const peer = unreg('peer', linear('var(--gamut-peer, #eab308)', rule));
   const pole = apcaPole(rule, luminances(rule, 'bgY', bg, true, { soft: true, register: projFn ? true : 'unreg' }), target, { pinPole: !projFn, wantHard: true });
   const invPeer = OBSERVERS.map((m, i) => unreg('peer' + i, rgbTpl(rule, 'invp', destLin(observer(rule, peer, m, true, i ? `obs${i}` : null), rule), ['1 - l', '-1 * a', '-1 * b'], 'oklab', 'none')));
-  const seedL = rgb(rgb(seed, [0, 0, 0], 'oklch', 'l'), ['alpha', 'none', 'none'], space);
   const seedChr = unreg('chr', rgb(seed, ['none', 'c', 'h'], 'oklch', 'none'));
   // Pick hue bit (0 or +16.875 deg) directly in oklch via mod(h_seed - h_peer + 1, 1) < 0.5 (no sin/deg or srgb-linear bounce).
   const hS = rgb(seed, ['h / 360', 'none', 0], 'oklch');
   const hP = rgb(peer, ['none', 'calc((h + 0) / 360)', 0], 'oklch');
   const hBit = rgb(rgb(mix(hS, hP, 'oklch'), [0, 0, 0], 'oklch', positive('0.5 - mod(l - c + 1, 1)')), ['none', 'alpha', 0], space);
-  // pole holds (r=pole, g=worst cbrt(raw(aim))); pack pose0 = (lStart, pickH, 0) in one stage.
-  const grayE = '(0.016 + 0.08 * g + 0.944 * b)';
-  const lStartOnly = rgb(mix(seedL, rgb(pole, ['none', 'r', 'g'], space), space),
-    [`clamp(0.05, r + ${positive(target)} * (2 * g - 1) * max(0, (2 * g - 1) * (${grayE} - r)), 0.98)`, 'none', 0], space);
+  // pole is oklab(l=cbrt(raw(aim)), a=poleDir, b=0); mix directly in oklab with seed L, then transfer lStart via alpha.
+  const grayE = '(0.016 + 0.08 * a + 0.944 * b)';
+  const lStartOk = rgb(mix(rgb(seed, ['l', 'none', 'none'], 'oklab'), rgb(pole, ['none', 'a', 'l'], 'oklab'), 'oklab'),
+    [0, 0, 0], 'oklab', `clamp(0.05, l + ${positive(target)} * (2 * a - 1) * max(0, (2 * a - 1) * (${grayE} - l)), 0.98)`);
+  const lStartOnly = rgb(lStartOk, ['alpha', 'none', 0], space);
   const pose0 = unreg('ls', mix(lStartOnly, hBit, space));
+  const poleDir = unreg('pd', rgb(rgb(pole, [0, 0, 0], 'oklab', 'calc(0.5 + 0.5 * a)'), ['none', 'none', 'none'], space, 'alpha'));
+  const withPoleDir = (src) => mix(rgb(src, RGB, space, 'none'), poleDir, space);
 
   const sepVal = unreg('sp', `calc(${separation} + 0.003)`);
   const peerOff = (cand) => {
@@ -584,9 +593,9 @@ export function brandRepairPart(readback = brandReadback, { projFn = false, shar
   };
 
   // Evaluate 4-observer peer-separation shift ONCE at pose0 = (lStart, pickH), then snap to the 4-bit L / 1-bit hue grid.
-  const cand = unreg('ch0', withDirection(brandAt(rule, seedChr, pose0), pole, space, rule));
+  const cand = unreg('ch0', withPoleDir(brandAt(rule, seedChr, pose0)));
   const off = peerOff(cand);
-  const pick = withDirection(joinLanes(pose0, ['r', 'g', 'none'], off, ['none', 'none', 'alpha'], space), pole, space, rule);
+  const pick = withPoleDir(joinLanes(pose0, ['r', 'g', 'none'], off, ['none', 'none', 'alpha'], space));
   const settledExpr = rgb(pick, [`clamp(0, round(down, (r + (4 * alpha - 3) * 1.06 * b - 0.05) / 0.062, 1) + ${readDirection}, 15)`, 'g', 0], space);
   let settled;
   if (projFn) {
@@ -777,10 +786,13 @@ export function paintUnmixPart({ returnRule = false } = {}) {
       { outProp: '--gamut-w3', bits: 4, min: 0, max: 100, chExpr: 'b', rawInt: true },
     ],
   });
-  return `${noneHueGuardCss('.paint-unmix', { prop: '--gamut--pu-in', src: 'var(--gamut-in, #7e3e80)', prefix: '--gamut--puq-' })}\n${rule.css([
+  const puWebkitIn = 'oklab(from color-mix(in oklab, oklab(from oklch(from var(--gamut-in, #7e3e80) l c calc(h) / clamp(0, sign(c - 0.000001), 1)) l a b / alpha), oklab(from lch(from var(--gamut-in, #7e3e80) l min(c, 400) calc(h)) l a b / 0.000001)) l a b / 1)';
+  rule.write('--gamut--pu-in', 'var(--gamut-in, #7e3e80)');
+  return rule.css([
+    { at: NOT_ALPHA_SUPPORTS, rules: [{ selector: '.paint-unmix', decls: [{ name: '--gamut--pu-in', expr: puWebkitIn }] }] },
     ...rb.fallbackBlocks,
     { at: IF_SUPPORTS, rules: [{ selector: '.paint-unmix', decls: [...rb.ifDecls, ...pubW] }] },
-  ])}`;
+  ]);
 }
 
 export function apcaSolveParts({ includeCvd = false } = {}) {

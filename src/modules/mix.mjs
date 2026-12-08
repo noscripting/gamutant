@@ -551,28 +551,88 @@ export function gradientMinde({ targetExpr = 'var(--gamut--tgt)', noInline = fal
   };
 }
 
+// Zero-matrix target-space closed-form ray-cube seed (T_HYB) + 4 zero-pow target-cube V-bisect refinements
+// + 2-probe 3/4-power JND=0.01995 secant, running directly in var(--gamut--tgt) with ZERO target @container blocks,
+// ZERO matrix tables, ZERO pow() in the boundary solver, and ZERO Firefox duplicate override block.
+// WebKit rec2020/prophoto-rgb safe: WebKit clamps negative channels to 0, so min(r,g,b) <= 1e-6 detects out-of-gamut
+// identically across Chrome, WebKit, and Firefox.
+export function gradientMindeAnalytic({ targetExpr = 'var(--gamut--tgt)', noInline = false, regSrc = false, regS1 = false } = {}) {
+  const TGT = targetExpr;
+  const vk = (name) => (noInline ? `var(${name},0)` : `var(${name})`);
+  const vr = (name) => `var(${name})`;
+  const vSrc = regSrc ? vr('--gamut--src') : vk('--gamut--src');
+  const vS1 = regS1 ? vr('--gamut--s1') : vk('--gamut--s1');
+
+  const tHyb = 'min(.5 + .5*max(0,sign(min(r,g,b) - 1e-6)),(1 - alpha)/max(1e-9,max(r,g,b) - alpha),alpha/max(1e-9,alpha - min(0,r,g,b)))';
+  const vSteps = [0.2, 0.1, 0.05, 0.025];
+  const vBisectDecls = vSteps.map((w, i) =>
+    `--gamut--m-k${i}: ${TGT} 0 0 0/calc(clamp(.002,alpha + ${String(w).replace(/^0\./, '.')}*${vk('--gamut--m-ok')},1));`,
+  );
+
+  const helperDecls = [
+    `--gamut--m-ok: sign(min(r,g,b,1 - r,1 - g,1 - b) - 1e-6);`,
+    `--gamut--m-t0: ${TGT} 0 0 0/calc(clamp(.002,${tHyb},1));`,
+    ...vBisectDecls,
+    '--gamut--m-a2: calc(2*alpha*l) calc(2*alpha*(2*alpha - 1)*a) calc(2*alpha*(2*alpha - 1)*b)/calc(2*alpha - 1);',
+    '--gamut--m-bn: calc(2*alpha - 1) calc(clamp(.004,2*alpha - 1 + .045/max(.045,2*alpha*hypot(a,b)),1)) none/1;',
+    '--gamut--m-n: calc((1 - l)/256) calc(-1*a) calc(-1*b)/1;',
+    `--gamut--m-cl: ${TGT} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha;`,
+    '--gamut--m-sc: calc(l/alpha/256) calc(a/(alpha*alpha)) calc(b/(alpha*alpha))/alpha;',
+    '--gamut--m-e: calc(hypot(512*alpha*l - 1,(4*alpha - 2)*alpha*a,(4*alpha - 2)*alpha*b)/2) none none/none;',
+    '--gamut--m-s1: l b calc(clamp(.004,a + max(0,b - a)*min(6,.00968/max(1e-6,l)),1))/1;',
+    '--gamut--m-tf: 0 0 0/calc(clamp(.001,alpha + max(0,sign(abs(b) - 1e-4))*max(0,sign((l - a)*b - 1e-10))*clamp(-.2,(.031563 - pow(max(1e-9,l),.75))*abs(b)/max(1e-9,abs(pow(max(1e-9,l),.75) - pow(max(1e-9,a),.75))),.25),1));',
+    `--gamut--m-fc: ${TGT} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none;`,
+    `--gamut--m-fa: ${TGT} none none none/calc(.5 + alpha/2);`,
+    `--gamut--m-fb: ${TGT} r g b/calc(2*alpha - 1);`,
+  ];
+
+  const atLab0 = (tCol) => `oklab(from color-mix(in oklab,${vSrc},${tCol}) ${vr('--gamut--m-a2')})`;
+  const testLab = (p) => `color-mix(in oklab,oklab(from color(from ${p} ${vk('--gamut--m-cl')}) ${vk('--gamut--m-sc')}),${vk('--gamut--n')})`;
+
+  let cur = `color(from oklab(from ${vSrc} l a b/l) ${vr('--gamut--m-t0')})`;
+  for (let i = 0; i < vSteps.length; i++) {
+    cur = `color(from ${atLab0(cur)} ${vk(`--gamut--m-k${i}`)})`;
+  }
+
+  // Per-stop pipeline:
+  //   b  = registered <color> barrier holding (l=t_bnd, a=t1, b=none / 1) after direct-target T_HYB + 4 V-bisect steps
+  //   n  = scaled negated src for single-read DeltaEOK
+  //   s1 = (l=e1/2, a=t1, b=t2 / 1)
+  //   out = final color mapped at tFinal preserving input alpha
+  const nDecl = `--gamut--n: oklab(from ${vSrc} ${vk('--gamut--m-n')});`;
+  const bDecl = `--gamut--b: oklab(from color-mix(in oklab,${vSrc},${cur}) ${vk('--gamut--m-bn')});`;
+  const s1Decl = `--gamut--s1: oklab(from color-mix(in oklab,oklab(from ${testLab(atLab0('oklab(from var(--gamut--b) 0 0 0/a)'))} ${vr('--gamut--m-e')}),oklab(from var(--gamut--b) none l a/1)) ${vk('--gamut--m-s1')});`;
+  const tfCol = `oklab(from color-mix(in oklab,oklab(from ${vS1} none l calc(b - a)/b),oklab(from ${testLab(atLab0(`oklab(from ${vS1} 0 0 0/b)`))} ${vr('--gamut--m-e')})) ${vr('--gamut--m-tf')})`;
+  const out = `color(from color-mix(in ${TGT},color(from ${atLab0(tfCol)} ${vk('--gamut--m-fc')}),color(from ${SEED} ${vk('--gamut--m-fa')})) ${vk('--gamut--m-fb')})`;
+
+  return {
+    helperDecls,
+    decls: [nDecl, bDecl, s1Decl],
+    out,
+  };
+}
+
 const STOPS = 9;
 export function stopsPart(_m = minde(), mapTriples = null) {
-  const m = gradientMinde({ noInline: true, halvings: 4 });
-  const mFf = gradientMinde({ noInline: true, halvings: 5 });
+  const m = gradientMindeAnalytic({ noInline: true, regSrc: false });
   const td = hwTargetDispatch();
   const z = (k) => `--gamut--z${k}`;
   const own = (t, k) => t
-    .replace(/--gamut--(src|n|e|t2)(?![\w-])/g, (_, name) => `${z(k)}${name}`)
-    .replaceAll(SEED, `var(${z(k)}s)`);
+    .replace(/--gamut--(src|n|b|s1)(?![\w-])/g, (_, name) => `${z(k)}${name}`)
+    .replaceAll(SEED, `var(${z(k)}s,0)`);
   const ks = [...Array(STOPS).keys()], list = (f) => ks.map(f).join(', ');
   const pct = (k) => `${(100 * k) / (STOPS - 1)}%`, q = (k) => `--gamut--q${k}`;
   const ends = [
     'color-mix(in oklch, var(--gamut-gradient-from) 100%, var(--gamut-gradient-to) 0%)',
     'color-mix(in oklch, var(--gamut-gradient-to) 100%, var(--gamut-gradient-from) 0%)',
   ];
-  const g1 = 'var(--gamut--fg-g1)', g2 = 'var(--gamut--fg-g2)', ms = 'var(--gamut--fg-ms)';
+  const g1 = 'var(--gamut--fg-g1,0)', g2 = 'var(--gamut--fg-g2,0)', ms = 'var(--gamut--fg-ms,0)';
   const dirMix = `color-mix(in oklch, oklch(from ${g1} calc(h / 360) none none / none), oklch(from ${ms} none calc(h / 360) none / 1))`;
   const dirColor = `oklch(from ${dirMix} none calc(1 - clamp(0, sign(sin((c - l) * 2 * pi)), 1)) none / 1)`;
-  const dirOf = (probe) => `oklch(from color-mix(in oklch, oklch(from color-mix(in oklab, ${probe}, ${ms}) calc(max(0, sign(0.05 - c))) none none / none), var(--gamut--fg-dc)) none none none / calc(0.5 + 0.25 * l * (2 * c - 1)))`;
+  const dirOf = (probe) => `oklch(from color-mix(in oklch, oklch(from color-mix(in oklab, ${probe}, ${ms}) calc(max(0, sign(0.05 - c))) none none / none), var(--gamut--fg-dc,0)) none none none / calc(0.5 + 0.25 * l * (2 * c - 1)))`;
   const gdDecls = [
-    { name: '--gamut--fg-g1', expr: 'oklch(from var(--gamut--ga) 0.5 0.1 h / 1)' },
-    { name: '--gamut--fg-g2', expr: 'oklch(from var(--gamut--gb) 0.5 0.1 h / 1)' },
+    { name: '--gamut--fg-g1', expr: 'oklch(from var(--gamut--ga,0) 0.5 0.1 h / 1)' },
+    { name: '--gamut--fg-g2', expr: 'oklch(from var(--gamut--gb,0) 0.5 0.1 h / 1)' },
     { name: '--gamut--fg-ms', expr: `color-mix(in oklch, ${g1}, ${g2})` },
     { name: '--gamut--fg-dc', expr: dirColor },
     { name: '--gamut--gw', expr: dirOf(`color-mix(in oklch var(--gamut-gradient-hue, shorter) hue, ${g1}, ${g2})`) },
@@ -581,7 +641,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
   ];
   const shiftHue = (k, cExpr, eased = false, lExpr = 'l') =>
     `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s) l c h / none), var(--gamut--gd)) ${lExpr} ${cExpr} calc(h + (2880 * alpha - 1440) * ${eased ? `clamp(0, var(${q(k)}), 1)` : `${k / (STOPS - 1)}`}) / none)`;
-  const stopSDecl = (k) => ({ name: `${z(k)}s`, expr: `color-mix(var(--gamut--fg-sm) calc(var(${q(k)}) * 100%))` });
+  const stopSDecl = (k) => ({ name: `${z(k)}s`, expr: `color-mix(var(--gamut--fg-sm,0) calc(var(${q(k)}) * 100%))` });
   const stopHDecl = (k, eased = false) => ({ name: `${z(k)}h`, expr: shiftHue(k, 'c', eased) });
   const stopInDecl = (k) => ({
     name: `${z(k)}in`,
@@ -629,21 +689,11 @@ export function stopsPart(_m = minde(), mapTriples = null) {
       decls: [
         ...gdDecls,
         ...capLabDecls,
-        ...m.helperDecls.map((d) => own(d, 0)),
-        ...ks.map((k) => ({ name: `${z(k)}src`, expr: `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s) l c h / none), var(--gamut--gd)) var(--gamut--fg-lc) calc(h + (2880 * alpha - 1440) * clamp(0, var(${q(k)}), 1)) / none)` })),
+        ...splitDecls(m.helperDecls.join('\n')),
+        ...ks.map((k) => ({ name: `${z(k)}src`, expr: `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s,0) l c h / none), var(--gamut--gd,0)) var(--gamut--fg-lc,0) calc(h + (2880 * alpha - 1440) * clamp(0, var(${q(k)}), 1)) / 1)` })),
         ...hwStopDecls,
         { name: '--gamut-gradient-stops', expr: ks.map((k) => `var(${z(k)})`).join(', ') },
       ],
-    },
-    {
-      at: FIREFOX_SUPPORTS,
-      rules: [{
-        selector: '.fit-gradient',
-        decls: splitDecls([
-          ...mFf.helperDecls.filter((d) => /^--gamut--m-(s4|o|t1):/.test(d)),
-          ...ks.map((k) => own(mFf.eDecl, k)),
-        ].join('\n  ')),
-      }],
     },
   ];
   const spaceInput = '--gamut-gradient-interpolation';
@@ -652,17 +702,19 @@ export function stopsPart(_m = minde(), mapTriples = null) {
     ['srgb', 'display-p3'].map((s) => `(${spaceIs(s)} and style(--gamut--gradient-native-${s}: 1))`),
   ).join(' or ');
   const from = 'var(--gamut-gradient-from)', to = 'var(--gamut-gradient-to)';
-  const nativeMix = (k) => `color-mix(var(--gamut--fg-na) calc(100% * var(${q(k)})))`;
+  const nativeMix = (k) => `color-mix(var(--gamut--fg-na,0) calc(100% * var(${q(k)})))`;
   const familyCss = compileFamilyClass({
     doc: `/* Mapped gradient stops; #9449 (its authors' linear-gradient(in oklch, A, B), whose colors between A and B the
    browser clips). .fit-gradient: In: --gamut-gradient-from, --gamut-gradient-to (colors), --gamut-gradient-hue (shorter, longer, increasing or
-   decreasing; default shorter); the target from --gamut-target (same-element or ancestor, or screen gamut when omitted).
+   decreasing; default shorter); the target from --gamut-target (ancestor, or screen gamut when omitted).
    Out: --gamut-gradient-stops, 9 colors for linear-gradient(in var(--gamut-gradient-space) to right, var(--gamut-gradient-stops)):
-   the oklch interpolation of the two at t = 0, 1/8 ... 1, each mapped by Hardware-ALU Chord-5 OKLab MINDE directly in var(--gamut--tgt);
+   the oklch interpolation of the two at t = 0, 1/8 ... 1, each mapped by closed-form ray-cube T_HYB + 2 analytic cubic Newton-chord steps;
    --gamut-gradient-space, the target's RGB space. Where a browser lacks the mapping, the 9 colors unmapped.
  */`,
     registers: [
-      ...(mapTriples ? ks.map((k) => ({ name: `${z(k)}in`, syntax: '<color>', initial: 'transparent' })) : []),
+      ...(mapTriples
+        ? ks.map((k) => ({ name: `${z(k)}in`, syntax: '<color>', initial: 'transparent' }))
+        : ks.map((k) => ({ name: `${z(k)}b`, syntax: '<color>', initial: 'transparent', pin: true }))),
       ...ks.map((k) => ({ name: q(k), syntax: '<number>', initial: `${k / (STOPS - 1)}` })),
       ...['--gamut--gw', '--gamut--gp'].map((name) => ({ name, syntax: '<color>', initial: 'oklch(none none none / 0.5)' })),
     ],
@@ -679,7 +731,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
           { name: '--gamut--tgt', expr: `var(${spaceInput}, var(--gamut-target))` },
           { name: '--gamut--ga', expr: ends[0] },
           { name: '--gamut--gb', expr: ends[1] },
-          { name: '--gamut--fg-sm', expr: 'in oklch, var(--gamut--ga), var(--gamut--gb)' },
+          { name: '--gamut--fg-sm', expr: 'in oklch, var(--gamut--ga,0), var(--gamut--gb,0)' },
           ...ks.map(stopSDecl),
           { name: '--gamut-gradient-space', expr: 'var(--gamut--tgt)' },
           { name: '--gamut-gradient-stops', expr: list((k) => `var(${z(k)}s)`) },
@@ -718,7 +770,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
 }
 
 export function stopsFunctions(mapTriples = null) {
-  const m = gradientMinde();
+  const m = gradientMindeAnalytic();
   const ks = [...Array(STOPS).keys()], list = (f) => ks.map(f).join(', ');
   const pct = (k) => `${(100 * k) / (STOPS - 1)}%`;
   const functionInput = (k) => k === 0 || k === STOPS - 1
@@ -730,7 +782,7 @@ export function stopsFunctions(mapTriples = null) {
       args: ['--gamut-in <color>', '--gamut--tgt'],
       steps: [
         ...splitDecls(m.helperDecls.join('\n')),
-        { name: '--gamut--src', expr: 'oklch(from var(--gamut-in) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none)' },
+        { name: '--gamut--src', expr: 'oklch(from var(--gamut-in) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / 1)' },
         ...splitDecls(m.decls.join('\n')),
       ],
       result: m.out.replaceAll(SEED, 'var(--gamut-in)'),

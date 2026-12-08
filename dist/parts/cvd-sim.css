@@ -1,19 +1,19 @@
-/*! gamutant.css 0.0.7, cvd-sim.css: the cvd-sim part alone
+/*! gamutant.css 0.0.8, cvd-sim.css: the cvd-sim part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut--v1{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-cvd-sim{--gamut--kah:var(--gamut-in,black);--gamut--kai:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(-.63268*r + .86065*g - .22797*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(.28008*r - .3275*g + .047413*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(-.01182*r + .04294*g - .031119*b),1);--gamut--kaj:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(-.84771*r + 1.0526*g - .20487*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(.1145*r - .21372*g + .099216*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(-.003882*r - .048116*g + .051998*b),1);--gamut--kak:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(.25553*r - .076749*g - .17878*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(-.078411*r - .069191*g + .1476*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(.004733*r + .69137*g - .6961*b),1);--gamut--kp:var(--gamut--kai);--gamut-out:color(from var(--gamut--kah) srgb-linear var(--gamut--kp)/alpha)}
+.gamut-cvd-sim{--gamut--ka4:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(-.84771*r + 1.0526*g - .20487*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(.1145*r - .21372*g + .099216*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(-.003882*r - .048116*g + .051998*b),1);--gamut--ka5:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(.25553*r - .076749*g - .17878*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(-.078411*r - .069191*g + .1476*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(.004733*r + .69137*g - .6961*b),1);--gamut--kal:var(--gamut-in,black);--gamut--kaw:clamp(0,r + clamp(0,var(--gamut-severity,1),1)*(-.63268*r + .86065*g - .22797*b),1) clamp(0,g + clamp(0,var(--gamut-severity,1),1)*(.28008*r - .3275*g + .047413*b),1) clamp(0,b + clamp(0,var(--gamut-severity,1),1)*(-.01182*r + .04294*g - .031119*b),1);--gamut--ks:var(--gamut--kaw);--gamut-out:color(from var(--gamut--kal) srgb-linear var(--gamut--ks)/alpha)}
 @supports not (color:alpha(from red/0.5)){
-.gamut-cvd-sim{--gamut--kah:color(from color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color-mix(in srgb-linear,color(from var(--gamut-in,black) srgb-linear r g b/none) 100%,oklch(from var(--gamut--v0) none none none/calc(1 - max(0,sign(min(.001,max(c,h) - .001) - l)))) 0%),color-mix(in srgb-linear,color(from var(--gamut--v1) srgb-linear r g b/none) 100%,oklch(from var(--gamut--v0) none none none/max(0,sign(min(.001,max(c,h) - .001) - l))) 0%)) srgb-linear r g b/none),color(from var(--gamut-in,black) srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1));--gamut--v0:color-mix(in oklch,color-mix(in oklch,oklch(from color(from var(--gamut-in,black) xyz-d65 x y z) c none none/none),oklch(from oklch(from var(--gamut-in,black) l c calc(h)/1) none c none/none)),oklch(from lch(from var(--gamut-in,black) l c calc(h)) none none c/none));--gamut--v1:color-mix(in xyz-d65,color-mix(in xyz-d65,color(from oklch(from var(--gamut-in,black) l c calc(h)/1) xyz-d65 x y z/none) 100%,oklch(from var(--gamut--v0) none none none/min(1,sign(c - h) + 1)) 0%),color-mix(in xyz-d65,color(from lch(from var(--gamut-in,black) l c calc(h)) xyz-d65 x y z/none) 100%,oklch(from var(--gamut--v0) none none none/max(0,sign(h - c))) 0%))}}
+.gamut-cvd-sim{--gamut--kal:color(from color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color-mix(in srgb-linear,color(from var(--gamut-in,black) srgb-linear r g b/none) 100%,oklch(from var(--gamut--v0) none none none/calc(1 - max(0,sign(min(.001,max(c,h) - .001) - l)))) 0%),color-mix(in srgb-linear,color(from var(--gamut--v1) srgb-linear r g b/none) 100%,oklch(from var(--gamut--v0) none none none/max(0,sign(min(.001,max(c,h) - .001) - l))) 0%)) srgb-linear r g b/none),color(from var(--gamut-in,black) srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1));--gamut--v0:color-mix(in oklch,color-mix(in oklch,oklch(from color(from var(--gamut-in,black) xyz-d65 x y z) c none none/none),oklch(from oklch(from var(--gamut-in,black) l c calc(h)/1) none c none/none)),oklch(from lch(from var(--gamut-in,black) l c calc(h)) none none c/none));--gamut--v1:color-mix(in xyz-d65,color-mix(in xyz-d65,color(from oklch(from var(--gamut-in,black) l c calc(h)/1) xyz-d65 x y z/none) 100%,oklch(from var(--gamut--v0) none none none/min(1,sign(c - h) + 1)) 0%),color-mix(in xyz-d65,color(from lch(from var(--gamut-in,black) l c calc(h)) xyz-d65 x y z/none) 100%,oklch(from var(--gamut--v0) none none none/max(0,sign(h - c))) 0%))}}
 @container style(--gamut-cvd:deutan){
-.gamut-cvd-sim{--gamut--kp:var(--gamut--kai)}}
+.gamut-cvd-sim{--gamut--ks:var(--gamut--kaw)}}
 @container style(--gamut-cvd:protan){
-.gamut-cvd-sim{--gamut--kp:var(--gamut--kaj)}}
+.gamut-cvd-sim{--gamut--ks:var(--gamut--ka4)}}
 @container style(--gamut-cvd:tritan){
-.gamut-cvd-sim{--gamut--kp:var(--gamut--kak)}}
-.gamut-cvd-sim-protan{--gamut--kp:var(--gamut--kaj)}
-.gamut-cvd-sim-tritan{--gamut--kp:var(--gamut--kak)}
-.gamut-cvd-sim-deutan{--gamut--kp:var(--gamut--kai)}}
+.gamut-cvd-sim{--gamut--ks:var(--gamut--ka5)}}
+.gamut-cvd-sim-protan{--gamut--ks:var(--gamut--ka4)}
+.gamut-cvd-sim-tritan{--gamut--ks:var(--gamut--ka5)}
+.gamut-cvd-sim-deutan{--gamut--ks:var(--gamut--kaw)}}

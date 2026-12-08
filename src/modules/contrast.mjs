@@ -22,51 +22,63 @@ function contrastColorSpec() {
   const T = (k) => v(k > CC ? 'wb' : `c${k}`);
   const zeroBody = 'calc(r + 0) calc(g + 0) calc(b + 0) / calc(alpha + 0)';
   const zero = (x) => `color(from ${x} srgb var(--gamut--cc-z))`;
-  const lnY = 'calc(log(max(0, y) + 0.05))';
+  const ly = 'calc(max(0, y) + 0.05)';
   const over = (top) => `color-mix(in srgb, ${top}, color-mix(in srgb, ${v('b')}, color(from ${top} srgb var(--gamut--cc-i))))`;
-  const tm = 'z', lnT = 'x';
+  // Share bank-'t' <number> validator (--gamut--rt-ratio, initial -1) with .readable-text:
+  // frees the 4th <color> slot for pinned `p` (0 extra @property, 0 log(), 7x fewer winner evaluations).
+  const tm = 'max(0, sign(var(--gamut--rt-ratio) + 0.5))';
+  const crT = 'max(1, var(--gamut--rt-ratio))';
   const ge = (a, b) => `clamp(0, sign(${a} - (${b})) + 1, 1)`;
-  const pass = ge('x', 'z');
-  const lw = Math.log(1.05), lk = Math.log(0.05);
-  const W = ge(`abs(${lw} - y)`, `min(y - ${lk}, ${lnT} + 99 * (1 - ${tm}))`);
-  const regs = ['b', 't', 's0', 'f3'];
-  const m = (k) => (k === 1
-    ? `color(from ${v('d1')} xyz-d65 none none x / none)`
-    : `color(from color-mix(in xyz-d65, ${m(k - 1)}, ${v(`d${k}`)}) xyz-d65 var(--gamut--cc-mx))`);
-  const dExpr = (k) => `color(from color-mix(in xyz-d65, color(from ${over(T(k))} xyz-d65 var(--gamut--cc-ly)), ${v('lb')}) xyz-d65 var(--gamut--cc-x))`;
-  const tXyz = `color(from ${v('t')} xyz-d65 x none z / none)`;
-  const wbExpr = `color(from color(from color-mix(in xyz-d65, ${v('lb')}, ${tXyz}) xyz-d65 none none none / calc(${W})) srgb alpha alpha alpha / 1)`;
-  const mixF = (k) => `color-mix(in xyz-d65, ${v(k === 1 ? 's0' : `f${k - 1}`)}, ${v(`d${k}`)})`;
-  // Store candidate k's win bit (pa in {0, 1}) in f_k's alpha as 0.5 + 0.5*pa (exact in {0.5, 1} across all 3 engines,
-  // never 0 so mixF preserves x & z), cutting 6 xyz-d65->srgb intermediate hops from --gamut-text; wb reads f6's z directly.
-  const leaf = (k) => (k > CC
-    ? `color(from color-mix(in srgb, ${T(k)}, color(from color(from ${v(`f${CC}`)} xyz-d65 none none none / calc(max(0, sign(1000 - z)))) srgb none none none / alpha)) srgb var(--gamut--cc-l))`
-    : `color(from color-mix(in srgb, ${T(k)}, color(from ${v(`f${k}`)} srgb var(--gamut--cc-a))) srgb var(--gamut--cc-l))`);
+  const W = ge('max(1.05, y) / max(0.05, min(1.05, y))', `min(20 * y, ${crT} + 9999 * (1 - ${tm}))`);
+  const regs = ['b', 'd1', 'd2', 'p'];
+  const crMix = (k) => `color-mix(in xyz-d65, color(from ${over(T(k))} xyz-d65 var(--gamut--cc-ly)), ${v('lb')})`;
+  const pack3 = (k0) => `color-mix(in xyz-d65, color-mix(in xyz-d65, color(from ${crMix(k0)} xyz-d65 var(--gamut--cc-r0)), color(from ${crMix(k0 + 1)} xyz-d65 var(--gamut--cc-r1))), color(from ${crMix(k0 + 2)} xyz-d65 var(--gamut--cc-r2)))`;
+  const wbExpr = `color(from color(from ${v('lb')} xyz-d65 none none none / calc(${W})) srgb alpha alpha alpha / 1)`;
+  // Max of all 6 ratios in 1 hop from pinned d1/d2; threshold th = target (if tm=1) or max*(1 - 1e-5) (if tm=0).
+  const m12 = `color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 max(x, y, z) none 0 / 1), color(from ${v('d2')} xyz-d65 none max(x, y, z) 0 / 1))`;
+  const thExpr = `color(from ${m12} xyz-d65 none none calc(max(x, y) + ${tm} * (${crT} - max(x, y)) - (1 - ${tm}) * 1e-5 * max(x, y)) / none)`;
+  // Pack 6 pass bits into 3 exact 2-bit xyz-d65 channels: x = p1 + 2*p2, y = p3 + 2*p4, z = p5 + 2*p6 (0 sequential chain!).
+  const thRef = 'var(--gamut--cc-th, black)';
+  const g12 = `color(from color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 x y none / none), ${thRef}) xyz-d65 var(--gamut--cc-pb) none 0 / 1)`;
+  const c34 = `color-mix(in xyz-d65, color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 z none 0 / 1), color(from ${v('d2')} xyz-d65 none x 0 / 1)), color(from ${thRef} xyz-d65 none none calc(2 * z) / 1))`;
+  const g34 = `color(from ${c34} xyz-d65 none var(--gamut--cc-pb) 0 / 1)`;
+  const g56 = `color(from color-mix(in xyz-d65, color(from ${v('d2')} xyz-d65 y z none / none), ${thRef}) xyz-d65 none none calc(2 * var(--gamut--cc-pb)) / 1)`;
+  const pExpr = `color-mix(in xyz-d65, color-mix(in xyz-d65, ${g12}, ${g34}), ${g56})`;
+  const winAlpha = [
+    'mod(x, 2)',
+    'max(0, 1 - abs(x - 2))',
+    'calc((1 - sign(x)) * mod(y, 2))',
+    'calc((1 - sign(x)) * max(0, 1 - abs(y - 2)))',
+    'calc((1 - sign(x + y)) * mod(z, 2))',
+    'calc((1 - sign(x + y)) * max(0, 1 - abs(z - 2)))',
+    'calc(1 - sign(x + y + z))',
+  ];
+  const leaf = (k) => `color(from color-mix(in srgb, ${T(k)}, color(from color(from ${v('p')} xyz-d65 0 0 0 / ${winAlpha[k - 1]}) srgb none none none / alpha)) srgb var(--gamut--cc-l))`;
   const node = (a, b) => `color(from color-mix(in srgb, ${a}, ${b}) srgb var(--gamut--cc-n))`;
   const tree = (ks) => (ks.length === 1 ? leaf(ks[0]) : node(tree(ks.slice(0, ks.length >> 1)), tree(ks.slice(ks.length >> 1))));
   const out = tree(Array.from({ length: CC + 1 }, (_, i) => i + 1));
+  const crExpr = 'max(x, y) / max(0.05, min(x, y))';
   const steps = [
     { name: '--gamut--cc-z', expr: zeroBody },
-    { name: '--gamut--cc-ly', expr: `${lnY} none none / none` },
+    { name: '--gamut--cc-ly', expr: `${ly} none none / none` },
     { name: '--gamut--cc-i', expr: 'none none none / calc(1 - alpha)' },
-    { name: '--gamut--cc-x', expr: 'calc(abs(x - y)) none none / none' },
-    { name: '--gamut--cc-mx', expr: 'none none calc(max(z, x)) / none' },
-    { name: '--gamut--cc-a', expr: 'none none none / calc(2 * alpha - 1)' },
+    { name: '--gamut--cc-r0', expr: `calc(${crExpr}) none 0 / 1` },
+    { name: '--gamut--cc-r1', expr: `none calc(${crExpr}) 0 / 1` },
+    { name: '--gamut--cc-r2', expr: `none none calc(2 * ${crExpr}) / 1` },
+    { name: '--gamut--cc-pb', expr: 'calc(clamp(0, sign(x - z) + 1, 1) + 2 * clamp(0, sign(y - z) + 1, 1))' },
     { name: '--gamut--cc-l', expr: 'r g b / calc(2 * alpha - 1)' },
     { name: '--gamut--cc-n', expr: 'r g b / calc(2 * alpha)' },
-    { name: '--gamut--cc-pa', expr: pass },
-    { name: '--gamut--cc-f', expr: 'none none calc(z + 1000000 * var(--gamut--cc-pa)) / calc(0.5 + 0.5 * var(--gamut--cc-pa))' },
     { name: '--gamut--cc-fb', expr: fbExpr },
     { name: '--gamut--cc-bk', expr: 'var(--gamut--cc-fb, black)' },
-    { name: '--gamut--cc-m', expr: m(CC) },
+    { name: '--gamut--rt-ratio', expr: 'var(--gamut-ratio, -1)' },
     { name: '--gamut--cc-b', expr: `color(from color-mix(in srgb, ${zero('var(--gamut-bg, Canvas)')}, color-mix(in srgb, color(from Canvas srgb r g b / none), color(from var(--gamut-bg, Canvas) srgb var(--gamut--cc-i)))) srgb r g b / none)` },
-    { name: '--gamut--cc-t', expr: 'color(xyz-d65 log(max(1, var(--gamut-ratio, none))) none 1 / none)' },
-    { name: '--gamut--cc-lb', expr: `color(from color(from ${v('b')} xyz-d65 var(--gamut--cc-ly)) xyz-d65 none x none / none)` },
+    { name: '--gamut--cc-lb', expr: `color(from ${v('b')} xyz-d65 none ${ly} none / none)` },
     { name: '--gamut--cc-wb', expr: wbExpr },
-    { name: '--gamut--cc-s0', expr: `color(from color-mix(in xyz-d65, color(from ${v('m')} xyz-d65 none z none / none), ${tXyz}) xyz-d65 none none calc(y + ${tm} * (${lnT} - y) - (1 - ${tm}) * 5e-6) / none)` },
     ...Array.from({ length: CC }, (_, i) => ({ name: `--gamut--cc-c${i + 1}`, expr: zero(t(i + 1)) })),
-    ...Array.from({ length: CC }, (_, i) => ({ name: `--gamut--cc-d${i + 1}`, expr: dExpr(i + 1) })),
-    ...Array.from({ length: CC }, (_, i) => ({ name: `--gamut--cc-f${i + 1}`, expr: `color(from ${mixF(i + 1)} xyz-d65 var(--gamut--cc-f))` })),
+    { name: '--gamut--cc-d1', expr: pack3(1) },
+    { name: '--gamut--cc-d2', expr: pack3(4) },
+    { name: '--gamut--cc-th', expr: thExpr },
+    { name: '--gamut--cc-p', expr: pExpr },
   ];
   return {
     name: 'contrast-color',
@@ -81,7 +93,10 @@ function contrastColorSpec() {
    base (in sRGB, as the page paints). Luminance as the browser converts to xyz-d65. */`,
     args: ['--gamut-bg', '--gamut-ratio none', ...Array.from({ length: CC }, (_, i) => `--gamut-try-${i + 1}`)],
     outProp: '--gamut-text',
-    registers: regs.map((n) => ({ name: `--gamut--cc-${n}`, syntax: '<color>', initial: 'transparent', pin: true })),
+    registers: [
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1', pin: true },
+      ...regs.map((n) => ({ name: `--gamut--cc-${n}`, syntax: '<color>', initial: 'transparent', pin: true })),
+    ],
     steps,
     outExpr: out,
   };
@@ -137,8 +152,8 @@ function readableTextSpec() {
   const baseOut = `color(from color(from color-mix(in srgb-linear, color(from ${linOut} srgb-linear r g b / none), ${ah}) xyz-d65 x y z / alpha) srgb var(--gamut--pm-vu))`;
 
   const baseSteps = [
-    { name: '--gamut--rt-k', expr: 'max(1, var(--gamut--rt-ratio))' },
-    { name: '--gamut--rt-km', expr: '(var(--gamut--rt-k) * var(--gamut--rt-m))' },
+    { name: '--gamut--rt-k', expr: '(max(1, var(--gamut--rt-ratio)) + 3.5 * max(0, sign(-0.5 - var(--gamut--rt-ratio))))' },
+    { name: '--gamut--rt-km', expr: 'max(1, var(--gamut--rt-k) * var(--gamut--rt-m))' },
     { name: '--gamut--rt-md', expr: pos(`${MID_Y} - b`) },
     { name: '--gamut--rt-up0', expr: pos('g - r') },
     { name: '--gamut--rt-br', expr: `(${ge0('min(1.05 / b, 20 * b) - var(--gamut--rt-k)')} * abs(sign(r - b)))` },
@@ -174,7 +189,7 @@ export function readableTextPart() {
   return compileFamilyClass({
     registers: [
       { name: '--gamut-text', syntax: '<color>', inherits: true, initial: 'black' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '4.5' },
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1' },
       { name: '--gamut--rt-t', syntax: '<color>', initial: 'transparent' },
     ],
     rules: [
@@ -233,7 +248,7 @@ export function readableTextDirectFunctions(pool) {
     args: ['--gamut-bg', '--gamut-ratio', '--gamut-readable-from none', '--gamut-readable-to none'],
     registers: [
       { name: '--gamut--rt-bg', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '4.5' },
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1' },
     ],
     steps: [
       ...pmSteps,

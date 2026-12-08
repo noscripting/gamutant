@@ -52,12 +52,10 @@ export function hctGamutTransformPart() {
   });
 }
 
-export function minde3dPart({ shared = false } = {}) {
+export function minde3dPart() {
   const built = hwMinde3dSpec({
     prefix: '--gamut--hm-',
-    sharedPrefix: shared ? '--gamut--as-' : null,
     steps: 3,
-    targets: ALL_GMA_TARGETS,
     inExpr: 'var(--gamut--hm-src)',
   });
   return `${noneHueGuardCss('.minde-3d', { prop: '--gamut--hm-src', src: 'var(--gamut-in)', prefix: '--gamut--hmq-' })}\n${compilePartClass({
@@ -66,7 +64,7 @@ export function minde3dPart({ shared = false } = {}) {
     registers: built.registers,
     steps: built.steps,
     outExpr: built.outExpr,
-    containers: built.targetContainers,
+    containers: [],
   })}`;
 }
 
@@ -79,14 +77,14 @@ export function cam16FitPart() {
 }
 
 export function gmaDirectFunctions(pool) {
-  // minde-3d: 3-vector Gram hardware-ALU active-set Gauss-Newton in OkLab (all 5 --gamut-target gamuts)
-  const m3 = hwMinde3dSpec({ prefix: '--gamut--hm-', steps: 3, targets: ALL_GMA_TARGETS });
+  // minde-3d: hardware-ALU 3-step Heavy-Ball CNL 3D OKLab MINDE (all 5 --gamut-target gamuts, 0 @container, 0 exp/log/pow)
+  const m3 = hwMinde3dSpec({ prefix: '--gamut--hm-', steps: 3, inExpr: 'var(--gamut-in)' });
   const minde3dFn = compilePartFunction({
     name: 'minde-3d',
     fallback: 'in',
     args: ['--gamut-in', '--gamut-wl none'],
     registers: m3.registers,
-    steps: applyTargetSelect(m3.steps, m3.targetContainers),
+    steps: m3.steps,
     outExpr: m3.outExpr,
   }, pool);
 

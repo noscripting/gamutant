@@ -123,12 +123,13 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   // ---- Shared Background APCA Register (--gamut--ps-bg) ----
   const bgClamped = col(bgIn, RGB.map((c) => `clamp(0,${c},1)`), S, '1');
   const bgYs = col(`color(from ${bgClamped} srgb ${apEnc})`, [apwSc, '0', '0'], S, '1');
-  const bgSoft = col(bgYs, [`r + pow(max(0,.022 - r),1.414)`, '0', '0'], S, '1');
+  const bgSoft = col(bgYs, [`max(.00448,r,.00448 + .741*r,.00348 + .83*r)`, '0', '0'], S, '1');
   const qSafe = def('qs', '(max(.1,var(--gamut-lc,60)/100 + .027)/1.14 + .008)');
-  const bgPole = col(bgSoft, ['r', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - ${apPow('r', '.65')} - ${apPow('r', '.56')}`), '0'], S, '1');
+  const bgPow = col(bgSoft, [apPow('max(0,r)', '.56'), apPow('max(0,r)', '.65'), '0'], S, '1');
+  const bgPole = col(bgPow, ['r', 'g', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - g - r`)], S, '1');
   const bgAim = col(bgPole, [
-    `(1 - g)*${apPow(`max(0,${apPow('r', '.56')} - ${qSafe})`, '1/.57')} + g*min(1,${apPow(`max(0,${apPow('r', '.65')} + ${qSafe})`, '1/.62')})`,
-    'g', '0',
+    `min(1,${apPow(`max(0,(1 - b)*(r - ${qSafe}) + b*(g + ${qSafe}))`, '1.754386 - .141483*b')})`,
+    'b', '0',
   ], S, '1');
   const bgLin = col(bgAim, [linRaw('r'), 'g', '0'], S, '1');
   const bgReg = `${P}bg`;

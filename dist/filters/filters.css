@@ -1,4 +1,4 @@
-/*! gamutant.css 0.0.7, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)
+/*! gamutant.css 0.0.8, dist/filters/filters.css: standalone SVG GPU pixel filter kit (20 filters)
    SPDX-License-Identifier: MIT
    Include the matching SVG sprite (dist/filters/photo.svg, dist/filters/dither.svg, or dist/filters/grade-live.svg) in the document. */
 @layer gamutant{

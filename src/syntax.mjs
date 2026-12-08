@@ -29,7 +29,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { GUARD, IF_SUPPORTS, IN0, SEED } from './modules/common.mjs';
 import { A75, ADAPTIVE_TARGETS, ES_ENC, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, rayTrace, secRows, secVals } from './modules/mapping.mjs';
-import { gradientMinde } from './modules/mix.mjs';
+import { gradientMindeAnalytic } from './modules/mix.mjs';
 import { evalKelvinJs } from './modules/kelvin.mjs';
 import { evalAdaptJs } from './modules/adapt.mjs';
 import { evalCvdSimJs } from './modules/cvd-sim.mjs';
@@ -607,7 +607,7 @@ function hwFitMinde() {
 let fitCache;
 function fitData() {
   if (fitCache) return fitCache;
-  const m = hwFitMinde(), gm = gradientMinde(), gmFf = gradientMinde({ noInline: true, halvings: 5 }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
+  const m = hwFitMinde(), gm = gradientMindeAnalytic({ regSrc: true }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
   const n9 = (x) => +x.toPrecision(9);
   const adHx0 = hexBody(0, 0.5, null), adHxA98 = hexBody(0, 0.5, ES_ENC['a98-rgb'].p);
   const esHx0 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, null), esHxA98 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, ES_ENC['a98-rgb'].p);
@@ -618,7 +618,7 @@ function fitData() {
     const prec = ['display-p3', 'rec2020', 'a98-rgb'].includes(g) ? 4 : 5;
     return `--gamut--ad-s: ${kc[kg].s}; --gamut--ad-h0: ${kc[kg].h0}; --gamut--ad-hx: ${g === 'a98-rgb' ? adHxA98 : adHx0}; --gamut--ad-p: ${kc[g].p}; ${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--gamut--oc${i}: ${+kc[g][`m${i}`].toPrecision(prec)};`).join(' ')}`;
   };
-  return (fitCache = { m, gm, gmFf, ad, rt, es, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 });
+  return (fitCache = { m, gm, ad, rt, es, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 });
 }
 const inTopScope = (decl) => {
   for (let p = decl.parent?.parent; p && p.type !== 'root'; p = p.parent) {
@@ -641,13 +641,12 @@ const isRootRule = (rule) => rule.type === 'rule' && /^(:root|html)$/i.test(rule
 const fitLinOf = (g) => (g === 'srgb' ? 'srgb-linear' : g === 'display-p3' ? 'display-p3-linear' : g);
 
 function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Decls, ffDecls }) {
-  const { m, gm, gmFf, ad, rt, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 } = data;
+  const { m, gm, ad, rt, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 } = data;
   const renT = (t) => t.replace(/--(?:gamut-[a-zA-Z0-9_-]+|_[a-z0-9]+)/g, (n) => `${n}_${tag}`);
   const g = target === 'screen' ? 'srgb' : target;
   if (method === 'grad') {
     mainDecls.push(renT(`--gamut--tgt: ${g};`));
     for (const d of gm.helperDecls ?? []) mainDecls.push(renT(d));
-    for (const d of (gmFf.helperDecls ?? []).filter((x) => /^--gamut--m-(s4|o|t1):/.test(x))) ffDecls.push(renT(d));
     if (target === 'screen') {
       p3Decls.push(renT('--gamut--tgt: display-p3;'));
       r20Decls.push(renT('--gamut--tgt: rec2020;'));
@@ -693,7 +692,7 @@ function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Dec
   }
 }
 
-function emitFitItem(method, { k, input, target }, ren, { m, gm, gmFf, ad, rt, es }, { mainDecls, r20Decls, ffDecls }) {
+function emitFitItem(method, { k, input, target }, ren, { m, gm, ad, rt, es }, { mainDecls, r20Decls, ffDecls }) {
   if (method === 'css') {
     mainDecls.push(`--_i_${k}:${input};`, ren(`--_r:${m.srcExpr};`));
     for (const d of m.decls) mainDecls.push(ren(d));
@@ -702,9 +701,8 @@ function emitFitItem(method, { k, input, target }, ren, { m, gm, gmFf, ad, rt, e
   }
   mainDecls.push(`--gamut-in_${k}: ${input};`, `--gamut--in0_${k}: ${ren(IN0)};`);
   if (method === 'grad') {
-    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none);'));
+    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / 1);'));
     for (const d of gm.decls) mainDecls.push(ren(d));
-    if (gmFf.eDecl) ffDecls.push(ren(gmFf.eDecl));
     mainDecls.push(`--gamut-out_${k}: ${ren(gm.out)};`);
     return;
   }
@@ -734,7 +732,7 @@ function emitFitItem(method, { k, input, target }, ren, { m, gm, gmFf, ad, rt, e
 
 function emitFitGroup(sel, items, propsOut) {
   const data = fitData();
-  const objs = { css: data.m, grad: { ...data.gm, regs: ['--gamut--e'] }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
+  const objs = { css: data.m, grad: { ...data.gm, regs: ['--gamut--b'] }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
   const regColor = (name, inh = false) => `@property ${name}{syntax:'<color>';inherits:${inh};initial-value:${inh ? 'transparent' : 'black'}}`;
   const rename = (text, k, regSet, tag, seedVar = 'var(--gamut-in)') => text
     .replaceAll(SEED, seedVar)

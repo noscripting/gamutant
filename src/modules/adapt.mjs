@@ -45,7 +45,7 @@ export function evalAdaptJs(xyzD65, from = 'd65', to = 'd50') {
   return mul3(BRADFORD_INV, cone.map((v, i) => (v * d[i]) / s[i]));
 }
 
-const fmt = (x) => String(+x.toFixed(7)).replace(/^(-?)0\./, '$1.');
+const fmt = (x) => String(+x.toFixed(6)).replace(/^(-?)0\./, '$1.');
 const fmtW = (x) => (Math.abs(x - 1) < 2e-4 ? '1' : String(+x.toFixed(5)).replace(/^(-?)0\./, '$1.'));
 const dotXyz = (row) => row.map((v, j) => {
   const ch = 'xyz'[j];

@@ -83,14 +83,14 @@ const CAM16_DN_COS = (3.05 * 220) / 1403;
 const CAM16_DN_SIN = (-27 + 1.05 * 6300) / 1403;
 const CAM16_RAD2DEG = 2 / DEG; // 114.591559026 deg
 
-const fmt = (x, p = 8) => {
+const fmt = (x, p = 7) => {
   if (Object.is(x, -0) || Math.abs(x) < 1e-14) return '0';
   let s = String(+x.toPrecision(p));
   if (s.includes('e')) s = x.toFixed(12).replace(/0+$/, '');
   return s.replace(/^(-?)0\./, '$1.');
 };
 
-const dotExpr = (row, vec, p = 8) => row
+const dotExpr = (row, vec, p = 7) => row
   .map((k, i) => `${fmt(k, p)} * ${vec[i]}`)
   .join(' + ')
   .replace(/\+ -/g, '- ');
@@ -309,14 +309,13 @@ function surroundDecls(slot, key) {
   return [
     { name: `${VC_P}fs${slot}`, expr: fmt(s.c, 4) },
     { name: `${VC_P}f${slot}`, expr: fmt(s.F, 4) },
-    { name: `${VC_P}nc${slot}`, expr: fmt(s.Nc, 4) },
   ];
 }
 function whiteDecls(slot, key) {
   const w = ZCAM_WHITES[key];
   return [
-    { name: `${VC_P}wx${slot}`, expr: fmt(w[0], 8) },
-    { name: `${VC_P}wz${slot}`, expr: fmt(w[2], 8) },
+    { name: `${VC_P}wx${slot}`, expr: fmt(w[0], 6) },
+    { name: `${VC_P}wz${slot}`, expr: fmt(w[2], 6) },
   ];
 }
 
@@ -349,9 +348,8 @@ export function viewingConditionBlocks(selector = VC_SHARED_SELECTORS, { emitMod
         decls: [
           { name: `${VC_P}fs1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].c, 4)]), 'average') },
           { name: `${VC_P}f1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].F, 4)]), 'average') },
-          { name: `${VC_P}nc1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].Nc, 4)]), 'average') },
-          { name: `${VC_P}wx1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][0], 8)]), 'd65') },
-          { name: `${VC_P}wz1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][2], 8)]), 'd65') },
+          { name: `${VC_P}wx1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][0], 6)]), 'd65') },
+          { name: `${VC_P}wz1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][2], 6)]), 'd65') },
           {
             name: `${VC_P}fs2`,
             expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].c, 4)}`).join('; ')}; else: ${vv('fs1')})`,
@@ -361,16 +359,12 @@ export function viewingConditionBlocks(selector = VC_SHARED_SELECTORS, { emitMod
             expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].F, 4)}`).join('; ')}; else: ${vv('f1')})`,
           },
           {
-            name: `${VC_P}nc2`,
-            expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].Nc, 4)}`).join('; ')}; else: ${vv('nc1')})`,
-          },
-          {
             name: `${VC_P}wx2`,
-            expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][0], 8)}`).join('; ')}; else: var(--gamut-white-x, ${vv('wx1')}))`,
+            expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][0], 6)}`).join('; ')}; else: var(--gamut-white-x, ${vv('wx1')}))`,
           },
           {
             name: `${VC_P}wz2`,
-            expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][2], 8)}`).join('; ')}; else: var(--gamut-white-z, ${vv('wz1')}))`,
+            expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][2], 6)}`).join('; ')}; else: var(--gamut-white-z, ${vv('wz1')}))`,
           },
         ],
       }],
@@ -389,83 +383,102 @@ export function viewingConditionBlocks(selector = VC_SHARED_SELECTORS, { emitMod
   ];
 }
 
-// ---- CSS Math Helpers (radians as bare <number> for cos/sin to avoid WebKit Q1 deg-as-rad bug) ----
-const DEG_TO_RAD = fmt(DEG, 10);
-const RAD_TO_DEG = fmt(1 / DEG, 10);
-const pqEncCss = (ch) => `exp(${fmt(RHO, 9)} * log(${fmt(PQ_A, 10)} - ${fmt(PQ_B, 10)} / (1 + ${fmt(PQ_C3, 8)} * exp(${fmt(PQ_M1, 10)} * log(max(1e-30, ${ch}) / 10000)))))`;
-const pqDecStage1 = (ch) => `exp(${fmt(INV_RHO, 10)} * log(max(1e-30, ${ch})))`;
-const pqDecStage2 = (ch, yw) => `10000 / ${yw} * exp(${fmt(INV_M1, 10)} * log(max(1e-30, max(0, ${ch} - ${fmt(PQ_C1, 8)}) / max(1e-15, ${fmt(PQ_C2, 8)} - ${fmt(PQ_C3, 8)} * ${ch}))))`;
-const eccZcamCss = (hDeg) => `exp(.068 * log(1.015 + cos((${hDeg} + 89.038) * ${DEG_TO_RAD})))`;
-const hkFactorCss = (hDeg) => `(-.16 * sin(${hDeg} * ${DEG_TO_RAD}) + .132 * cos(${hDeg} * ${DEG_TO_RAD}) - .405 * sin(${hDeg} * ${fmt(2 * DEG, 10)}) + .08 * cos(${hDeg} * ${fmt(2 * DEG, 10)}) + .792)`;
+// ---- CSS Native-pow()/exp() Math Helpers (radians as bare <number> for cos/sin) ----
+const DEG_TO_RAD = fmt(DEG, 8);
+const RAD_TO_DEG = fmt(1 / DEG, 8);
+const pqEncScalar = (ch) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${ch}) / 10000, 1305 / 8192)), ${fmt(RHO, 9)})`;
+const eccZcamCss = (hDeg) => `pow(1.015 + cos((${hDeg} + 89.038) * ${DEG_TO_RAD}), .068)`;
+const pqEncStages = (src) => `color(from ${src} xyz-d65 calc(${pqEncScalar('x')}) calc(${pqEncScalar('y')}) calc(${pqEncScalar('z')}) / 1)`;
+const pqDecStage1 = (ch) => `pow(max(1e-30, ${ch}), ${fmt(INV_RHO, 10)})`;
+const pqDecStage2 = (ch, yw) => `10000 / ${yw} * pow(max(1e-30, max(0, ${ch} - 107 / 128) / max(1e-15, 2413 / 128 - 299 / 16 * ${ch})), 8192 / 1305)`;
+const pqDecStages = (src, yw) => {
+  const s4 = `color(from ${src} xyz-d65 calc(${pqDecStage1('x')}) calc(${pqDecStage1('y')}) calc(${pqDecStage1('z')}) / alpha)`;
+  return `color(from ${s4} xyz-d65 calc(${pqDecStage2('x', yw)}) calc(${pqDecStage2('y', yw)}) calc(${pqDecStage2('z', yw)}) / alpha)`;
+};
+const hkFactorCss = (hDeg) => `(-.16 * sin(${hDeg} * ${DEG_TO_RAD}) + .132 * cos(${hDeg} * ${DEG_TO_RAD}) - .405 * sin(2 * ${hDeg} * ${DEG_TO_RAD}) + .08 * cos(2 * ${hDeg} * ${DEG_TO_RAD}) + .792)`;
 
-// Build unregistered ZCAM viewing-condition scalar declarations for slot `s` (1 = source, 2 = destination).
-// Packs (Iw, n, Qw, kC, g0, g1, g2) in 0 @property registers!
-function zcamSlotDecls(s, { basis = M16, prefix = '--gamut--zc-' } = {}) {
-  const Z = (k) => `var(${prefix}${k})`;
+// Shared slot-1/2 viewing-condition scalar decls (yw, la, yb, D, n, fb, mw0..2) using --gamut--vc- prefix.
+function vcAdaptDecls(s, { defaultYw = '203', defaultLa = '100', defaultYb = null } = {}) {
   const ywIn = s === '1'
-    ? 'max(1e-6, var(--gamut-hdr-white-nits, 203))'
-    : `max(1e-6, var(--gamut-to-white-nits, ${Z('yw1')}))`;
+    ? `max(1e-6, var(--gamut-hdr-white-nits, ${defaultYw}))`
+    : `max(1e-6, var(--gamut-to-white-nits, ${vv('yw1')}))`;
   const laIn = s === '1'
-    ? 'max(1e-6, var(--gamut-hdr-la, 100))'
-    : `max(1e-6, var(--gamut-to-la, ${Z('la1')}))`;
+    ? `max(1e-6, var(--gamut-hdr-la, ${defaultLa}))`
+    : `max(1e-6, var(--gamut-to-la, ${vv('la1')}))`;
   const ybIn = s === '1'
-    ? `max(1e-6, var(--gamut-hdr-background, calc(${Z('yw1')} * .2)))`
-    : `max(1e-6, var(--gamut-to-background, calc(${Z('yw2')} * (${Z('yb1')} / ${Z('yw1')}))))`;
+    ? `max(1e-6, var(--gamut-hdr-background, ${defaultYb ?? `calc(${vv('yw1')} * .2)`}))`
+    : `max(1e-6, var(--gamut-to-background, calc(${vv('yw2')} * (${vv('yb1')} / ${vv('yw1')}))))`;
   const wx = s === '1' ? `var(--gamut-white-x, ${vv('wx1')})` : `var(--gamut-to-white-x, ${vv('wx2')})`;
   const wz = s === '1' ? `var(--gamut-white-z, ${vv('wz1')})` : `var(--gamut-to-white-z, ${vv('wz2')})`;
-  const fs = vv(`fs${s}`);
   const f = vv(`f${s}`);
-  const mt = mul(basis, D65_TARGET);
-  const c1w = `(${fmt(CONE[1][0], 8)} * ${wx} + ${fmt(CONE[1][1], 8)} + ${fmt(CONE[1][2], 8)} * ${wz})`;
-
   const decls = [
-    { name: `${prefix}yw${s}`, expr: ywIn },
-    { name: `${prefix}la${s}`, expr: laIn },
-    { name: `${prefix}yb${s}`, expr: ybIn },
-    { name: `${prefix}D${s}`, expr: `(${f} * (1 - exp((-42 - ${Z(`la${s}`)}) / 92) / 3.6))` },
-    { name: `${prefix}fb${s}`, expr: `sqrt(${Z(`yb${s}`)} / ${Z(`yw${s}`)})` },
-    { name: `${prefix}fl${s}`, expr: `(.171 * exp(log(${Z(`la${s}`)}) / 3) * (1 - exp(-48 * ${Z(`la${s}`)} / 9)))` },
-    { name: `${prefix}n${s}`, expr: `(1.6 * ${fs} / exp(.12 * log(${Z(`fb${s}`)})))` },
-    { name: `${prefix}iw${s}`, expr: `(${pqEncCss(`(${Z(`yw${s}`)} * ${c1w})`)} - ${fmt(PQ_EPS, 10)})` },
-    { name: `${prefix}qw${s}`, expr: `(2700 * exp(2.2 * log(${fs})) * sqrt(${Z(`fb${s}`)}) * exp(.2 * log(${Z(`fl${s}`)})) * exp(${Z(`n${s}`)} * log(${Z(`iw${s}`)})))` },
-    // Exact F_L-cancelled chroma coefficient: kC = 100 * Cf / Qw = 100 / (27 * fs^2.2 * fb^0.6 * Iw^(0.78 + n))
-    { name: `${prefix}kc${s}`, expr: `(100 / (27 * exp(2.2 * log(${fs})) * exp(.6 * log(${Z(`fb${s}`)})) * exp((.78 + ${Z(`n${s}`)}) * log(${Z(`iw${s}`)}))))` },
+    { name: `${VC_P}yw${s}`, expr: ywIn },
+    { name: `${VC_P}la${s}`, expr: laIn },
+    { name: `${VC_P}yb${s}`, expr: ybIn },
+    { name: `${VC_P}D${s}`, expr: `clamp(0, ${f} * (1 - exp((-1 * ${vv(`la${s}`)} - 42) / 92) / 3.6), 1)` },
+    { name: `${VC_P}n${s}`, expr: `(${vv(`yb${s}`)} / ${vv(`yw${s}`)})` },
+    { name: `${VC_P}fb${s}`, expr: `sqrt(${vv(`n${s}`)})` },
   ];
   for (let i = 0; i < 3; i++) {
-    const mw = `(${fmt(basis[i][0], 8)} * ${wx} + ${fmt(basis[i][1], 8)} + ${fmt(basis[i][2], 8)} * ${wz})`;
-    decls.push({ name: `${prefix}g${s}_${i}`, expr: `(1 - ${Z(`D${s}`)} + ${Z(`D${s}`)} * ${fmt(mt[i], 8)} / ${mw})` });
+    decls.push({ name: `${VC_P}mw${s}_${i}`, expr: `(${fmt(M16[i][0], 7)} * ${wx} + ${fmt(M16[i][1], 7)} + ${fmt(M16[i][2], 7)} * ${wz})` });
   }
   return decls;
 }
 
-// Build forward ZCAM color(from src ...) expression -> color(xyz-d65 J C h / 1).
+// Build unregistered ZCAM viewing-condition scalar declarations for slot `s` (1 = source, 2 = destination).
+// Packs (Iw, n, Qw, kC, g0, g1, g2) in 0 @property registers!
+function zcamSlotDecls(s, { basis = M16, prefix = '--gamut--zc-', includeAdapt = true } = {}) {
+  const Z = (k) => `var(${prefix}${k})`;
+  const wx = s === '1' ? `var(--gamut-white-x, ${vv('wx1')})` : `var(--gamut-to-white-x, ${vv('wx2')})`;
+  const wz = s === '1' ? `var(--gamut-white-z, ${vv('wz1')})` : `var(--gamut-to-white-z, ${vv('wz2')})`;
+  const fs = vv(`fs${s}`);
+  const fs22 = `(${fs} * ${fs} * (.649 + ${fs} * (.544 - .201 * ${fs})))`;
+  const mt = mul(basis, D65_TARGET);
+  const c1w = `(${fmt(CONE[1][0], 7)} * ${wx} + ${fmt(CONE[1][1], 7)} + ${fmt(CONE[1][2], 7)} * ${wz})`;
+
+  const decls = [
+    ...(includeAdapt ? vcAdaptDecls(s) : []),
+    { name: `${prefix}fl${s}`, expr: `(.171 * pow(${vv(`la${s}`)}, 1 / 3) * (1 - 1 / (1 + 200 * ${vv(`la${s}`)} * ${vv(`la${s}`)})))` },
+    { name: `${prefix}n${s}`, expr: `(1.6 * ${fs} / pow(${vv(`fb${s}`)}, .12))` },
+    { name: `${prefix}iw${s}`, expr: `(${pqEncScalar(`(${vv(`yw${s}`)} * ${c1w})`)} - 3.7035e-11)` },
+    { name: `${prefix}qw${s}`, expr: `(2700 * ${fs22} * sqrt(${vv(`fb${s}`)}) * pow(${Z(`fl${s}`)}, .2) * pow(${Z(`iw${s}`)}, ${Z(`n${s}`)}))` },
+    // Exact F_L-cancelled chroma coefficient: kC = 100 * Cf / Qw = 100 / (27 * fs^2.2 * fb^0.6 * Iw^(0.78 + n))
+    { name: `${prefix}kc${s}`, expr: `(100 / (27 * ${fs22} * pow(${vv(`fb${s}`)}, .6) * pow(${Z(`iw${s}`)}, .78 + ${Z(`n${s}`)})))` },
+  ];
+  for (let i = 0; i < 3; i++) {
+    const mw = basis === M16 ? vv(`mw${s}_${i}`) : `(${fmt(basis[i][0], 7)} * ${wx} + ${fmt(basis[i][1], 7)} + ${fmt(basis[i][2], 7)} * ${wz})`;
+    decls.push({ name: `${prefix}g${s}_${i}`, expr: `(1 - ${vv(`D${s}`)} + ${vv(`D${s}`)} * ${fmt(mt[i], 7)} / ${mw})` });
+  }
+  return decls;
+}
+
+// Build forward ZCAM color(from src ...) expression -> color(xyz-d65 J C h / 1) with zero-pow PQ!
 function buildZcamForwardExpr(srcExpr, { prefix = '--gamut--zc-', basis = M16 } = {}) {
   const Z = (k) => `var(${prefix}${k})`;
   const cmInv = basis === CAT02 ? CONE_CAT02INV : CONE_M16INV;
   const s1 = `color(from ${srcExpr} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(basis[i], ['x', 'y', 'z'])}) * ${Z(`g1_${i}`)})`).join(' ')} / 1)`;
-  const s2 = `color(from ${s1} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(cmInv[i], ['x', 'y', 'z'])}) * ${Z('yw1')})`).join(' ')} / 1)`;
-  const s3 = `color(from ${s2} xyz-d65 calc(${pqEncCss('x')}) calc(${pqEncCss('y')}) calc(${pqEncCss('z')}) / 1)`;
+  const s2 = `color(from ${s1} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(cmInv[i], ['x', 'y', 'z'])}) * ${vv('yw1')})`).join(' ')} / 1)`;
+  const s3 = pqEncStages(s2);
   // Subtract G' from R' and B' directly so neutral greys yield exact a_z = b_z = 0 even in float32.
-  const s4 = `color(from ${s3} xyz-d65 calc(max(0, y - ${fmt(PQ_EPS, 10)})) calc(3.524 * (x - y) + .542708 * (z - y)) calc(.199076 * (x - y) - 1.295875 * (z - y)) / 1)`;
-  const jExpr = `max(0, sign(x)) * 100 * exp(${Z('n1')} * log(max(1e-30, x) / ${Z('iw1')}))`;
+  const s4 = `color(from ${s3} xyz-d65 calc(max(0, y - 3.7035e-11)) calc(3.524 * (x - y) + .542708 * (z - y)) calc(.199076 * (x - y) - 1.295875 * (z - y)) / 1)`;
+  const jExpr = `max(0, sign(x)) * 100 * pow(max(1e-30, x) / ${Z('iw1')}, ${Z('n1')})`;
   const hExpr = `max(0, sign(hypot(y, z))) * mod(atan2(z, y) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
   const s5 = `color(from ${s4} xyz-d65 calc(${jExpr}) calc(hypot(y, z)) calc(${hExpr}) / 1)`;
-  const cExpr = `max(0, sign(y)) * ${Z('kc1')} * exp(.74 * log(max(1e-30, y))) * ${eccZcamCss('z')}`;
+  const cExpr = `max(0, sign(y)) * ${Z('kc1')} * pow(max(1e-30, y), .74) * ${eccZcamCss('z')}`;
   return `color(from ${s5} xyz-d65 x calc(${cExpr}) z / 1)`;
 }
 
-// Build inverse ZCAM color(from jchTarget ...) -> color(xyz-d65 X Y Z / <source-alpha>).
+// Build inverse ZCAM color(from jchTarget ...) -> color(xyz-d65 X Y Z / <source-alpha>) with zero-pow PQ!
 function buildZcamInverseExpr(jchExpr, inAlphaExpr, { prefix = '--gamut--zc-', basis = M16 } = {}) {
   const Z = (k) => `var(${prefix}${k})`;
   const mConeInv = basis === CAT02 ? CAT02_CONEINV : M16_CONEINV;
   const bInv = basis === CAT02 ? CAT02_INV : M16_INV;
-  const izOut = `max(0, sign(x)) * ${Z('iw2')} * exp(log(max(1e-30, x / 100)) / ${Z('n2')}) + ${fmt(PQ_EPS, 10)}`;
-  const radOut = `max(0, sign(y)) * exp(log(max(1e-30, y / (${Z('kc2')} * ${eccZcamCss('z')}))) / .74)`;
+  const izOut = `max(0, sign(x)) * ${Z('iw2')} * pow(max(1e-30, x / 100), 1 / ${Z('n2')}) + 3.7035e-11`;
+  const radOut = `max(0, sign(y)) * pow(max(1e-30, y / (${Z('kc2')} * ${eccZcamCss('z')})), 1 / .74)`;
   const s1 = `color(from ${jchExpr} xyz-d65 calc(${izOut}) calc(${radOut}) z / calc(max(0, sign(max(x, y)))))`;
   const s2 = `color(from ${s1} xyz-d65 x calc(y * cos(z * ${DEG_TO_RAD})) calc(y * sin(z * ${DEG_TO_RAD})) / alpha)`;
   const s3 = `color(from ${s2} xyz-d65 ${[0, 1, 2].map((i) => `calc(${dotExpr(OPP_INV[i], ['x', 'y', 'z'])})`).join(' ')} / alpha)`;
-  const s4 = `color(from ${s3} xyz-d65 calc(${pqDecStage1('x')}) calc(${pqDecStage1('y')}) calc(${pqDecStage1('z')}) / alpha)`;
-  const s5 = `color(from ${s4} xyz-d65 calc(${pqDecStage2('x', Z('yw2'))}) calc(${pqDecStage2('y', Z('yw2'))}) calc(${pqDecStage2('z', Z('yw2'))}) / alpha)`;
+  const s5 = pqDecStages(s3, vv('yw2'));
   const s6 = `color(from ${s5} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(mConeInv[i], ['x', 'y', 'z'])}) / ${Z(`g2_${i}`)})`).join(' ')} / alpha)`;
   const xyzOut = `color(from ${s6} xyz-d65 ${[0, 1, 2].map((i) => `calc(alpha * (${dotExpr(bInv[i], ['x', 'y', 'z'])}))`).join(' ')} / none)`;
   // Preserve exact source alpha even when alpha = 0 (mapped through [0.5, 1] so color-mix never zeroes channels).
@@ -487,9 +500,8 @@ export function zcamPart({ includeCat02 = false } = {}) {
   const editStage = `color(from var(${jchReg}) xyz-d65 calc(${jTarget}) calc(${cTarget}) calc(${hTarget}) / 1)`;
 
   // Follow-Up #2: Closed-form Helmholtz-Kohlrausch (H-K) brightness-matched target (J, C, h).
-  // Reference color -> forward ZCAM -> J_HK(ref) = J + k_HK * strength * f1(h) * C^0.587 stored in --gamut--hk-r (x).
   const hkStrength = 'var(--gamut-hk-strength, 1)';
-  const hkBoost = (cCh, hCh) => `(${fmt(HK_ZCAM_K, 4)} * ${hkStrength} * ${hkFactorCss(hCh)} * max(0, sign(${cCh})) * exp(${fmt(HK_EXP, 4)} * log(max(1e-30, ${cCh}))))`;
+  const hkBoost = (cCh, hCh) => `(${fmt(HK_ZCAM_K, 4)} * ${hkStrength} * ${hkFactorCss(hCh)} * max(0, sign(${cCh})) * pow(max(1e-30, ${cCh}), ${fmt(HK_EXP, 4)}))`;
   const hkRefFwd = buildZcamForwardExpr('var(--gamut-hk-ref, var(--gamut--zc-in))', { prefix: P });
   const hkRefExpr = `color(from ${hkRefFwd} xyz-d65 calc(x + ${hkBoost('y', 'z')}) 0 0 / 1)`;
   const hkGathered = `color-mix(in xyz-d65, color(from var(${hkRefReg}) xyz-d65 x none none / none), color(from var(${jchReg}) xyz-d65 none calc(${cTarget}) calc(${hTarget}) / 1))`;
@@ -497,34 +509,38 @@ export function zcamPart({ includeCat02 = false } = {}) {
 
   // Compact VC barrier: pack (100*Iw1, n1, Qw1) and (100*Iw2, n2, Qw2)? Not even needed for ZCAM —
   // unregistered scalar expansion is < 6 KB, keeping 100% Float64 VC precision with 0 <number> regs!
-  const zcamBaseDecls = [
+  const vcDefaultDecls = [
     ...surroundDecls('1', 'average'),
     ...whiteDecls('1', 'd65'),
     { name: `${VC_P}fs2`, expr: vv('fs1') },
     { name: `${VC_P}f2`, expr: vv('f1') },
-    { name: `${VC_P}nc2`, expr: vv('nc1') },
     { name: `${VC_P}wx2`, expr: `var(--gamut-white-x, ${vv('wx1')})` },
     { name: `${VC_P}wz2`, expr: `var(--gamut-white-z, ${vv('wz1')})` },
-    ...zcamSlotDecls('1', { prefix: P }),
-    ...zcamSlotDecls('2', { prefix: P }),
+    ...vcAdaptDecls('1'),
+    ...vcAdaptDecls('2'),
+  ];
+  const zcamBaseDecls = [
+    ...zcamSlotDecls('1', { prefix: P, includeAdapt: false }),
+    ...zcamSlotDecls('2', { prefix: P, includeAdapt: false }),
     { name: `${P}qj`, expr: '1' },
     { name: `${P}qc`, expr: '1' },
     { name: jchReg, expr: buildZcamForwardExpr(inExpr, { prefix: P }) },
     { name: '--gamut-zcam-jch', expr: `var(${jchReg})` },
-    { name: '--gamut-out', expr: buildZcamInverseExpr(editStage, inExpr, { prefix: P }) },
+    { name: `${P}ed`, expr: editStage },
+    { name: '--gamut-out', expr: buildZcamInverseExpr(Z('ed'), inExpr, { prefix: P }) },
   ];
 
   // Follow-Up #1: Automatic Dark-Mode Perceptual Appearance Compensation (.dark-adapt)
   const darkAdaptDecls = [
     ...surroundDecls('2', 'dark'),
-    { name: `${P}la2`, expr: 'max(1e-6, var(--gamut-dark-la, 15))' },
-    { name: `${P}yb2`, expr: `max(1e-6, var(--gamut-dark-background, calc(${Z('yw2')} * .1)))` },
+    { name: `${VC_P}la2`, expr: 'max(1e-6, var(--gamut-dark-la, 15))' },
+    { name: `${VC_P}yb2`, expr: `max(1e-6, var(--gamut-dark-background, calc(${vv('yw2')} * .1)))` },
     // Match J_z + M_z (Hunt colorfulness + Bartleson-Breneman contrast while keeping media white at J=100)
     { name: `${P}qc`, expr: `(${Z('qw1')} / ${Z('qw2')})` },
   ];
 
   const blocks = [
-    ...viewingConditionBlocks('.zcam, .surround, .dark-adapt, .hk-match'),
+    ...viewingConditionBlocks(VC_SHARED_SELECTORS),
     // Transfer intent modifiers: Hunt (J, M, h) & Absolute Hunt+Stevens (Q, M, h)
     {
       at: '@container style(--gamut-zcam-mode: hunt)',
@@ -578,12 +594,13 @@ export function zcamPart({ includeCat02 = false } = {}) {
       { name: hkRefReg, syntax: '<color>', initial: 'transparent' },
     ],
     rules: [
+      { selector: VC_SHARED_SELECTORS, decls: vcDefaultDecls },
       { selector: '.zcam, .surround, .dark-adapt, .hk-match', decls: zcamBaseDecls },
       {
         selector: '.hk-match',
         decls: [
           { name: hkRefReg, expr: hkRefExpr },
-          { name: '--gamut-out', expr: buildZcamInverseExpr(hkEditStage, inExpr, { prefix: P }) },
+          { name: `${P}ed`, expr: hkEditStage },
         ],
       },
     ],
@@ -592,90 +609,97 @@ export function zcamPart({ includeCat02 = false } = {}) {
 }
 
 // ---- 2. Viewing-Condition-Aware CIECAM16 (.cam16-vc) & HCT (.hct-vc) ----
-function cam16SlotDecls(s, { prefix = '--gamut--c16-', defaultLa = '31.830989', defaultYw = '100', defaultYb = '20' } = {}) {
+function cam16SlotDecls(s, { prefix = '--gamut--c16-', defaultLa = '31.830989', defaultYw = '100', defaultYb = '20', includeAdapt = true } = {}) {
   const C = (k) => `var(${prefix}${k})`;
-  const ywIn = s === '1'
-    ? `max(1e-6, var(--gamut-hdr-white-nits, ${defaultYw}))`
-    : `max(1e-6, var(--gamut-to-white-nits, ${C('yw1')}))`;
-  const laIn = s === '1'
-    ? `max(1e-6, var(--gamut-hdr-la, ${defaultLa}))`
-    : `max(1e-6, var(--gamut-to-la, ${C('la1')}))`;
-  const ybIn = s === '1'
-    ? `max(1e-6, var(--gamut-hdr-background, ${defaultYb}))`
-    : `max(1e-6, var(--gamut-to-background, calc(${C('yw2')} * (${C('yb1')} / ${C('yw1')}))))`;
-  const wx = s === '1' ? `var(--gamut-white-x, ${vv('wx1')})` : `var(--gamut-to-white-x, ${vv('wx2')})`;
-  const wz = s === '1' ? `var(--gamut-white-z, ${vv('wz1')})` : `var(--gamut-to-white-z, ${vv('wz2')})`;
   const fs = vv(`fs${s}`);
-  const f = vv(`f${s}`);
-  const nc = vv(`nc${s}`);
+  const nc = vv(`f${s}`);
 
   const decls = [
-    { name: `${prefix}yw${s}`, expr: ywIn },
-    { name: `${prefix}la${s}`, expr: laIn },
-    { name: `${prefix}yb${s}`, expr: ybIn },
-    { name: `${prefix}D${s}`, expr: `clamp(0, ${f} * (1 - exp((-42 - ${C(`la${s}`)}) / 92) / 3.6), 1)` },
-    { name: `${prefix}k4_${s}`, expr: `(1 / ((5 * ${C(`la${s}`)} + 1) * (5 * ${C(`la${s}`)} + 1) * (5 * ${C(`la${s}`)} + 1) * (5 * ${C(`la${s}`)} + 1)))` },
-    { name: `${prefix}fl${s}`, expr: `(${C(`k4_${s}`)} * ${C(`la${s}`)} + .1 * (1 - ${C(`k4_${s}`)}) * (1 - ${C(`k4_${s}`)}) * exp(log(5 * ${C(`la${s}`)}) / 3))` },
-    { name: `${prefix}n${s}`, expr: `(${C(`yb${s}`)} / ${C(`yw${s}`)})` },
-    { name: `${prefix}cz${s}`, expr: `(${fs} * (1.48 + sqrt(${C(`n${s}`)})))` },
-    { name: `${prefix}nbb${s}`, expr: `(.725 / exp(.2 * log(${C(`n${s}`)})))` },
-    { name: `${prefix}k73_${s}`, expr: `exp(.73 * log(max(1e-9, 1.64 - exp(${C(`n${s}`)} * log(.29)))))` },
-    { name: `${prefix}p1_${s}`, expr: `(${fmt(50000 / 13, 8)} * ${nc} * ${C(`nbb${s}`)})` },
+    ...(includeAdapt ? vcAdaptDecls(s, { defaultYw, defaultLa, defaultYb }) : []),
+    { name: `${prefix}k4_${s}`, expr: `(1 / ((5 * ${vv(`la${s}`)} + 1) * (5 * ${vv(`la${s}`)} + 1) * (5 * ${vv(`la${s}`)} + 1) * (5 * ${vv(`la${s}`)} + 1)))` },
+    { name: `${prefix}fl${s}`, expr: `(${C(`k4_${s}`)} * ${vv(`la${s}`)} + .1 * (1 - ${C(`k4_${s}`)}) * (1 - ${C(`k4_${s}`)}) * pow(5 * ${vv(`la${s}`)}, 1 / 3))` },
+    { name: `${prefix}cz${s}`, expr: `(${fs} * (1.48 + ${vv(`fb${s}`)}))` },
+    { name: `${prefix}nbb${s}`, expr: `(.725 / pow(${vv(`n${s}`)}, .2))` },
+    { name: `${prefix}k73_${s}`, expr: `pow(max(1e-9, 1.64 - (1 - .6189 * ${vv(`n${s}`)} + .1277 * ${vv(`n${s}`)} * ${vv(`n${s}`)}) / (1 + .6189 * ${vv(`n${s}`)} + .1277 * ${vv(`n${s}`)} * ${vv(`n${s}`)})), .73)` },
+    { name: `${prefix}p1_${s}`, expr: `(${fmt(50000 / 13, 6)} * ${nc} * ${C(`nbb${s}`)})` },
   ];
   const awTerms = [];
   for (let i = 0; i < 3; i++) {
-    const mw = `(${fmt(M16[i][0], 8)} * ${wx} + ${fmt(M16[i][1], 8)} + ${fmt(M16[i][2], 8)} * ${wz})`;
-    decls.push({ name: `${prefix}mw${s}_${i}`, expr: mw });
-    decls.push({ name: `${prefix}d${s}_${i}`, expr: `(${C(`D${s}`)} / ${C(`mw${s}_${i}`)} + 1 - ${C(`D${s}`)})` });
-    // Compressed white response: 400 / (1 + 27.13 * (FL * (D + (1-D)*mw))^-0.42)
-    const wIn = `(${C(`fl${s}`)} * (${C(`D${s}`)} + (1 - ${C(`D${s}`)}) * ${C(`mw${s}_${i}`)}))`;
-    const awCh = `(400 / (1 + 27.13 * exp(-.42 * log(max(1e-30, ${wIn})))))`;
+    const mw = vv(`mw${s}_${i}`);
+    decls.push({ name: `${prefix}d${s}_${i}`, expr: `(${vv(`D${s}`)} / ${mw} + 1 - ${vv(`D${s}`)})` });
+    // Compressed white response: 400 / (1 + 27.13 * (FL * d_i * mw)^-0.42)
+    const wIn = `(${C(`fl${s}`)} * ${C(`d${s}_${i}`)} * ${mw})`;
+    const awCh = `(400 / (1 + 27.13 * pow(max(1e-30, ${wIn}), -.42)))`;
     awTerms.push(i === 0 ? `2 * ${awCh}` : i === 1 ? awCh : `.05 * ${awCh}`);
   }
   decls.push({ name: `${prefix}aw${s}`, expr: `((${awTerms.join(' + ')}) * ${C(`nbb${s}`)})` });
   return decls;
 }
 
-// Inverse CIECAM16 from a color(xyz-d65 J C h / 1) -> color(xyz-d65 X Y Z / 1).
-function buildCam16InverseExpr(jchExpr, slot = '2', { prefix = '--gamut--c16-' } = {}) {
+// Forward CIECAM16 from src -> color(xyz-d65 J C h / 1).
+function buildCam16ForwardExpr(srcExpr, { prefix = '--gamut--c16-' } = {}) {
   const C = (k) => `var(${prefix}${k})`;
-  const p2Expr = `max(0, sign(x)) * ${C(`aw${slot}`)} * exp(log(max(1e-30, x / 100)) / ${C(`cz${slot}`)}) / ${C(`nbb${slot}`)} + .305`;
-  const tExpr = `max(0, sign(y)) * max(0, sign(x)) * exp(log(max(1e-30, y / max(1e-12, sqrt(max(1e-12, x / 100)) * ${C(`k73_${slot}`)}))) / .9)`;
-  const s1 = `color(from ${jchExpr} xyz-d65 calc(${p2Expr}) calc(${tExpr}) z / calc(max(0, sign(max(x, y)))))`;
-  const et = `((cos((z + ${fmt(CAM16_RAD2DEG, 8)}) * ${DEG_TO_RAD}) + 3.8) / 4)`;
-  const dn = `(${C(`p1_${slot}`)} * ${et} + y * (${fmt(CAM16_DN_COS, 8)} * cos(z * ${DEG_TO_RAD}) + ${fmt(CAM16_DN_SIN, 8)} * sin(z * ${DEG_TO_RAD})))`;
-  const aExpr = `${fmt(CAM16_K, 8)} * x * y * cos(z * ${DEG_TO_RAD}) / ${dn}`;
-  const bExpr = `${fmt(CAM16_K, 8)} * x * y * sin(z * ${DEG_TO_RAD}) / ${dn}`;
-  const s2 = `color(from ${s1} xyz-d65 x calc(${aExpr}) calc(${bExpr}) / alpha)`;
-  const s3 = `color(from ${s2} xyz-d65 ${[0, 1, 2].map((i) => `calc(${dotExpr(CAM16_INV_OPP[i], ['x', 'y', 'z'])})`).join(' ')} / alpha)`;
-  const uncomp = (ch, i) => `sign(${ch} - .1) * exp(log(max(1e-30, 27.13 * abs(${ch} - .1) / max(1e-9, 400 - abs(${ch} - .1)))) / .42) / (${C(`fl${slot}`)} * ${C(`d${slot}_${i}`)})`;
-  const s4 = `color(from ${s3} xyz-d65 calc(${uncomp('x', 0)}) calc(${uncomp('y', 1)}) calc(${uncomp('z', 2)}) / alpha)`;
-  return `color(from ${s4} xyz-d65 ${[0, 1, 2].map((i) => `calc(alpha * (${dotExpr(M16_INV[i], ['x', 'y', 'z'])}))`).join(' ')} / 1)`;
-}
-
-export function cam16VcPart({ emitModifiers = true } = {}) {
-  const P = '--gamut--c16-';
-  const C = (k) => `var(${P}${k})`;
-  const inExpr = 'var(--gamut--c16-in)';
-  const jchReg = `${P}jch`;
-
-  // Pack key viewing-condition constants into ONE <color> reg per slot so Aw / FL / cz expand cleanly < 6 KB!
-  // v1 = (Aw1, cz1, FL1), v2 = (Aw2, cz2, FL2) — Wait: let's measure whether unregistered CAM16-VC expands < 20 KB first.
-  // Actually, Aw1 is referenced only ONCE in forward J, Aw2 ONCE in inverse p2, FL ONCE per channel -> tiny expansion!
-  const s1 = `color(from ${inExpr} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(M16[i], ['x', 'y', 'z'])}) * ${C(`d1_${i}`)} * ${C('fl1')})`).join(' ')} / 1)`;
-  const comp = (ch) => `sign(${ch}) * 400 / (1 + 27.13 * exp(-.42 * log(max(1e-30, abs(${ch})))))`;
+  const s1 = `color(from ${srcExpr} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(M16[i], ['x', 'y', 'z'])}) * ${C(`d1_${i}`)} * ${C('fl1')})`).join(' ')} / 1)`;
+  const comp = (ch) => `sign(${ch}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${ch})), -.42))`;
   const s2 = `color(from ${s1} xyz-d65 calc(${comp('x')}) calc(${comp('y')}) calc(${comp('z')}) / 1)`;
   const aOpp = '((x - y) + (z - y) / 11)';
   const bOpp = '((x + y - 2 * z) / 9)';
   const A = `((2 * x + y + .05 * z) * ${C('nbb1')})`;
   const u = '(x + y + 1.05 * z + .305)';
-  const jFwd = `max(0, sign(${A})) * 100 * exp(${C('cz1')} * log(max(1e-30, ${A}) / ${C('aw1')}))`;
+  const jFwd = `max(0, sign(${A})) * 100 * pow(max(1e-30, ${A}) / ${C('aw1')}, ${C('cz1')})`;
   const huFwd = `hypot(${aOpp}, ${bOpp}) / max(1e-20, ${u})`;
   const hFwd = `max(0, sign(hypot(${aOpp}, ${bOpp}))) * mod(atan2(${bOpp}, ${aOpp}) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
   const s3 = `color(from ${s2} xyz-d65 calc(${jFwd}) calc(${huFwd}) calc(${hFwd}) / 1)`;
-  const tFwd = `(${C('p1_1')} * ((cos((z + ${fmt(CAM16_RAD2DEG, 8)}) * ${DEG_TO_RAD}) + 3.8) / 4) * y)`;
-  const cFwd = `max(0, sign(y)) * exp(.9 * log(max(1e-30, ${tFwd}))) * ${C('k73_1')} * sqrt(max(0, x) / 100)`;
-  const fwdExpr = `color(from ${s3} xyz-d65 x calc(${cFwd}) z / 1)`;
+  const tFwd = `(${C('p1_1')} * ((cos(z * ${DEG_TO_RAD} + 2) + 3.8) / 4) * y)`;
+  const cFwd = `max(0, sign(y)) * pow(max(1e-30, ${tFwd}), .9) * ${C('k73_1')} * sqrt(max(0, x) / 100)`;
+  return `color(from ${s3} xyz-d65 x calc(${cFwd}) z / 1)`;
+}
+
+// Inverse CIECAM16 from color(xyz-d65 J C h / 1) (or (q, C, h) when fromQ=true) -> color(xyz-d65 X Y Z / 1).
+function buildCam16InverseExpr(jchExpr, slot = '2', { prefix = '--gamut--c16-', fromQ = false } = {}) {
+  const C = (k) => `var(${prefix}${k})`;
+  const p2Expr = fromQ
+    ? `${C(`aw${slot}`)} * x / ${C(`nbb${slot}`)} + .305`
+    : `max(0, sign(x)) * ${C(`aw${slot}`)} * pow(max(1e-30, x / 100), 1 / ${C(`cz${slot}`)}) / ${C(`nbb${slot}`)} + .305`;
+  const sqrtJ = fromQ ? `pow(max(1e-9, x), .5 * ${C(`cz${slot}`)})` : 'sqrt(max(1e-12, x / 100))';
+  const tExpr = `max(0, sign(y)) * max(0, sign(x)) * pow(max(1e-30, y / max(1e-12, ${sqrtJ} * ${C(`k73_${slot}`)})), 1 / .9)`;
+  const s1 = `color(from ${jchExpr} xyz-d65 calc(${p2Expr}) calc(${tExpr}) z / ${fromQ ? '1' : 'calc(max(0, sign(max(x, y))))'})`;
+  const et = `((cos(z * ${DEG_TO_RAD} + 2) + 3.8) / 4)`;
+  const dn = `(${C(`p1_${slot}`)} * ${et} + y * (${fmt(CAM16_DN_COS, 6)} * cos(z * ${DEG_TO_RAD}) + ${fmt(CAM16_DN_SIN, 6)} * sin(z * ${DEG_TO_RAD})))`;
+  const aExpr = `${fmt(CAM16_K, 6)} * x * y * cos(z * ${DEG_TO_RAD}) / ${dn}`;
+  const bExpr = `${fmt(CAM16_K, 6)} * x * y * sin(z * ${DEG_TO_RAD}) / ${dn}`;
+  const s2 = `color(from ${s1} xyz-d65 x calc(${aExpr}) calc(${bExpr}) / alpha)`;
+  const s3 = `color(from ${s2} xyz-d65 ${[0, 1, 2].map((i) => `calc(${dotExpr(CAM16_INV_OPP[i], ['x', 'y', 'z'])})`).join(' ')} / alpha)`;
+  const uncomp = (ch, i) => `sign(${ch} - .1) * pow(max(1e-30, 27.13 * abs(${ch} - .1) / max(1e-9, 400 - abs(${ch} - .1))), 1 / .42) / (${C(`fl${slot}`)} * ${C(`d${slot}_${i}`)})`;
+  const s4 = `color(from ${s3} xyz-d65 calc(${uncomp('x', 0)}) calc(${uncomp('y', 1)}) calc(${uncomp('z', 2)}) / alpha)`;
+  return `color(from ${s4} xyz-d65 ${[0, 1, 2].map((i) => `calc(alpha * (${dotExpr(M16_INV[i], ['x', 'y', 'z'])}))`).join(' ')} / 1)`;
+}
+
+// Shared HCT-VC helpers for both .hct-vc class and --gamut-hct-vc() @function (fromQ eliminates 6 redundant pow() + 3 stages!)
+function buildHctHelpers({ prefix = '--gamut--c16-', hPrefix = '--gamut--hv-' } = {}) {
+  const C = (k) => `var(${prefix}${k})`;
+  const H = (k) => `var(${hPrefix}${k})`;
+  const T = 'clamp(0, var(--gamut-hct-t, 50), 100)';
+  const above = `clamp(0, sign(${T} - 8), 1)`;
+  const yTarget = `(${above} * (${T} + 16) * (${T} + 16) * (${T} + 16) / 1560896 + (1 - ${above}) * ${T} * ${fmt(27 / 24389, 10)})`;
+  const q0Expr = `clamp(1e-6, 3.05 * (400 / (1 + 27.13 * pow(max(1e-30, ${C('fl1')} * ${H('yt')}), -.42))) * ${C('nbb1')} / ${C('aw1')}, 1.5)`;
+  const hctStep = (prevReg) => {
+    const xyz = buildCam16InverseExpr(`var(${prevReg})`, '1', { prefix, fromQ: true });
+    const gathered = `color-mix(in xyz-d65, color(from var(${prevReg}) xyz-d65 x none none / 1), color(from ${xyz} xyz-d65 none y none / none))`;
+    const expScale = `(.42 * (1 - .0025 * min(350, x * ${C('aw1')} / ${C('nbb1')})))`;
+    const qNext = `clamp(1e-6, x * pow(max(1e-9, ${H('yt')} / max(1e-9, y)), ${expScale}), 1.5)`;
+    return `color(from ${gathered} xyz-d65 calc(${qNext}) calc(max(0, var(--gamut-hct-c, 48))) calc(mod(var(--gamut-hct-h, 0) + 360, 360)) / 1)`;
+  };
+  const hctFinalXyz = buildCam16InverseExpr(`var(${hPrefix}s2)`, '1', { prefix, fromQ: true });
+  const hctOut = `color(from ${hctFinalXyz} xyz-d65 calc(max(0, sign(${T})) * x) calc(max(0, sign(${T})) * y) calc(max(0, sign(${T})) * z) / 1)`;
+  return { yTarget, q0Expr, hctStep, hctOut };
+}
+
+export function cam16VcPart({ emitModifiers = true } = {}) {
+  const P = '--gamut--c16-';
+  const inExpr = 'var(--gamut--c16-in)';
+  const jchReg = `${P}jch`;
+  const fwdExpr = buildCam16ForwardExpr(inExpr, { prefix: P });
 
   const jTarget = 'max(0, (var(--gamut-cam16-j, x) + var(--gamut-cam16-dj, 0)) * var(--gamut-cam16-j-scale, 1))';
   const cTarget = 'max(0, (var(--gamut-cam16-c, y) + var(--gamut-cam16-dc, 0)) * var(--gamut-cam16-c-scale, 1))';
@@ -686,23 +710,7 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
 
   // ---- Viewing-Condition-Aware HCT (.hct-vc): 3-step multiplicative Padé J solver for Y(J, C, H; V) = Y(T) ----
   const HP = '--gamut--hv-';
-  const H = (k) => `var(${HP}${k})`;
-  const T = 'clamp(0, var(--gamut-hct-t, 50), 100)';
-  const above = `clamp(0, sign(${T} - 8), 1)`;
-  const yTarget = `(${above} * (${T} + 16) * (${T} + 16) * (${T} + 16) / 1560896 + (1 - ${above}) * ${T} * ${fmt(27 / 24389, 10)})`;
-  // Initial q0 = (J0 / 100)^(1 / cz) from neutral grey of luminance Y(T):
-  const q0Expr = `clamp(1e-6, 3.05 * (400 / (1 + 27.13 * exp(-.42 * log(max(1e-30, ${C('fl1')} * ${H('yt')}))))) * ${C('nbb1')} / ${C('aw1')}, 1.5)`;
-  // Store (q, C, H) in <color> register --gamut--hv-s{k} (3 <color> regs, 0 <number> regs!):
-  const hctJchFromQ = (reg) => `color(from var(${reg}) xyz-d65 calc(100 * exp(${C('cz1')} * log(max(1e-9, x)))) y z / 1)`;
-  const hctStep = (prevReg) => {
-    const xyz = buildCam16InverseExpr(hctJchFromQ(prevReg), '1', { prefix: P });
-    const gathered = `color-mix(in xyz-d65, color(from ${prevReg.startsWith('--') ? `var(${prevReg})` : prevReg} xyz-d65 x none none / 1), color(from ${xyz} xyz-d65 none y none / none))`;
-    const expScale = `(.42 * (1 - .0025 * min(350, x * ${C('aw1')} / ${C('nbb1')})))`;
-    const qNext = `clamp(1e-6, x * exp(${expScale} * log(max(1e-9, ${H('yt')} / max(1e-9, y)))), 1.5)`;
-    return `color(from ${gathered} xyz-d65 calc(${qNext}) calc(max(0, var(--gamut-hct-c, 48))) calc(mod(var(--gamut-hct-h, 0) + 360, 360)) / 1)`;
-  };
-  const hctFinalXyz = buildCam16InverseExpr(hctJchFromQ(`${HP}s2`), '1', { prefix: P });
-  const hctOut = `color(from ${hctFinalXyz} xyz-d65 calc(max(0, sign(${T})) * x) calc(max(0, sign(${T})) * y) calc(max(0, sign(${T})) * z) / 1)`;
+  const { yTarget, q0Expr, hctStep, hctOut } = buildHctHelpers({ prefix: P, hPrefix: HP });
 
   return `${noneHueGuardCss('.cam16-vc', { prop: '--gamut--c16-in', prefix: '--gamut--c16q-' })}\n${compileFamilyClass({
     doc: `/* Viewing-Condition-Aware CIECAM16 (.cam16-vc) & Material HCT (.hct-vc), sharing .zcam's viewing-condition block.
@@ -717,20 +725,25 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
       {
         selector: '.cam16-vc, .hct-vc',
         decls: [
-          ...surroundDecls('1', 'average'),
-          ...whiteDecls('1', 'd65'),
-          { name: `${VC_P}fs2`, expr: vv('fs1') },
-          { name: `${VC_P}f2`, expr: vv('f1') },
-          { name: `${VC_P}nc2`, expr: vv('nc1') },
-          { name: `${VC_P}wx2`, expr: `var(--gamut-white-x, ${vv('wx1')})` },
-          { name: `${VC_P}wz2`, expr: `var(--gamut-white-z, ${vv('wz1')})` },
-          ...cam16SlotDecls('1', { prefix: P }),
+          ...(emitModifiers ? [
+            ...surroundDecls('1', 'average'),
+            ...whiteDecls('1', 'd65'),
+            { name: `${VC_P}fs2`, expr: vv('fs1') },
+            { name: `${VC_P}f2`, expr: vv('f1') },
+            { name: `${VC_P}wx2`, expr: `var(--gamut-white-x, ${vv('wx1')})` },
+            { name: `${VC_P}wz2`, expr: `var(--gamut-white-z, ${vv('wz1')})` },
+          ] : [
+            { name: `${VC_P}yw1`, expr: 'max(1e-6, var(--gamut-hdr-white-nits, 100))' },
+            { name: `${VC_P}la1`, expr: 'max(1e-6, var(--gamut-hdr-la, 31.830989))' },
+            { name: `${VC_P}yb1`, expr: 'max(1e-6, var(--gamut-hdr-background, 20))' },
+          ]),
+          ...cam16SlotDecls('1', { prefix: P, includeAdapt: emitModifiers }),
         ],
       },
       {
         selector: '.cam16-vc',
         decls: [
-          ...cam16SlotDecls('2', { prefix: P }),
+          ...cam16SlotDecls('2', { prefix: P, includeAdapt: emitModifiers }),
           { name: jchReg, expr: fwdExpr },
           { name: '--gamut-cam16-jch', expr: `var(${jchReg})` },
           { name: '--gamut-out', expr: outExpr },
@@ -740,8 +753,8 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
         selector: '.hct-vc',
         decls: [
           // Material 3 default viewing conditions (ViewingConditions.DEFAULT: La = 11.725678, Yb = 18.418652, Yw = 100)
-          { name: `${P}la1`, expr: 'max(1e-6, var(--gamut-hdr-la, 11.725678))' },
-          { name: `${P}yb1`, expr: 'max(1e-6, var(--gamut-hdr-background, 18.418652))' },
+          { name: `${VC_P}la1`, expr: 'max(1e-6, var(--gamut-hdr-la, 11.725678))' },
+          { name: `${VC_P}yb1`, expr: 'max(1e-6, var(--gamut-hdr-background, 18.418652))' },
           { name: `${HP}yt`, expr: yTarget },
           { name: `${HP}s0`, expr: `color(xyz-d65 calc(${q0Expr}) calc(max(0, var(--gamut-hct-c, 48))) calc(mod(var(--gamut-hct-h, 0) + 360, 360)) / 1)` },
           { name: `${HP}s1`, expr: hctStep(`${HP}s0`) },
@@ -750,7 +763,7 @@ export function cam16VcPart({ emitModifiers = true } = {}) {
         ],
       },
     ],
-    blocks: viewingConditionBlocks('.cam16-vc, .hct-vc', { emitModifiers }),
+    blocks: emitModifiers ? viewingConditionBlocks('.cam16-vc, .hct-vc', { emitModifiers }) : [],
   })}`;
 }
 
@@ -765,12 +778,10 @@ export function zcamDirectFunctions(pool) {
   const vcIfSteps = [
     { name: `${VC_P}fs1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].c, 4)]), 'average') },
     { name: `${VC_P}f1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].F, 4)]), 'average') },
-    { name: `${VC_P}nc1`, expr: selectIf('--gamut-surround', SURROUND_KEYS.map((k) => [k, fmt(ZCAM_SURROUNDS[k].Nc, 4)]), 'average') },
     { name: `${VC_P}wx1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][0], 8)]), 'd65') },
     { name: `${VC_P}wz1`, expr: selectIf('--gamut-white', WHITE_KEYS.map((k) => [k, fmt(ZCAM_WHITES[k][2], 8)]), 'd65') },
     { name: `${VC_P}fs2`, expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].c, 4)}`).join('; ')}; else: ${vv('fs1')})` },
     { name: `${VC_P}f2`, expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].F, 4)}`).join('; ')}; else: ${vv('f1')})` },
-    { name: `${VC_P}nc2`, expr: `if(${SURROUND_KEYS.map((k) => `style(--gamut-to-surround: ${k}): ${fmt(ZCAM_SURROUNDS[k].Nc, 4)}`).join('; ')}; else: ${vv('nc1')})` },
     { name: `${VC_P}wx2`, expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][0], 8)}`).join('; ')}; else: ${vv('wx1')})` },
     { name: `${VC_P}wz2`, expr: `if(${WHITE_KEYS.map((k) => `style(--gamut-to-white: ${k}): ${fmt(ZCAM_WHITES[k][2], 8)}`).join('; ')}; else: ${vv('wz1')})` },
   ];
@@ -829,7 +840,7 @@ export function zcamDirectFunctions(pool) {
   }, pool);
 
   const hkStrength = 'var(--gamut-hk-strength, 1)';
-  const hkBoost = (cCh, hCh) => `(${fmt(HK_ZCAM_K, 4)} * ${hkStrength} * ${hkFactorCss(hCh)} * max(0, sign(${cCh})) * exp(${fmt(HK_EXP, 4)} * log(max(1e-30, ${cCh}))))`;
+  const hkBoost = (cCh, hCh) => `(${fmt(HK_ZCAM_K, 4)} * ${hkStrength} * ${hkFactorCss(hCh)} * max(0, sign(${cCh})) * pow(max(1e-30, ${cCh}), ${fmt(HK_EXP, 4)}))`;
   const hkRefFwd = buildZcamForwardExpr('var(--gamut-hk-ref, var(--gamut-in, black))', { prefix: P });
   const hkRefExpr = `color(from ${hkRefFwd} xyz-d65 calc(x + ${hkBoost('y', 'z')}) 0 0 / 1)`;
   const hkGathered = `color-mix(in xyz-d65, color(from var(${hkRefReg}) xyz-d65 x none none / none), color(from var(${jchReg}) xyz-d65 none calc(${cTarget}) calc(${hTarget}) / 1))`;
@@ -857,15 +868,8 @@ export function zcamDirectFunctions(pool) {
 
   // Direct @function for Viewing-Condition CIECAM16 (--gamut-cam16-vc)
   const CP = '--gamut--c16-';
-  const C = (k) => `var(${CP}${k})`;
   const c16Reg = `${CP}jch`;
-  const c16S1 = `color(from ${inExpr} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(M16[i], ['x', 'y', 'z'])}) * ${C(`d1_${i}`)} * ${C('fl1')})`).join(' ')} / 1)`;
-  const c16Comp = (ch) => `sign(${ch}) * 400 / (1 + 27.13 * exp(-.42 * log(max(1e-30, abs(${ch})))))`;
-  const c16S2 = `color(from ${c16S1} xyz-d65 calc(${c16Comp('x')}) calc(${c16Comp('y')}) calc(${c16Comp('z')}) / 1)`;
-  const c16A = '((x - y) + (z - y) / 11)', c16B = '((x + y - 2 * z) / 9)';
-  const c16Ach = `((2 * x + y + .05 * z) * ${C('nbb1')})`, c16U = '(x + y + 1.05 * z + .305)';
-  const c16S3 = `color(from ${c16S2} xyz-d65 calc(max(0, sign(${c16Ach})) * 100 * exp(${C('cz1')} * log(max(1e-30, ${c16Ach}) / ${C('aw1')}))) calc(hypot(${c16A}, ${c16B}) / max(1e-20, ${c16U})) calc(max(0, sign(hypot(${c16A}, ${c16B}))) * mod(atan2(${c16B}, ${c16A}) / 1rad * ${RAD_TO_DEG} + 360, 360)) / 1)`;
-  const c16Fwd = `color(from ${c16S3} xyz-d65 x calc(max(0, sign(y)) * exp(.9 * log(max(1e-30, ${C('p1_1')} * ((cos((z + ${fmt(CAM16_RAD2DEG, 8)}) * ${DEG_TO_RAD}) + 3.8) / 4) * y))) * ${C('k73_1')} * sqrt(max(0, x) / 100)) z / 1)`;
+  const c16Fwd = buildCam16ForwardExpr(inExpr, { prefix: CP });
   const c16Edit = `color(from var(${c16Reg}) xyz-d65 calc(max(0, (var(--gamut-cam16-j, x) + var(--gamut-cam16-dj, 0)) * var(--gamut-cam16-j-scale, 1))) calc(max(0, (var(--gamut-cam16-c, y) + var(--gamut-cam16-dc, 0)) * var(--gamut-cam16-c-scale, 1))) calc(mod(var(--gamut-cam16-h, z) + var(--gamut-cam16-dh, 0) + 360, 360)) / 1)`;
   const c16Inv = buildCam16InverseExpr(c16Edit, '2', { prefix: CP });
   const c16Out = `color(from color-mix(in xyz-d65, color(from ${c16Inv} xyz-d65 x y z / none), color(from ${inExpr} xyz-d65 none none none / calc(alpha * .5 + .5))) xyz-d65 x y z / calc(alpha * 2 - 1))`;
@@ -886,20 +890,7 @@ export function zcamDirectFunctions(pool) {
 
   // Direct @function for Viewing-Condition HCT (--gamut-hct-vc)
   const HP = '--gamut--hv-';
-  const H = (k) => `var(${HP}${k})`;
-  const T = 'clamp(0, var(--gamut-hct-t, 50), 100)';
-  const above = `clamp(0, sign(${T} - 8), 1)`;
-  const yTarget = `(${above} * (${T} + 16) * (${T} + 16) * (${T} + 16) / 1560896 + (1 - ${above}) * ${T} * ${fmt(27 / 24389, 10)})`;
-  const q0Expr = `clamp(1e-6, 3.05 * (400 / (1 + 27.13 * exp(-.42 * log(max(1e-30, ${C('fl1')} * ${H('yt')}))))) * ${C('nbb1')} / ${C('aw1')}, 1.5)`;
-  const hctJchFromQ = (reg) => `color(from var(${reg}) xyz-d65 calc(100 * exp(${C('cz1')} * log(max(1e-9, x)))) y z / 1)`;
-  const hctStep = (prevReg) => {
-    const xyz = buildCam16InverseExpr(hctJchFromQ(prevReg), '1', { prefix: CP });
-    const gathered = `color-mix(in xyz-d65, color(from var(${prevReg}) xyz-d65 x none none / 1), color(from ${xyz} xyz-d65 none y none / none))`;
-    const expScale = `(.42 * (1 - .0025 * min(350, x * ${C('aw1')} / ${C('nbb1')})))`;
-    const qNext = `clamp(1e-6, x * exp(${expScale} * log(max(1e-9, ${H('yt')} / max(1e-9, y)))), 1.5)`;
-    return `color(from ${gathered} xyz-d65 calc(${qNext}) calc(max(0, var(--gamut-hct-c, 48))) calc(mod(var(--gamut-hct-h, 0) + 360, 360)) / 1)`;
-  };
-  const hctOut = `color(from ${buildCam16InverseExpr(hctJchFromQ(`${HP}s2`), '1', { prefix: CP })} xyz-d65 calc(max(0, sign(${T})) * x) calc(max(0, sign(${T})) * y) calc(max(0, sign(${T})) * z) / 1)`;
+  const { yTarget, q0Expr, hctStep, hctOut } = buildHctHelpers({ prefix: CP, hPrefix: HP });
 
   const hctVcFn = compilePartFunction({
     name: 'hct-vc',
