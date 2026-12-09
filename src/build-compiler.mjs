@@ -102,7 +102,15 @@ export default __proxy;
 `;
 }
 
-export async function compilerBundles() {
+export async function compilerBundles({ metafile = false } = {}) {
+  const { REGISTRY } = await import(pathToFileURL(resolve(srcDir, 'registry.mjs')).href);
+  const projectedRegistry = REGISTRY.map(({ part, fn }) => {
+    if (!fn) return { part };
+    const slim = { args: fn.args };
+    if (fn.out) slim.out = fn.out;
+    if (fn.drop) slim.drop = fn.drop;
+    return { part, fn: slim };
+  });
   const entryPoints = Object.fromEntries(Object.keys(ENTRIES).map((k) => [k, `virtual-entry:${k}`]));
   const result = await build({
     absWorkingDir: dir,
@@ -113,6 +121,7 @@ export async function compilerBundles() {
     outExtension: { '.js': '.mjs' },
     bundle: true,
     splitting: true,
+    metafile,
     platform: 'node',
     format: 'esm',
     target: 'node22',
@@ -123,6 +132,12 @@ export async function compilerBundles() {
       setup(builder) {
         builder.onResolve({ filter: /^virtual-entry:/ }, (args) => ({ path: args.path.slice('virtual-entry:'.length), namespace: 'virtual-entry' }));
         builder.onLoad({ filter: /.*/, namespace: 'virtual-entry' }, (args) => ({ contents: ENTRIES[args.path], loader: 'js', resolveDir: srcDir }));
+        builder.onResolve({ filter: /(?:^|\/)registry\.mjs$/ }, () => ({ path: 'projected-registry', namespace: 'projected-registry', sideEffects: false }));
+        builder.onLoad({ filter: /.*/, namespace: 'projected-registry' }, () => ({
+          contents: `export const REGISTRY = ${JSON.stringify(projectedRegistry)};\n`,
+          loader: 'js',
+          resolveDir: srcDir,
+        }));
         builder.onResolve({ filter: /^(?:postcss|postcss-selector-parser|@csstools\/css-tokenizer|htmlparser2|css-select)$/ }, (args) => ({
           path: args.path, namespace: 'lazy-peer', sideEffects: false,
         }));
@@ -269,13 +284,15 @@ export async function compilerBundles() {
     }
     out[name] = f.text;
   }
-  return out;
+  return metafile ? { files: out, metafile: result.metafile } : out;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const wantMeta = process.argv.includes('--metafile');
   const outDir = new URL('../dist/compiler/', import.meta.url);
   mkdirSync(outDir, { recursive: true });
-  const bundles = await compilerBundles();
+  const built = await compilerBundles({ metafile: wantMeta });
+  const bundles = wantMeta ? built.files : built;
   for (const old of readdirSync(outDir)) {
     if (old.endsWith('.mjs') && !(old in bundles)) rmSync(new URL(old, outDir));
   }
@@ -284,4 +301,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const summary = Object.entries(bundles).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k} ${Buffer.byteLength(v)}`).join(', ');
   console.log(`dist/compiler/: ${Object.keys(bundles).length} files (${summary})`);
+  if (wantMeta) {
+    for (const [outFile, info] of Object.entries(built.metafile.outputs)) {
+      if (info.bytes < 10000) continue;
+      const top = Object.entries(info.inputs).sort((a, b) => b[1].bytesInOutput - a[1].bytesInOutput).slice(0, 8)
+        .map(([k, v]) => `${k.replace(/^.*\/libraries\/gamutant\//, '')}:${v.bytesInOutput}`).join(', ');
+      console.log(`  meta ${basename(outFile)} (${info.bytes} B): ${top}`);
+    }
+  }
 }

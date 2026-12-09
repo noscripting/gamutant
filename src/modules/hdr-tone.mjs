@@ -15,7 +15,7 @@
 // 3 <color> registers (banked into shared --gamut--v* ABI pool), 0 <number> registers, 0 fonts, 0 animations.
 
 import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
-import { noneHueGuardCss } from './common.mjs';
+import { IF_SUPPORTS, noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, selectIf } from './part-ir.mjs';
 import { SHARED_PQ_DECLS } from './zcam.mjs';
 
@@ -252,10 +252,12 @@ const targetMatRow = (key, i, clamp0) => {
 const IN_M_TPL = `${[0, 1, 2].map((i) => targetMatRow('inM', i, true)).join(' ')} / 1`;
 const OUT_M_TPL = `${[0, 1, 2].map((i) => targetMatRow('outM', i, false)).join(' ')} / none`;
 
-const TG_EXPR = `color(from color(from color(srgb-linear 0 1e-3 0) var(${GMA_TARGET_PROP}) none none none / calc(.2 + .4 * max(0, sign(r / g - .09)) + .4 * max(0, sign(r / g - .27)))) srgb-linear none none none / alpha)`;
+const TG_EXPR = `color(from color(from color(srgb-linear 0 1e-3 0) var(${GMA_TARGET_PROP}) none none none / calc(.2 + .4 * max(0, sign(.115 - b / g)) * (max(0, sign(r / g - .09)) + max(0, sign(r / g - .27))))) srgb-linear none none none / alpha)`;
 const TG = 'var(--gamut--ht-tg)';
 const applyInM = (src) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${TG}) srgb-linear var(--gamut--ht-im))`;
 const applyOutM = (src) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${TG}) srgb-linear var(--gamut--ht-om))`;
+const idInFor = (src) => `color(from ${src} srgb-linear max(0, r) max(0, g) max(0, b) / 1)`;
+const idOutFor = (src) => `color(from color-mix(in srgb-linear, color(from ${HT_C} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
 
 const H_EXPR = 'max(0.01, var(--gamut-headroom, var(--gamut--ht-dr)))';
 const H_VAR = 'var(--gamut--ht-h)';
@@ -273,7 +275,6 @@ const applyEetf = (pqTriple) => `color(from color(from ${pqTriple} xyz-d65 var(-
 const SHARED_BASE_TPLS = [
   { name: '--gamut--ht-wp', expr: '((alpha - .2) * (1 - alpha) / .16)' },
   { name: '--gamut--ht-w2', expr: '((alpha - .2) * (alpha - .6) / .32)' },
-  { name: '--gamut--ht-tg', expr: TG_EXPR },
   { name: '--gamut--ht-im', expr: IN_M_TPL },
   { name: '--gamut--ht-om', expr: OUT_M_TPL },
   { name: '--gamut--ht-e1', expr: EETF_TPL1 },
@@ -354,6 +355,7 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
    --gamut-target (srgb|display-p3|rec2020, same-element or inherited, or .gamut-hdr-target-<t>). Out: --gamut-out (unbounded srgb-linear with preserved alpha). */`,
     registers: [
       { name: GMA_TARGET_PROP, syntax: GMA_TARGET_ENUM, initial: 'srgb', pin: true, fnEval: false },
+      colorReg('--gamut--ht-tg'),
       colorReg('--gamut--ht-a'),
       colorReg('--gamut--ht-b'),
       colorReg('--gamut--ht-c'),
@@ -370,17 +372,36 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
           ...SHARED_BASE_TPLS,
           { name: '--gamut--ht-dr', expr: '1' },
           { name: '--gamut--ht-h', expr: H_EXPR },
-          { name: '--gamut--ht-a', expr: applyInM(inVar) },
-          { name: '--gamut--ht-ao', expr: applyOutM(HT_A) },
+          { name: '--gamut--ht-tge', expr: TG_EXPR },
+          { name: '--gamut--ht-ai', expr: applyInM(inVar) },
+          { name: '--gamut--ht-ao0', expr: applyOutM(HT_A) },
+          { name: '--gamut--ht-o0', expr: outExprFor(inVar) },
+          { name: '--gamut--ht-is', expr: idInFor(inVar) },
+          { name: '--gamut--ht-os', expr: idOutFor(inVar) },
+          { name: '--gamut--ht-tg', expr: 'var(--gamut--ht-tge)' },
+          { name: '--gamut--ht-a', expr: 'var(--gamut--ht-ai)' },
+          { name: '--gamut--ht-ao', expr: 'var(--gamut--ht-ao0)' },
           { name: '--gamut--ht-agb', expr: AGX_B },
           { name: '--gamut--ht-agc', expr: AGX_C },
           { name: '--gamut--ht-b', expr: 'var(--gamut--ht-agb)' },
           { name: '--gamut--ht-c', expr: 'var(--gamut--ht-agc)' },
-          { name: '--gamut-out', expr: outExprFor(inVar) },
+          { name: '--gamut-out', expr: 'var(--gamut--ht-o0)' },
         ],
       },
     ],
     blocks: [
+      {
+        at: IF_SUPPORTS,
+        rules: [{
+          selector: '.hdr-tone',
+          decls: [
+            { name: '--gamut--ht-tg', expr: `if(style(${GMA_TARGET_PROP}: srgb): color(srgb-linear none none none / .2); else: var(--gamut--ht-tge))` },
+            { name: '--gamut--ht-a', expr: `if(style(${GMA_TARGET_PROP}: srgb): var(--gamut--ht-is); else: var(--gamut--ht-ai))` },
+            { name: '--gamut--ht-ao', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${HT_A}; else: var(--gamut--ht-ao0))` },
+            { name: '--gamut-out', expr: `if(style(${GMA_TARGET_PROP}: srgb): var(--gamut--ht-os); else: var(--gamut--ht-o0))` },
+          ],
+        }],
+      },
       {
         at: '@media (dynamic-range: high)',
         rules: [{ selector: '.hdr-tone', decls: [{ name: '--gamut--ht-dr', expr: '4' }] }],
@@ -389,7 +410,17 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
         at: `@container style(--gamut-method: ${m})`,
         rules: [{ selector: '.hdr-tone', decls: methodDecls(m) }],
       })),
-      ...HDR_TONE_TARGETS.map((id) => ({
+      {
+        selector: targetCls.srgb,
+        decls: [
+          { name: GMA_TARGET_PROP, expr: 'srgb' },
+          { name: '--gamut--ht-tg', expr: 'color(srgb-linear none none none / .2)' },
+          { name: '--gamut--ht-a', expr: 'var(--gamut--ht-is)' },
+          { name: '--gamut--ht-ao', expr: HT_A },
+          { name: '--gamut-out', expr: 'var(--gamut--ht-os)' },
+        ],
+      },
+      ...HDR_TONE_TARGETS.filter((id) => id !== 'srgb').map((id) => ({
         selector: targetCls[id],
         decls: [{ name: GMA_TARGET_PROP, expr: id }],
       })),
@@ -462,6 +493,7 @@ export function hdrToneDirectFunction(pool) {
       { name: '--gamut--pq-im2', expr: '32 / 2523' },
       { name: '--gamut--pq-yw', expr: '203' },
       ...SHARED_PQ_DECLS,
+      { name: '--gamut--ht-tg', expr: TG_EXPR },
       ...SHARED_BASE_TPLS,
       { name: '--gamut--ht-dr', expr: '1' },
       { name: '--gamut--ht-h', expr: H_EXPR },

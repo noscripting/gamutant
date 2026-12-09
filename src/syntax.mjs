@@ -36,7 +36,7 @@ import { evalAdaptJs, WHITE_POINT_TOKENS, WHITE_POINTS_XYZ } from './modules/ada
 import { evalCvdSimJs, CVD_TOKENS } from './modules/cvd-sim.mjs';
 import { HDR_TONE_METHODS, HDR_TONE_TARGETS, evalHdrToneJs } from './modules/hdr-tone.mjs';
 import { ZCAM_SURROUNDS, ZCAM_WHITES, SURROUND_TOKENS, evalZcamTransferJs, evalHkMatchJs, evalCam16VcForwardJs, evalCam16VcInverseJs, evalHctVcJs } from './modules/zcam.mjs';
-import { PRESS_PROFILES, solveSoftProofJs } from './modules/soft-proof.mjs';
+import { PRESS_PROFILES, solveSoftProofJs } from './modules/soft-proof-eval.mjs';
 import { SPECTRAL_31_ILLUMINANT_IDS, upsampleSpectral31Js, evalSpectral31Js } from './modules/spectral-31.mjs';
 import { evalIccCmykJs } from './modules/icc-cmyk.mjs';
 import { LUT_FORMULAS } from './modules/lut.mjs';
@@ -219,19 +219,134 @@ function parseStaticSrgbLinear(raw) {
   return null;
 }
 
-// "a, f(b, c) d" cut at its top-level commas, spaces or slashes
+// CSS Syntax Level 3 function-call tokenizer: skips comments, strings, and unquoted url(...) tokens,
+// decodes CSS escapes (\HEX / \<char>), preserves case-sensitivity for dashed names (--*), and balances parens.
+const isHexDigit = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+const isWs = (c) => c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+const isIdentChar = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c >= 128;
+
+function skipCssString(s, i) {
+  const q = s.charCodeAt(i++);
+  while (i < s.length) {
+    const c = s.charCodeAt(i++);
+    if (c === 92) { if (i < s.length) i++; continue; }
+    if (c === q) return i;
+  }
+  return i;
+}
+
+function readCssEscape(s, i) {
+  if (i >= s.length) return { ch: '\uFFFD', next: i };
+  const c = s.charCodeAt(i);
+  if (isHexDigit(c)) {
+    let j = i, hex = '';
+    while (j < s.length && hex.length < 6 && isHexDigit(s.charCodeAt(j))) hex += s[j++];
+    if (j < s.length && isWs(s.charCodeAt(j))) {
+      if (s.charCodeAt(j) === 13 && s.charCodeAt(j + 1) === 10) j += 2;
+      else j++;
+    }
+    const cp = parseInt(hex, 16);
+    const ch = (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) ? '\uFFFD' : String.fromCodePoint(cp);
+    return { ch, next: j };
+  }
+  return { ch: s[i], next: i + 1 };
+}
+
+function skipUnquotedUrl(s, openIdx) {
+  let i = openIdx + 1;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 92) { i += 2; continue; }
+    if (c === 41) return i + 1;
+    i++;
+  }
+  return i;
+}
+
+export function scanCssFunctionCalls(value, matchFn) {
+  const out = [];
+  let i = 0;
+  const n = value.length;
+  while (i < n) {
+    const c = value.charCodeAt(i);
+    if (c === 47 && value.charCodeAt(i + 1) === 42) {
+      const end = value.indexOf('*/', i + 2);
+      i = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (c === 34 || c === 39) { i = skipCssString(value, i); continue; }
+    if (isIdentChar(c) || c === 92) {
+      const start = i;
+      let decoded = '';
+      while (i < n) {
+        const ch = value.charCodeAt(i);
+        if (ch === 92) {
+          const esc = readCssEscape(value, i + 1);
+          decoded += esc.ch;
+          i = esc.next;
+        } else if (isIdentChar(ch)) {
+          decoded += value[i++];
+        } else break;
+      }
+      if (i < n && value.charCodeAt(i) === 40) {
+        const openIdx = i;
+        if (decoded.toLowerCase() === 'url') {
+          let k = openIdx + 1;
+          while (k < n && isWs(value.charCodeAt(k))) k++;
+          const q = value.charCodeAt(k);
+          if (q !== 34 && q !== 39) { i = skipUnquotedUrl(value, openIdx); continue; }
+        }
+        const key = decoded.startsWith('--') ? decoded : decoded.toLowerCase();
+        if (matchFn(key)) out.push([start, key, openIdx]);
+        i = openIdx + 1;
+      }
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+export function hasGamutFnCall(css) {
+  return scanCssFunctionCalls(css, (name) => name.startsWith('--gamut-')).length > 0;
+}
+
+// "a, f(b, c) d" cut at its top-level commas, spaces or slashes (skipping comments & strings)
 const cut = (s, at) => { const out = []; let depth = 0, cur = '';
   const sep = (ch) => (at === ' ' ? /\s/.test(ch) : ch === at), keep = at !== ' ';
-  for (const ch of s) {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2);
+      const next = end < 0 ? s.length : end + 2;
+      cur += s.slice(i, next);
+      i = next - 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const next = skipCssString(s, i);
+      cur += s.slice(i, next);
+      i = next - 1;
+      continue;
+    }
     if (ch === '(') depth++; else if (ch === ')') depth--;
     if (!depth && sep(ch)) { if (cur.trim() || keep) out.push(cur.trim()); cur = ''; } else cur += ch;
   }
   if (cur.trim() || keep) out.push(cur.trim());
   return out; };
-// the call whose name starts at value[i]: its end and its arguments' text
-const callAt = (value, i) => { const open = value.indexOf('(', i); let depth = 0;
-  for (let j = open; j < value.length; j++) { if (value[j] === '(') depth++; else if (value[j] === ')' && !--depth) return { end: j + 1, args: value.slice(open + 1, j) }; }
-  return null; };
+// the call whose name starts at value[i] (with opening paren at openIdx): its end and its arguments' text
+const callAt = (value, i, openIdx = value.indexOf('(', i)) => {
+  if (openIdx < 0) return null;
+  let depth = 0;
+  for (let j = openIdx; j < value.length; j++) {
+    const ch = value[j];
+    if (ch === '/' && value[j + 1] === '*') { const end = value.indexOf('*/', j + 2); j = end < 0 ? value.length - 1 : end + 1; continue; }
+    if (ch === '"' || ch === "'") { j = skipCssString(value, j) - 1; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')' && !--depth) return { end: j + 1, args: value.slice(openIdx + 1, j) };
+  }
+  return null;
+};
 const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i, PERCENT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%$/i;
 const computed = (t) => /^(calc|var|min|max|clamp)\(/i.test(t); // a value the page works out: passed on as written
 const isOmitted = (t) => t === undefined || /^(none|initial)$/i.test(t.trim());
@@ -3035,7 +3150,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
   };
 
   root.walkDecls((d) => {
-    const starts = [...d.value.matchAll(CALL)].map((m) => [m.index, m[1].toLowerCase()]);
+    const starts = scanCssFunctionCalls(d.value, (key) => Object.prototype.hasOwnProperty.call(FUNCTIONS, key));
     if (!starts.length) return;
     const where = `${d.source?.input.file ? d.source.input.file + ':' : ''}${d.source?.start?.line ?? '?'}`;
     const st = {
@@ -3044,9 +3159,9 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       pendingHoistFits: [], pendingHoistGrads: [], pendingHoistPals: [], pendingHoistParts: [],
       pendingLocalFits: [], pendingLocalPals: [], pendingLocalAt: [], pendingLocalParent: [],
     };
-    const spans = starts.map(([at]) => [at, callAt(st.value, at)?.end ?? at]);
-    for (const [at, name] of starts.reverse()) {
-      const c = callAt(st.value, at); if (!c) { ctx.refused.push(`${where}: an unclosed ${name}(`); return; }
+    const spans = starts.map(([at, , openIdx]) => [at, callAt(st.value, at, openIdx)?.end ?? at]);
+    for (const [at, name, openIdx] of starts.reverse()) {
+      const c = callAt(st.value, at, openIdx); if (!c) { ctx.refused.push(`${where}: an unclosed ${name}(`); return; }
       const inner = spans.some(([a, e]) => a < at && e > at);
       const f = FUNCTIONS[name], got = f.read(c.args, { all: all && !inner });
       if (got === null) continue;

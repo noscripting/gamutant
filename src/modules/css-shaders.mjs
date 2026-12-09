@@ -5,7 +5,7 @@
 //   - Automatic `darken(rgb(254 254 254))` pre-clamp layer before `color` blend to prevent WebKit CoreGraphics's
 //     255-LSB white-pixel explosion under blue-dominant tints.
 
-const solid = (colorExpr) => `linear-gradient(${colorExpr},${colorExpr})`;
+const solid = (colorExpr) => (colorExpr.includes('--gamut-tint') ? `linear-gradient(${colorExpr},${colorExpr})` : `linear-gradient(${colorExpr} 0 0)`);
 const rgbExpr = (fn) => `color(srgb ${['r', 'g', 'b'].map(fn).join(' ')})`;
 
 const C_SUB = rgbExpr((c) => `calc(clamp(0,-1 * var(--gamut--s-b${c})/max(.001,var(--gamut--s-g${c})),1))`);
@@ -474,7 +474,7 @@ function filmicRules(prefix) {
   const fm = `${prefix}filmic`;
   const E = 'var(--gamut--lf-e)';
   const e4 = 'var(--gamut--lf-e4)';
-  const g3 = (expr) => `color(srgb calc(${expr}) calc(${expr}) calc(${expr}))`;
+  const g3 = (expr) => `color(from color(srgb calc(${expr}) 0 0) srgb r r r)`;
   const rootDecls = [
     'position:relative', 'isolation:isolate', 'background:#000',
     '--gamut--lf-e:max(.1,var(--gamut-exposure,1.5))',
@@ -615,7 +615,7 @@ export function cssZebraMarkup({ id = '', style = '', className = '', videoHtml 
 // and exact analytic convex Pade for power > 2 -> <= 3/255 across power in [0.6, 2.2] with live slope/offset/power!
 function cdlRules(prefix) {
   const cd = `${prefix}cdl`;
-  const s3 = (expr) => `color(srgb calc(${expr}) calc(${expr}) calc(${expr}))`;
+  const s3 = (expr) => `color(from color(srgb calc(${expr}) 0 0) srgb r r r)`;
   const p = 'var(--gamut--cd-p)';
   const p12 = 'var(--gamut--cd-p12)';
   const isLo = 'var(--gamut--cd-islo)';
@@ -704,7 +704,7 @@ export function cssCdlMarkup({ id = '', style = '', className = '' } = {}) {
 // 0/255 bit-exact on flat regions, exact Gaussian sharpening on edges, works on --gamut-img, <img>, and live <video>!
 function unsharpRules(prefix) {
   const us = `${prefix}unsharp`;
-  const s3 = (expr) => `color(srgb calc(${expr}) calc(${expr}) calc(${expr}))`;
+  const s3 = (expr) => `color(from color(srgb calc(${expr}) 0 0) srgb r r r)`;
   return [
     `${us}{position:relative;isolation:isolate;overflow:hidden;background:#000;--gamut--us-a:max(0,var(--gamut-amount,1));--gamut--us-m:${s3('min(1,var(--gamut--us-a))')};--gamut--us-d:${s3('max(0,1 - 1/max(1,var(--gamut--us-a)))')}}`,
     `${us} i,${us} div,${us} video{position:absolute;inset:0;display:block;width:100%;height:100%;background-size:inherit;background-position:inherit;background-repeat:inherit}`,

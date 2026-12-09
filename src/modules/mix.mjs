@@ -516,11 +516,12 @@ export function mixDirectFunctions(pool) {
 // CAP_SC/CIRC_K overrides, ZERO ProPhoto special-case, and 3-per-register zb0..zb2 packing (-6 @property, 0 pow()).
 // Holds all 3,870 fit-gradient-check stops across all 5 gamuts within 0.72/255 (Chrome/WebKit) and 0.90/255 (Firefox u8).
 export const GRAD_CIRC_K = { srgb: '4', 'display-p3': '4', rec2020: '4', 'a98-rgb': '4', 'prophoto-rgb': '4' };
-export function gradientMinde({ targetExpr = 'var(--gamut--tgt)', noInline = false, halvings = 4 } = {}) {
+export function gradientMinde({ targetExpr = 'var(--gamut--tgt)', noInline = false, halvings = 4, regSrc = false } = {}) {
   const TGT = targetExpr;
   // When noInline is true (.fit-gradient), a never-taken `,0` fallback on multi-use templates and per-stop
   // variables prevents ship.mjs from expanding the halving tree 9x into --gamut-gradient-stops and zb0..zb2.
   const ve = (name) => (noInline ? `var(${name},0)` : `var(${name})`);
+  const vSrc = regSrc ? 'var(--gamut--src)' : ve('--gamut--src');
   const wStep = 0.5 / (2 ** halvings);
   const sDecls = Array.from({ length: halvings }, (_, k) =>
     `--gamut--m-s${k}: none none none / calc(2 * alpha - 1 + ${0.5 / (2 ** (k + 1))} * ${ve('--gamut--m-st')});`,
@@ -542,13 +543,14 @@ export function gradientMinde({ targetExpr = 'var(--gamut--tgt)', noInline = fal
     `--gamut--m-fa: ${TGT} none none none / calc(0.5 + alpha / 2);`,
     `--gamut--m-fb: ${TGT} r g b / calc(2 * alpha - 1);`,
   ];
-  const atLab = (t) => `oklab(from color-mix(in oklab, ${ve('--gamut--src')}, ${t}) ${ve('--gamut--m-at')})`;
+  const srcNone = regSrc ? `oklab(from ${vSrc} l a b / none)` : vSrc;
+  const atLab = (t) => `oklab(from color-mix(in oklab, ${srcNone}, ${t}) ${ve('--gamut--m-at')})`;
   const testLab = (p) => `color-mix(in oklab, oklab(from color(from ${p} ${ve('--gamut--m-cl')}) ${ve('--gamut--m-sc')}), var(--gamut--n))`;
-  let cur = `oklab(from ${ve('--gamut--src')} var(--gamut--m-m0))`;
+  let cur = `oklab(from ${vSrc} var(--gamut--m-m0))`;
   for (let k = 0; k < halvings; k++) {
     cur = `oklab(from ${testLab(k ? atLab(cur) : cur)} ${ve(`--gamut--m-s${k}`)})`;
   }
-  const nDecl = `--gamut--n: oklab(from ${ve('--gamut--src')} var(--gamut--m-n));`;
+  const nDecl = `--gamut--n: oklab(from ${vSrc} var(--gamut--m-n));`;
   const eTest = testLab(atLab(cur));
   const eDecl = `--gamut--e: oklab(from ${eTest} ${ve('--gamut--m-e')});`;
   const other = atLab(`oklab(from ${ve('--gamut--e')} ${ve('--gamut--m-o')})`);
@@ -635,7 +637,7 @@ export function gradientMindeAnalytic({ targetExpr = 'var(--gamut--tgt)', noInli
 
 const STOPS = 9;
 export function stopsPart(_m = minde(), mapTriples = null) {
-  const m = gradientMinde({ targetExpr: 'var(--gamut--fg-tgt)', noInline: true, halvings: 5 });
+  const m = gradientMinde({ targetExpr: 'var(--gamut--fg-tgt)', noInline: true, halvings: 5, regSrc: true });
   const z = (k) => `--gamut--z${k}`;
   const own = (t, k) => t
     .replace(/--gamut--(src|n|e|b|s1)(?![\w-])/g, (_, name) => `${z(k)}${name}`)
@@ -732,7 +734,7 @@ export function stopsPart(_m = minde(), mapTriples = null) {
         ...gdDecls,
         ...capLabDecls,
         ...splitDecls(m.helperDecls.join('\n')),
-        ...ks.map((k) => ({ name: `${z(k)}src`, expr: `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s,0) l c h / none), var(--gamut--gd,0)) var(--gamut--fg-lc,0) calc(h + (2880 * alpha - 1440) * clamp(0, var(${q(k)}), 1)) / none)` })),
+        ...ks.map((k) => ({ name: `${z(k)}src`, expr: `oklch(from color-mix(in oklch, oklch(from var(${z(k)}s,0) l c h / none), var(--gamut--gd)) var(--gamut--fg-lc,0) calc(h + (2880 * alpha - 1440) * clamp(0, var(${q(k)}), 1)) / 1)` })),
         ...hwStopDecls,
         { name: '--gamut-gradient-stops', expr: ks.map((k) => `var(${z(k)})`).join(', ') },
       ],
@@ -757,7 +759,11 @@ export function stopsPart(_m = minde(), mapTriples = null) {
       { name: '--gamut--fg-tgt', syntax: 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb', initial: 'srgb', pin: true },
       ...(mapTriples
         ? ks.map((k) => ({ name: `${z(k)}in`, syntax: '<color>', initial: 'transparent' }))
-        : [0, 1, 2].map((g) => ({ name: zb(g), syntax: '<color>', initial: 'transparent', pin: true }))),
+        : [
+          ...[0, 1, 2].map((g) => ({ name: zb(g), syntax: '<color>', initial: 'transparent', pin: true })),
+          { name: '--gamut--gd', syntax: '<color>', initial: 'transparent', pin: true },
+          ...ks.map((k) => ({ name: `${z(k)}src`, syntax: '<color>', initial: 'transparent', pin: true })),
+        ]),
       ...ks.map((k) => ({ name: q(k), syntax: '<number>', initial: `${k / (STOPS - 1)}` })),
       ...['--gamut--gw', '--gamut--gp'].map((name) => ({ name, syntax: '<color>', initial: 'transparent' })),
     ],

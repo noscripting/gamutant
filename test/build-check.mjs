@@ -81,9 +81,22 @@ for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
   if (nestedBad) bad.push(`${file}: ${nestedBad} nested @layer/@property/@keyframes block(s) inside conditional or layer wrappers`);
   if (emptyAt) bad.push(`${file}: ${emptyAt} empty @layer/@media/@supports/@container shell(s)`);
   if (ANIM_BUNDLES.has(file) && topAnim === 0) bad.push(`${file}: missing non-empty top-level @layer gamutant-anim shield`);
+  // Static WebKit safety gate: never read a registered <color> property with an invalid-syntax fallback (e.g. `,0`), which WebKit drops.
+  const colorRegs = new Set();
+  for (const m of text.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]*)\}/g)) {
+    if (/syntax\s*:\s*['"]<color>['"]/.test(m[2])) colorRegs.add(m[1]);
+  }
+  const badTypedFallbacks = [];
+  for (const m of text.matchAll(/var\(\s*(--[\w-]+)\s*,\s*([^,)]+)/g)) {
+    if (!colorRegs.has(m[1])) continue;
+    const fb = m[2].trim();
+    if (/^(?:-?\d|\.\d)/.test(fb)) badTypedFallbacks.push(`${m[1]},${fb}`);
+  }
+  if (badTypedFallbacks.length) bad.push(`${file}: ${badTypedFallbacks.length} registered <color> var() read(s) with numeric fallback (${[...new Set(badTypedFallbacks)].slice(0, 6).join(', ')})`);
   if (file !== ALL) {
     const bBr = brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
-    if (bBr > SIZE_LIMITS.maxBundleBrotli) bad.push(`${file}: ${bBr} B br11 exceeds bundle budget ${SIZE_LIMITS.maxBundleBrotli}`);
+    const lim = SIZE_LIMITS.bundleBrotli?.[file] ?? SIZE_LIMITS.maxBundleBrotli;
+    if (bBr > lim) bad.push(`${file}: ${bBr} B br11 exceeds bundle budget ${lim}`);
   }
 }
 

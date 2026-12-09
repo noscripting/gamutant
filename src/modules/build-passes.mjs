@@ -729,6 +729,9 @@ export function minifyAst(root) {
       .replace(/style\((--[\w-]+):\s+/g, 'style($1:')
       .replace(/\):\s+/g, '):')
       .replace(/\bcolor-mix\(in oklab,/g, 'color-mix(')
+      .replace(/\bcolor-mix\(in xyz-d65,/g, 'color-mix(in xyz,')
+      .replace(/\bcolor\(xyz-d65 /g, 'color(xyz ')
+      .replace(/\) xyz-d65 (?=[xyz0-9.(-]|calc|max|min|clamp|none|var)/g, ') xyz ')
       .replace(/style\((--[\w-]+):rgba\(0,0,0,0\)\)/g, 'style($1:rgba(0, 0, 0, 0))');
     if (prec > 0) {
       const re = prec >= 7 ? /(?<![\w.])(\.\d{8,}|[1-9]\d{0,5}\.\d+)(?![\w])/g : /(?<![\w.])(\.\d{6,}|[1-9]\d{0,3}\.\d+)(?![\w])/g;

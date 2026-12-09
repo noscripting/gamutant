@@ -76,11 +76,12 @@ export const noneHue = (src, prefix) => {
 
 // WebKit Q3 none-hue input guard gated by NOT_ALPHA_SUPPORTS (0 us overhead in Chrome/Firefox;
 // preserves HDR > 1, negative linear channels, alpha, and oklch/lch `none` hue in WebKit 26.4).
-export function noneHueGuardCss(selectors, { prop = '--gamut--in', src = 'var(--gamut-in, black)', prefix = '--gamut--q3-' } = {}) {
+export function noneHueGuardCss(selectors, { prop = '--gamut--in', src = 'var(--gamut-in, black)', prefix = '--gamut--q3-', register = false } = {}) {
   const nh = noneHue(src, prefix);
   const sel = Array.isArray(selectors) ? selectors.join(', ') : selectors;
   const pickLin = `color(from color-mix(in srgb-linear, color(from ${nh.pick('srgb-linear', 'r g b')} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(0.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
-  return `${nh.props}\n${sel} { ${prop}: ${src}; }\n${NOT_ALPHA_SUPPORTS} {\n  ${sel} { ${nh.decls.join(' ')} ${prop}: ${pickLin}; }\n}`;
+  const regProp = register ? `\n@property ${prop} { syntax: '<color>'; inherits: false; initial-value: transparent; }` : '';
+  return `${nh.props}${regProp}\n${sel} { ${prop}: ${src}; }\n${NOT_ALPHA_SUPPORTS} {\n  ${sel} { ${nh.decls.join(' ')} ${prop}: ${pickLin}; }\n}`;
 }
 // A hue input as oklch()'s: a number of degrees or an angle (deg, rad, grad, turn); none, or anything else, 0. Two
 // registers, a number and an angle, each its type's initial where the input is the other.

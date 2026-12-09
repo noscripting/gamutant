@@ -285,8 +285,8 @@ export function hwCam16FitSpec({
       targetNeg: uT,
       isLast: k === steps - 1,
       regF0: true,
-      regDiffs: k === 1,
-      demoteTry: k !== 0,
+      regDiffs: k === 0 || k === 1,
+      demoteTry: false,
       regFt: false,
       regNext: k < steps - 1,
       hasLS: k !== 1,
@@ -297,7 +297,8 @@ export function hwCam16FitSpec({
     curE = nextE;
   }
 
-  const outExpr = `color(from color-mix(in srgb-linear,color(from ${curE} srgb-linear r g b/none),color(from ${inC} srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`;
+  const alphaSrc = inExpr === 'var(--gamut--aq-in)' ? `var(${input}, transparent)` : inC;
+  const outExpr = `color(from color-mix(in srgb-linear,color(from ${curE} srgb-linear r g b/none),color(from ${alphaSrc} srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`;
 
   return {
     name: 'cam16-fit',

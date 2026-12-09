@@ -44,8 +44,8 @@ const WHEN_WRAP = Object.freeze({
  */
 export function selectIf(prop, entries, defaultKey) {
   const def = entries.find(([k]) => k === defaultKey)?.[1];
-  const branches = entries.filter(([k]) => k !== defaultKey).map(([k, v]) => `style(${prop}: ${k}): ${v}`);
-  return `if(${branches.join('; ')}; else: ${def})`;
+  const branches = entries.filter(([k, v]) => k !== defaultKey && v !== def).map(([k, v]) => `style(${prop}: ${k}): ${v}`);
+  return branches.length ? `if(${branches.join('; ')}; else: ${def})` : def;
 }
 
 /**

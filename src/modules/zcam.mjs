@@ -123,8 +123,8 @@ export const SHARED_PQ_DECLS = Object.freeze([
   },
 ]);
 
-// Shared CAM16 cone compression channel helper (reused by palette.mjs and zcam.mjs; fuses 27.13 * |c|^-.42 into 1 exp()!)
-export const cam16CompCh = (ch) => `sign(${ch}) * 400 / (1 + exp(3.30064 - .42 * log(max(1e-30, abs(${ch})))))`;
+// Shared CAM16 cone compression channel helper (reused by palette.mjs and zcam.mjs; native pow() beats exp+log in all 3 engines).
+export const cam16CompCh = (ch) => `sign(${ch}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${ch})), -.42))`;
 
 // ---- JS Reference Oracles (Exact IEEE-754 Float64) ----
 function pqEncodeJs(L) {

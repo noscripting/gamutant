@@ -193,7 +193,7 @@ function buildOkhsvTail(okPre = OKPRE, ovPre = '--gamut--ov-', oPre = OPRE, qmax
 export function okhslPart() {
   const I = numRegs(OKPRE, [['sn', '--gamut-okhsl-s', 0], ['ln', '--gamut-okhsl-l', 0.5]]);
   const sn = `var(${OKPRE}sn)`, ln = `var(${OKPRE}ln)`;
-  const tgtExpr = `oklab(from oklab(clamp(0, ${ln}, 1) 0 0) calc(${toeInv('l')}) calc(${sn} * ${sel(`${ln} * (1 - ${ln})`)}) none / none)`;
+  const tgtExpr = `oklab(from oklab(clamp(0, ${ln}, 1) 0 0) calc(${toeInv('l')}) calc(${sn} * ${sel(`${ln} * (1 - ${ln})`)}) 0 / 1)`;
   const out = okhslOutSteps();
   return compileFamilyClass({
     doc: `/* Okhsl, hue, saturation and lightness over Oklab; #8659 (add Okhsl) and
@@ -211,6 +211,7 @@ export function okhslPart() {
       colorReg(`${OPRE}qv`),
       colorReg(`${OPRE}qb`),
       colorReg(`${OPRE}qm`),
+      colorReg(`${OPRE}tgt`),
     ],
     rules: [
       {
@@ -282,7 +283,7 @@ function okhslFromOwnSteps(pre = OPRE) {
   const lRep = `oklab(from oklab(max(0, var(${pre}li) - 1) 0 0) calc(${toeInv('l')}) none none / none)`;
   const lMix = `color-mix(in oklab, oklab(from var(${pre}fix) none l none / none), ${lRep})`;
   const lNode = `oklab(from ${lMix} calc(a + ${given('li')} * (l - a)) none none / none)`;
-  const tgt = `oklab(from color-mix(in oklab, ${lNode}, var(${pre}s)) l calc((${or('si', 3, 'a')}) * clamp(0, sign(min(l, 1 - l) - 0.0001), 1)) none / none)`;
+  const tgt = `oklab(from color-mix(in oklab, ${lNode}, var(${pre}s)) l calc((${or('si', 3, 'a')}) * clamp(0, sign(min(l, 1 - l) - 0.0001), 1)) 0 / 1)`;
   return [
     { name: `${pre}cb`, expr: cb },
     ...getCsSteps('p', `var(${pre}fix)`, pre),
@@ -503,6 +504,7 @@ export function okhslDirectFunctions(pool) {
       colorReg(`${OPRE}cb`),
       colorReg(`${OPRE}cusp`),
       colorReg(`${OPRE}pm`),
+      colorReg(`${OPRE}tgt`),
       colorReg(`${OPRE}qm`),
     ],
     steps: [

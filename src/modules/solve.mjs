@@ -140,13 +140,13 @@ function solverRule(cls, stem, shared = null, { apcaFn = false, aggressive = tru
   const write = (name, value) => {
     writeSteps.push({ name, expr: value });
   };
-  const tpl = (key, body, { keep = false } = {}) => {
-    const ref = (n) => (keep ? `var(${n},0)` : `var(${n})`);
+  const tpl = (key, body, { keep = false, register = false } = {}) => {
+    const ref = (n) => (keep && !register ? `var(${n},0)` : `var(${n})`);
     if (shared && SHARED_APCA_KEYS.has(key)) {
       const name = `--gamut--sv-${key}`;
       const cur = shared.get(name);
-      if (!cur) shared.set(name, { body, classes: new Set([cls]) });
-      else if (cur.body === body) cur.classes.add(cls);
+      if (!cur) shared.set(name, { body, classes: new Set([cls]), register });
+      else if (cur.body === body) { cur.classes.add(cls); if (register) cur.register = true; }
       else throw new Error(`solve: shared macro ${name} mismatch across ${cls}`);
       return ref(name);
     }
@@ -311,9 +311,10 @@ export function apcaSharedFunctions() {
 function luminances(rule, name, src, apca, { soft = false, register = true, obs = null, useFn = rule.apcaFn, sharedSlot = null } = {}) {
   const space = 'srgb-linear';
   const wrap = (raw, i) => {
-    const expr = soft ? rgbTpl(rule, 'soft', raw, RGB.map(soften), space, 'none', { keep: Boolean(rule.shared) }) : raw;
-    if (sharedSlot && apca && rule.shared) {
-      return rule.tpl(`${sharedSlot}${i}`, expr, { keep: true });
+    const isSharedReg = Boolean(sharedSlot && apca && rule.shared);
+    const expr = soft ? rgbTpl(rule, 'soft', raw, RGB.map(soften), space, '1', { keep: Boolean(rule.shared) }) : raw;
+    if (isSharedReg) {
+      return rule.tpl(`${sharedSlot}${i}`, expr, { register: true });
     }
     const regHere = Array.isArray(register) ? register[i] : register;
     return regHere === 'pin' ? rule.pin(name + i, expr)
@@ -466,7 +467,7 @@ function solveLinearRay(rule, seed, pole, limits, keep, uRegName = 'off') {
     rule.write('--gamut--sv-lim1', limits[1]);
     const pd = rule.tpl('ray-pd', rgb('var(--gamut--sv-pole)', ['none', 'none', 'none'], space, 'calc(0.5 + 0.5 * r)'));
     const seedFlipped = rgbTpl(rule, 'wflp', mix(rgb(seed, RGB, space, 'none'), pd, space), RGB.map(flipCh), space, '1', { keep: true });
-    const offRef = rule.tpl('ray-offx', rgb(seedFlipped, ['0.5 * r', '0.5 * g', '0.5 * b'], space), { keep: true });
+    const offRef = rule.tpl('ray-offx', rgb(seedFlipped, ['0.5 * r', '0.5 * g', '0.5 * b'], space), { register: true });
     const offLin = rule.tpl('ray-offl', destLin(offRef, rule), { keep: true });
     const yqs = OBSERVERS.map((m, i) => rule.tpl(`ray-q${i}`, mkYq(offRef, offLin, m, i), { keep: true }));
     const keepExpr = typeof keep === 'function' ? keep(yqs) : keep;
@@ -520,14 +521,14 @@ export function apcaTextPart({ sampleFn = false, shared = null } = {}) {
   // Negative limit when raw > 1 (unreachable white) is clamped to u=0 by invertWcagRay's clamp(0, ..., 1), so min(1, ...) is dead.
   const limCh = (ch) => `${ch} + (2 * alpha - 1) * (1 - 1.88 * ${ch} - 0.12 * sqrt(${ch}))`;
   const limits = ys.map((v, i) => {
-    const raw = apcaAimFromPole(rule, mix(sampleFn ? rgb(v, RGB, space, 'none') : v, pd, space), q);
+    const raw = apcaAimFromPole(rule, mix(sampleFn || shared ? rgb(v, RGB, space, 'none') : v, pd, space), q);
     const limExpr = i === 1 ? rgb(raw, [limCh('r'), '0', '0'], space) : rgbTpl(rule, 'alim', raw, RGB.map(limCh), space);
     return (i === 0 && !sampleFn ? rule.pin : unreg)(i === 0 ? 'bound0' : 'limit1', limExpr);
   });
   const sSoft = luminances(rule, 'f', seed, true, { soft: true, register: sampleFn ? true : 'unreg', sharedSlot: 'yf' });
   const keep = apcaPreserve(rule, sSoft, ys, q, target, space);
-  // Pinning pole/bound0/t0 catches invalid --gamut-bg (transparent fallback), so mix --gamut-bg at 0% for FL5 IACVT.
-  rule.write('--gamut-text', `color-mix(in srgb-linear, ${solveLinearRay(rule, seed, pole, limits, keep, 't0')} 100%, var(--gamut-bg, #12161e) 0%)`);
+  // Pinning pole/bound0/t0/ray-offx catches invalid --gamut-bg/--gamut-fg, so mix both at 0% for FL5 IACVT.
+  rule.write('--gamut-text', `color-mix(in srgb-linear, ${solveLinearRay(rule, seed, pole, limits, keep, 't0')} 100%, color-mix(in srgb-linear, var(--gamut-bg, #12161e), var(--gamut-fg, #eb2d2d)) 0%)`);
   return sampleFn ? { css: rule.css(), fn: null, rule } : rule.css();
 }
 
@@ -557,7 +558,8 @@ export function wcagCvdPart({ shared = null, returnRule = false } = {}) {
     return rgb(joinLanes(m012, ['min(r, g, b)', 'none', 0], m3, ['none', 'r', 0], space),
       ['min(1, sign(min(r, g) - 0.5) + 1)', 0, 0], space);
   };
-  rule.write('--gamut-text', solveLinearRay(rule, seed, pole, limits, keepFn, 'off'));
+  // Pinning ray-offx catches invalid --gamut-fg (transparent fallback), so mix --gamut-fg at 0% for FL5 IACVT.
+  rule.write('--gamut-text', `color-mix(in srgb-linear, ${solveLinearRay(rule, seed, pole, limits, keepFn, 'off')} 100%, var(--gamut-fg, #eb2d2d) 0%)`);
   return returnRule ? rule : rule.css();
 }
 
@@ -848,10 +850,12 @@ export function apcaSolveParts({ includeCvd = false } = {}) {
     }
   }
   const bySel = new Map();
-  for (const [name, { body, classes }] of shared) {
+  const sharedRegs = [];
+  for (const [name, { body, classes, register }] of shared) {
     const sel = [...classes].sort().join(', ');
     if (!bySel.has(sel)) bySel.set(sel, []);
     bySel.get(sel).push({ name, expr: body });
+    if (register) sharedRegs.push({ name, syntax: '<color>', initial: 'transparent', pin: true });
   }
   // Wide-gamut --gamut-target: display-p3 | rec2020 overrides grouped by the exact same selector list as base (0 FL4 conflicts).
   const wideBlocks = WIDE_TARGETS.map((dest) => {
@@ -870,6 +874,7 @@ export function apcaSolveParts({ includeCvd = false } = {}) {
     };
   });
   const sharedCss = compileFamilyClass({
+    registers: sharedRegs,
     rules: [...bySel.entries()].map(([selector, decls]) => ({ selector, decls })),
     blocks: wideBlocks,
   });

@@ -128,6 +128,10 @@ if (PRIMARY_CTX.has(ctx)) {
       if (shareInput(a, t).length === 0) djPairs.push([a, t]);
     }
   }
+  // Bank-g (.gamut-fit-gradient) composes on one element with every Bank-t contrast & solver part in either bundle order.
+  for (const t of ['apca-text', 'readable-text', 'contrast-color', 'theme-solve', 'palette-solve']) {
+    if (shareInput('fit-gradient', t).length === 0) djPairs.push(['fit-gradient', t]);
+  }
   for (const [a, b] of djPairs) {
     // Skip pairing two parts that both take --gamut-in with different input strings on one element.
     const inA = all[a][0][0].includes('--gamut-in:'), inB = all[b][0][0].includes('--gamut-in:');

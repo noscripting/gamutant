@@ -52,7 +52,10 @@ const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve
 const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt']);
 const PINNED_BARRIER_EXACT = new Set([
   '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
-  '--gamut--mt-yt',
+  '--gamut--mt-yt', '--gamut--mt-s2', '--gamut--mt-j1', '--gamut--mt-gf',
+  '--gamut--mt-st0', '--gamut--mt-st1', '--gamut--mt-st2', '--gamut--mt-st3',
+  '--gamut--mt-ec1', '--gamut--mt-ec2', '--gamut--mt-ec3', '--gamut--mt-ec4',
+  '--gamut--gd', '--gamut--sv-ray-offx',
 ]);
 const PROP_OUT = "@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }";
 const DEFAULT_BARRIERS = { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000, maxDupUs: 250 };
@@ -81,9 +84,11 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   for (const { part, more } of REGISTRY) {
     const cls = prefix + part;
     const outs = outputs.get(cls);
-    const bankKey = css
-      ? (outs?.has('--gamut-out') ? 'o' : 't')
-      : (DISJOINT_OUTPUT_PARTS.has(part) || part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't' : 'o');
+    const bankKey = part === 'fit-gradient'
+      ? 'g'
+      : css
+        ? (outs?.has('--gamut-out') ? 'o' : 't')
+        : (DISJOINT_OUTPUT_PARTS.has(part) || part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't' : 'o');
     const unit = part === 'palette-step' || part === 'hct' ? 'palette'
       : part.startsWith('rec2100-') ? 'rec2100'
         : part === 'jzazbz' || part === 'jzczhz' ? 'jz'
@@ -221,14 +226,17 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
       || /^--gamut--lk-s0[rgb]$/.test(n)
       || n === '--gamut--jh-sh'
       || /^--gamut--ov-[pq]$/.test(n) || /^--gamut--ic-[cmy]$/.test(n)
-      || /^--gamut--o-(cb|K|sr|cusp|pa|pv|pb|pm|qa|qv|qb|qm)$/.test(n) || n === '--gamut--ok-hc'
+      || /^--gamut--o-(cb|K|sr|cusp|pa|pv|pb|pm|qa|qv|qb|qm|tgt)$/.test(n) || n === '--gamut--ok-hc'
       || /^--gamut--cc-(b|t|s0)$/.test(n)
       || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
+      || /^--gamut--sv-y[bf][01]$/.test(n)
+      || /^--gamut--z\dsrc$/.test(n)
+      || n === '--gamut--ht-tg' || n === '--gamut--aq-in' || n === '--gamut--cx-qhi'
       || /^--gamut--wc-(b[01]|off)$/.test(n)
       || /^--gamut--br-pole$/.test(n)
       || /^--gamut--th-pole$/.test(n)
       || /^--gamut--(c|uc-)(p1|ut|e\d|t\d|w[0-4]|wt[0-4]|f\d|ft\d|pr[012]\d|[rgb][1-4])$/.test(n)
-      || /^--gamut--p(?:i|y|l|a[12]|b[12]|W[12]|k0|y[1-4]|d0[0k]|c0k|q[12]|c1m|cn|d[12][0cmy])$/.test(n)
+      || /^--gamut--p(?:i|y|l|a[12]|b[12]|W[12]|k0|y[0-4]|d0[0k]|c0k|q[12cmy]|c1m|cn|ak|d[12][0cmy])$/.test(n)
       || /^--gamut--(c16-v[12]|hv-s[012])$/.test(n)
       || /^--gamut--pt-([1-6]|csum|n\d)$/.test(n)
       || /^--gamut--(s31-k[ab]|s31-p\d+|fl-el)$/.test(n);

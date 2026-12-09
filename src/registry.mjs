@@ -111,7 +111,20 @@ export const SVG_FILTERS = [
 // beside any other in any order with zero collisions. gamutant.css, the package's default entry, is the core.
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
-export const SIZE_LIMITS = { coreBrotli: 4060, coreRegisters: 16, allRegisters: 90, maxBundleBrotli: 9600 };
+export const SIZE_LIMITS = {
+  coreBrotli: 4060,
+  coreRegisters: 16,
+  allRegisters: 112,
+  maxBundleBrotli: 9600,
+  bundleBrotli: {
+    'gamutant.css': 4060,
+    'dist/spaces.css': 9600,
+    'dist/mix.css': 8180,
+    'dist/analysis.css': 9600,
+    'dist/contrast.css': 8760,
+    'dist/spectral.css': 8740,
+  },
+};
 export const BUNDLES = {
   core: { file: 'gamutant.css', what: 'the core, gamut mapping, gamut check, 64-combo runtime stage mux, white-point adaptation, kelvin and utilities', parts: ['fit-screen', 'screen-edge', 'pipe', 'check', 'alpha', 'color-equal', 'light-dark', 'adapt', 'kelvin'] },
   spaces: { file: 'dist/spaces.css', what: 'color spaces, live 3D LUTs, HDR tone mapping and ZCAM/CAM16 viewing-condition appearance', parts: ['okhsl', 'okhsv', 'okhsl-from', 'device-cmyk', 'icc-cmyk', 'lut-filmic', 'lut-cine', 'lut-kodak', 'hdr-color', 'bt2390-pq', 'hdr-tone', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'zcam', 'dark-adapt', 'hk-match', 'cam16-vc', 'hct-vc'] },

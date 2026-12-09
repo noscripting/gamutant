@@ -55,30 +55,35 @@ function selectFilterNames(parts, { group = 'photo', parts: pick = null } = {}) 
 }
 
 export function filtersSvg({ group = 'photo', parts = null, idPrefix = '' } = {}) {
-  const key = `${idPrefix}|${parts ? `parts:${[...parts].sort().join(',')}` : `group:${group}`}`;
-  if (spriteCache.has(key)) return spriteCache.get(key);
   const kit = loadKit();
-  let svg;
-  if (!parts && (group === 'photo' || group === 'dither' || group === 'grade-live')) {
-    svg = kit.sprites[group];
-    if (idPrefix) svg = svg.replace(/\bid="(gamut-[^"]+)"/g, `id="${idPrefix}$1"`);
-  } else {
-    const names = selectFilterNames(kit.parts, { group, parts });
-    const defs = [], seen = new Set();
+  const names = parts ? [...parts] : null;
+  if (names) {
     for (const part of names) {
-      const entry = kit.parts.get(part);
-      if (!entry) throw new Error(`filtersSvg: unknown filter part "${part}"`);
-      for (const id of kit.spriteOrder) {
-        if (!entry.ids.has(id) || seen.has(id)) continue;
-        seen.add(id);
-        const raw = kit.filtersById.get(id);
-        defs.push(idPrefix ? raw.replace(/\bid="(gamut-[^"]+)"/, `id="${idPrefix}$1"`) : raw);
-      }
+      if (!kit.parts.has(part)) throw new Error(`filtersSvg: unknown filter part "${part}"`);
     }
-    svg = `<svg class="gamut-filters-svg" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
   }
-  spriteCache.set(key, svg);
-  return svg;
+  const key = names ? `parts:${names.join('\0')}` : `group:${group}`;
+  let baseSvg = spriteCache.get(key);
+  if (!baseSvg) {
+    if (!names && (group === 'photo' || group === 'dither' || group === 'grade-live')) {
+      baseSvg = kit.sprites[group];
+    } else {
+      const picked = selectFilterNames(kit.parts, { group, parts: names });
+      const defs = [], seen = new Set();
+      for (const part of picked) {
+        const entry = kit.parts.get(part);
+        if (!entry) throw new Error(`filtersSvg: unknown filter part "${part}"`);
+        for (const id of kit.spriteOrder) {
+          if (!entry.ids.has(id) || seen.has(id)) continue;
+          seen.add(id);
+          defs.push(kit.filtersById.get(id));
+        }
+      }
+      baseSvg = `<svg class="gamut-filters-svg" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
+    }
+    spriteCache.set(key, baseSvg);
+  }
+  return idPrefix ? baseSvg.replace(/\bid="(gamut-[^"]+)"/g, (_, id) => `id="${idPrefix}${id}"`) : baseSvg;
 }
 
 export function filtersCss({ group = 'all', parts = null, idPrefix = '', layer = 'gamutant', classPrefix = 'gamut-' } = {}) {
@@ -87,8 +92,8 @@ export function filtersCss({ group = 'all', parts = null, idPrefix = '', layer =
   const rules = names.map((part) => {
     const entry = kit.parts.get(part);
     if (!entry) throw new Error(`filtersCss: unknown filter part "${part}"`);
-    let css = classPrefix === 'gamut-' ? entry.css : entry.css.replace(/\.gamut-([a-z0-9-]+)/g, `.${classPrefix}$1`);
-    if (idPrefix) css = css.replace(/url\(#(gamut-[^)]+)\)/g, `url(#${idPrefix}$1)`);
+    let css = classPrefix === 'gamut-' ? entry.css : entry.css.replace(/\.gamut-([a-z0-9-]+)/g, (_, cls) => `.${classPrefix}${cls}`);
+    if (idPrefix) css = css.replace(/url\(#(gamut-[^)]+)\)/g, (_, id) => `url(#${idPrefix}${id})`);
     return css;
   });
   const body = rules.join('\n');

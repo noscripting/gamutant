@@ -33,7 +33,7 @@ export function extractPart() {
     const unit = 2 ** j;
     const bit = j === 0 ? `mod(${kw}, 2)`
       : isMsb ? `calc(${kw} - ${unit - 1})`
-        : `calc(mod(${kw}, ${unit * 2}) - ${unit - 1})`;
+        : `mod(round(down, ${kw} / ${unit}, 1), 2)`;
     const qSrc = src === '--gamut--cx-p1' ? '--gamut--cx-q1' : '--gamut--cx-q2';
     return `style(${src}:color(from var(${qSrc}) / ${bit}))`;
   };
@@ -102,28 +102,41 @@ export function extractPart() {
   const xyz8Raw = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c},0)`));
   void SRGB_XYZ_D;
 
+  // Pack the 18 upper qh bits (6 bits x 3 channels = hx + 64*hy + 4096*hz <= 262,143 < 10^6) into 1 <number> register
+  // so repeated XYZ -> LMS -> OKLab reads never re-expand 18 bit branches (cuts analysis.css varBytes 64,889 -> ~42 KB).
+  reg('--gamut--cx-qhi', '<number>', false, 0);
+  const qhHiVar = [], qhHiIf = [];
+  const qhiScales = { x: 1 / 64, y: 1, z: 64 };
+  const qhiUnpack = {
+    x: '64 * mod(var(--gamut--cx-qhi), 64)',
+    y: '64 * mod(round(down, var(--gamut--cx-qhi) / 64, 1), 64)',
+    z: '64 * round(down, var(--gamut--cx-qhi) / 4096, 1)',
+  };
   for (const c of ['x', 'y', 'z']) {
     reg(`--gamut--cx-p2${c}`, '<number>', false, 0);
     const seBits = digitsRange(`${c}s`, '--gamut--cx-p1', c, 0, 8, 'xyz', false, 1);
     const qhLo = digitsRange(`${c}h`, '--gamut--cx-p2', c, 0, 6, 'xyz', false, 8192);
-    const qhHi = digitsRange(`${c}h`, '--gamut--cx-p2', c, 6, 12, 'xyz', false, 1);
+    const qhHi = digitsRange(`${c}h`, '--gamut--cx-p2', c, 6, 12, 'xyz', false, qhiScales[c]);
     const qlBits = digitsRange(`${c}l`, '--gamut--cx-p1', c, 8, 13, 'xyz', true, 1);
+    qhHiVar.push(qhHi.varSum);
+    qhHiIf.push(qhHi.ifSum);
     const unpackCommon = [
       { name: `--gamut--cx-E${c}`, expr: `mod(var(--gamut--cx-p2${c}), 128)` },
       { name: `--gamut--cx-sg${c}`, expr: `mod(round(down, var(--gamut--cx-p2${c}) / 128, 1), 2)` },
       { name: `--gamut--cx-ql${c}`, expr: `calc(64 * mod(round(down, var(--gamut--cx-p2${c}) / 256, 1), 32))` },
+      { name: `--gamut--cx-qh${c}`, expr: `calc(round(down, var(--gamut--cx-p2${c}) / 8192, 1) + ${qhiUnpack[c]})` },
     ];
     readNoIf.push(
       { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits.varSum} + ${qlBits.varSum} + ${qhLo.varSum})` },
       ...unpackCommon,
-      { name: `--gamut--cx-qh${c}`, expr: `calc(round(down, var(--gamut--cx-p2${c}) / 8192, 1) + ${qhHi.varSum})` },
     );
     readIf.push(
       { name: `--gamut--cx-p2${c}`, expr: `calc(${seBits.ifSum} + ${qlBits.ifSum} + ${qhLo.ifSum})` },
       ...unpackCommon,
-      { name: `--gamut--cx-qh${c}`, expr: `calc(round(down, var(--gamut--cx-p2${c}) / 8192, 1) + ${qhHi.ifSum})` },
     );
   }
+  readNoIf.push({ name: '--gamut--cx-qhi', expr: `calc(${qhHiVar.join(' + ')})` });
+  readIf.push({ name: '--gamut--cx-qhi', expr: `calc(${qhHiIf.join(' + ')})` });
   const al0Bits = digitsRange('a0', '--gamut--cx-p2', 'x', 12, 18, 'xyz', true, 1 / 4096);
   const al1Bits = digitsRange('a1', '--gamut--cx-p2', 'y', 12, 19, 'xyz', true, 1 / 64);
   const al2Bits = digitsRange('a2', '--gamut--cx-p2', 'z', 12, 18, 'xyz', false, 2);

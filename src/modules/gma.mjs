@@ -134,7 +134,8 @@ function collapsedMinde3dSpec({
     curE = loc(`e${k + 1}`, `color(from color-mix(in ${gt},color(from ${curE} ${gt} ${tQtr}),${shifted}) ${gt} ${tUnshB})`);
   }
 
-  const outExpr = `color(from color-mix(in srgb-linear,color(from ${curE} srgb-linear r g b/none),color(from ${inC} srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`;
+  const alphaSrc = inExpr === 'var(--gamut--aq-in)' ? 'var(--gamut-in)' : inC;
+  const outExpr = `color(from color-mix(in srgb-linear,color(from ${curE} srgb-linear r g b/none),color(from ${alphaSrc} srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`;
   return { registers, steps: decls, outExpr, targetContainers: [] };
 }
 

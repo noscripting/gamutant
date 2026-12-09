@@ -1,7 +1,7 @@
-/*! gamutant.css 0.1.0, kelvin.css: the kelvin part alone
+/*! gamutant.css 0.1.2, kelvin.css: the kelvin part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-:root{--gamut-a:color(xyz-d65 1.0985 1 .35585);--gamut-d50:color(xyz-d65 .9643 1 .8251);--gamut-d65:color(xyz-d65 .95046 1 1.0891);--gamut-d75:color(xyz-d65 .94972 1 1.2264);--gamut-e:color(xyz-d65 1 1 1);--gamut-fl2:color(xyz-d65 .99186 1 .67393)}
+:root{--gamut-a:color(xyz 1.0985 1 .35585);--gamut-d50:color(xyz .9643 1 .8251);--gamut-d65:color(xyz .95046 1 1.0891);--gamut-d75:color(xyz .94972 1 1.2264);--gamut-e:color(xyz 1 1 1);--gamut-fl2:color(xyz .99186 1 .67393)}
 .gamut-kelvin{--gamut-out:color(from color-mix(in xyz,color(from color(xyz calc(1000/clamp(1000,var(--gamut-temp,6500),25000)) 0 0) xyz calc((.1813 + x*(.207 + x*1.17))/(1 + x*(1.09 + x*1.39))) calc((.2617 + x*(.1937 + x*2.109))/(1 + x*(-.3595 + x*6.586))) 0),color(from color-mix(in xyz,color(from color(from color(xyz calc(1000/clamp(1000,var(--gamut-temp,6500),25000)) 0 0) xyz calc(x + .0003) 0 0) xyz calc((.1813 + x*(.207 + x*1.17))/(1 + x*(1.09 + x*1.39))) calc((.2617 + x*(.1937 + x*2.109))/(1 + x*(-.3595 + x*6.586))) 0),color(from color(from color(xyz calc(1000/clamp(1000,var(--gamut-temp,6500),25000)) 0 0) xyz calc((.1813 + x*(.207 + x*1.17))/(1 + x*(1.09 + x*1.39))) calc((.2617 + x*(.1937 + x*2.109))/(1 + x*(-.3595 + x*6.586))) 0) xyz calc(-1*x) calc(-1*y) 0)) xyz calc(-1*clamp(-.05,var(--gamut-duv,0),.05)/max(1e-9,hypot(x,y))*y) calc(clamp(-.05,var(--gamut-duv,0),.05)/max(1e-9,hypot(x,y))*x) 0)) xyz calc(1.5*x/max(.025,y)) 1 calc((2 - x)/(2*max(.025,y)) - 5))}}

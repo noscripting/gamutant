@@ -639,29 +639,94 @@ const propertyCounts = (root) => { let n = 0, inh = 0; root.walkAtRules('propert
 const MATH_FN_RE = /^(?:calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|progress|sibling-index|sibling-count)$/i;
 const COLOR_FROM_DEPTH_RE = /(?<![\w-])(color|oklab|oklch|lab|lch|hwb|rgb|hsl)\(\s*from\b/g;
 
-// Measured 3-engine worst-case (WebKit/Chrome) incremental op cost in us/el (2026-12-07 micro-profiler, N=256 live colors).
-// Barrier hop overhead in WebKit is ~0.8 us/hop (1.93x penalty on fan-out=1 chains; 1.2x-10x win on fan-out>=2).
+// Measured 3-engine per-term incremental cost in us/el (Chrome 158 / WebKit 26.4 / Firefox 161):
+// Engines charge per calc term (~0.70 us), not per pow() (~0.60 us); space-conversion hops are ~0.72 us;
+// registered <color> barrier overhead is ~0.60 us (Chrome 0.99 / WebKit 0.42 / Firefox 0.40).
+export function exprTermCount(val) {
+  const s = val.replace(/var\([^)]*\)/g, ' ');
+  const nMulDiv = (s.match(/[*/]/g) || []).length;
+  const nAddSub = (s.match(/\s[+-]\s/g) || []).length;
+  const nFn = (s.match(/\b(?:pow|exp|log|sqrt|hypot|sign|sin|cos|tan|atan2|asin|acos|clamp|min|max|round|mod|rem|abs)\(/g) || []).length;
+  const nHops = (s.match(/\b(?:color|oklab|oklch|lab|lch|hsl|hwb)\(\s*from\b|\bcolor-mix\(/g) || []).length;
+  return nMulDiv + nAddSub + nFn + nHops;
+}
+
 export function exprOpCostUs(val) {
-  const nPow = (val.match(/\bpow\(/g) || []).length;
-  const nExpLog = (val.match(/\b(?:exp|log)\(/g) || []).length;
-  const nSqrt = (val.match(/\b(?:sqrt|hypot)\(/g) || []).length;
-  const nTrigSign = (val.match(/\b(?:sign|sin|cos|tan|atan2|asin|acos)\(/g) || []).length;
-  const nCalc = (val.match(/\bcalc\(/g) || []).length;
-  const nPercepFrom = (val.match(/\b(?:oklab|oklch|lab|lch|hsl|hwb)\(\s*from\b/g) || []).length;
-  const nColorFrom = (val.match(/\bcolor\(\s*from\b/g) || []).length;
-  const nMix = (val.match(/\bcolor-mix\(/g) || []).length;
-  const nCC = (val.match(/\bcontrast-color\(/g) || []).length;
+  const s = val.replace(/var\([^)]*\)/g, ' ');
+  const nMulDiv = (s.match(/[*/]/g) || []).length;
+  const nAddSub = (s.match(/\s[+-]\s/g) || []).length;
+  const nPow = (s.match(/\bpow\(/g) || []).length;
+  const nExpLog = (s.match(/\b(?:exp|log)\(/g) || []).length;
+  const nSqrt = (s.match(/\b(?:sqrt|hypot)\(/g) || []).length;
+  const nSign = (s.match(/\bsign\(/g) || []).length;
+  const nTrig = (s.match(/\b(?:sin|cos|tan|atan2|asin|acos)\(/g) || []).length;
+  const nClamp = (s.match(/\b(?:clamp|min|max|round|mod|rem|abs)\(/g) || []).length;
+  const nFrom = (s.match(/\b(?:color|oklab|oklch|lab|lch|hsl|hwb)\(\s*from\b/g) || []).length;
+  const nMix = (s.match(/\bcolor-mix\(/g) || []).length;
+  const nCC = (s.match(/\bcontrast-color\(/g) || []).length;
   return +(
-    nPow * 1.23 +
-    nExpLog * 0.87 +
-    nSqrt * 0.90 +
-    nTrigSign * 1.55 +
-    Math.max(0, nCalc - nPow - nSqrt - nTrigSign) * 0.60 +
-    nPercepFrom * 1.95 +
-    nColorFrom * 0.98 +
+    (nMulDiv + nAddSub) * 0.70 +
+    nPow * 0.60 +
+    nExpLog * 0.95 +
+    nSqrt * 0.85 +
+    nSign * 1.10 +
+    nTrig * 1.10 +
+    nClamp * 0.70 +
+    nFrom * 0.72 +
     nMix * 0.73 +
     nCC * 0.24
   ).toFixed(3);
+}
+
+// Static evaluated-terms-per-sink report (expands unregistered var() references within matching selectors, stops at typed @property barriers).
+export function evalTermsReport(css, { isPrivate = (n) => n.startsWith('--gamut--') } = {}) {
+  const root = typeof css === 'string' ? postcss.parse(css) : css;
+  const { reg, allDefs, stdDecls } = collectBarrierModel(root, { isPrivate, isPinnedByCaller: () => false });
+  const activeTyped = new Set([...reg.entries()].filter(([, r]) => r.syntax && r.syntax !== '*').map(([n]) => n));
+  const selClasses = (sel) => new Set([...(sel || '').matchAll(/\.([a-zA-Z_-][\w-]*)/g)].map((m) => m[1]));
+  const defsWithCls = new Map();
+  for (const [n, ds] of allDefs) {
+    defsWithCls.set(n, ds.map((d) => ({ ...d, cls: selClasses(d.ctx.sel) })));
+  }
+  const compat = (a, b) => {
+    if (!a.size || !b.size) return true;
+    for (const c of a) if (b.has(c)) return true;
+    return false;
+  };
+  const evalDef = (d, scopeCls, vis = new Set()) => {
+    let tot = exprTermCount(d.rhs);
+    for (const r of d.refs) tot += termsOf(r, scopeCls, vis);
+    return tot;
+  };
+  const termsOf = (n, scopeCls, vis) => {
+    if (activeTyped.has(n)) return 1;
+    const ds = defsWithCls.get(n);
+    if (!ds || !ds.length || vis.has(n)) return 0;
+    vis.add(n);
+    let mx = 0;
+    for (const d of ds) {
+      if (!compat(scopeCls, d.cls)) continue;
+      const t = evalDef(d, scopeCls.size ? scopeCls : d.cls, vis);
+      if (t > mx) mx = t;
+    }
+    vis.delete(n);
+    return mx;
+  };
+  let totalTerms = 0, worstSink = '', worstTerms = 0;
+  for (const [n, ds] of defsWithCls) {
+    if (!activeTyped.has(n) && isPrivate(n)) continue;
+    for (const d of ds) {
+      const t = evalDef(d, d.cls);
+      totalTerms += t;
+      if (t > worstTerms) { worstTerms = t; worstSink = n; }
+    }
+  }
+  for (const sd of stdDecls) {
+    const t = evalDef(sd, selClasses(sd.ctx.sel));
+    totalTerms += t;
+    if (t > worstTerms) { worstTerms = t; worstSink = sd.key; }
+  }
+  return { totalTerms, worstSink, worstTerms, sinks: activeTyped.size };
 }
 
 function colorFromDepthOf(val) {
@@ -996,7 +1061,7 @@ function buildBankSlotTracker(reg, allDefs, groups) {
     const myC = um.get(u) ?? 0;
     let otherMax = 0;
     for (const [v, cnt] of um) if (v !== u && cnt > otherMax) otherMax = cnt;
-    return myC >= otherMax;
+    return myC > otherMax;
   };
   const decUnitSlot = (n) => {
     const pu = propUnit.get(n);
@@ -1267,7 +1332,7 @@ export function promoteHotBarriers(css, {
       return units.size === 1 && bk ? [bk, [...units][0]] : null;
     };
     for (const [n, r] of reg) {
-      if (r.syntax !== '<color>' || r.inherits) continue;
+      if (r.syntax !== '<color>' || r.inherits || r.initial !== 'transparent') continue;
       const u = findUnit(n);
       if (!u) continue;
       const k = `${u[0]}|${u[1]}`;
@@ -1305,12 +1370,13 @@ export function promoteHotBarriers(css, {
     if (totalReads < 2) continue;
     if (!defsCoverReads(defs, reads)) continue;
     if (!isStandaloneOpaqueColorExpr(defs[0].rhs) || hasHighDynRange(n)) continue;
-    // Verify every read uses var(--n) as a complete <color> (origin of relative color or color-mix arg), never partial tokens.
-    const colorPosRe = new RegExp(`(?:\\bfrom\\s+|,\\s*)var\\(\\s*${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\)`);
+    // Verify every read uses var(--n) or anti-inline var(--n, 0) as a complete <color>, never partial tokens.
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const colorPosRe = new RegExp(`(?:\\bfrom\\s+|,\\s*)var\\(\\s*${esc}(?:\\s*,\\s*0)?\\s*\\)`);
     if (!reads.every((rd) => colorPosRe.test(rd.readerRhs))) continue;
     if (!hasSafeAlpha(defs[0].rhs) && reachesAlphaConsumer(n)) continue;
     const costUs = dag.costOf(n, true);
-    const wastedUs = (totalReads - 1) * costUs - 0.8;
+    const wastedUs = (totalReads - 1) * costUs - 0.6;
     if (wastedUs < minWastedUs) continue;
     const u = unitOfProp.get(n) ?? null;
     cands.push({ name: n, totalReads, costUs, wastedUs, unit: u });
@@ -1328,6 +1394,9 @@ export function promoteHotBarriers(css, {
       if (curSlots >= ceil) continue;
       unitSlots.set(`${bk}|${u}`, curSlots + 1);
     }
+    // Strip any anti-inline `,0` fallback on promoted <color> reads so WebKit never drops var(--typed-color, 0).
+    const fbRe = new RegExp(`var\\(\\s*${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*,\\s*0\\s*\\)`, 'g');
+    root.walkDecls((d) => { if (d.value.includes(c.name)) d.value = d.value.replace(fbRe, `var(${c.name})`); });
     const at = postcss.atRule({ name: 'property', params: c.name, raws: { before: '', between: ' ', after: ' ' } });
     at.append(postcss.decl({ prop: 'syntax', value: "'<color>'", raws: { before: ' ', between: ': ' } }));
     at.append(postcss.decl({ prop: 'inherits', value: 'false', raws: { before: ' ', between: ': ' } }));

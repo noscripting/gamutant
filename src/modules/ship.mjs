@@ -144,6 +144,12 @@ export function shipFunctions(fnCss, { plain = false, hintMap = null, classProps
     inlineSingleUseFn(optRoot);
     compactFnLocals(optRoot, { localPrefix: '--', samePrefix: classProps ? '--gamut---_' : null, hintMap, classProps });
     minifyAst(optRoot);
+    // Safe opaque /1 omission on absolute colors inside @function bodies only (smaller raw & br11 on fn.css).
+    optRoot.walkDecls((d) => {
+      if (d.value.includes('/1)')) {
+        d.value = d.value.replace(/\b(?:color|oklab|oklch|lab|lch|hsl|hwb)\((?!from\b)([^()]+)\/1\)/g, (m, inner) => m.slice(0, -3) + ')');
+      }
+    });
     let bodyCss = optRoot.toString().replace(/\n\s*\n/g, '\n').trim();
     if (bodyFns?.size && hintMap) {
       bodyCss = bodyCss.replace(/(--gamut--[\w-]+)(?=\()/g, (m) => (bodyFns.has(m) && hintMap.has(m) ? `--gamut---_${hintMap.get(m)}` : m));

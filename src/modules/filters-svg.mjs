@@ -35,27 +35,31 @@ function selectFilterNames(all, { group = 'photo', parts = null } = {}) {
 // parts: optional array of specific filter part names to include.
 // idPrefix: optional per-instance prefix (e.g. 'card-a-') prepended to every filter id to prevent DOM ID collisions.
 export function filtersSvg({ group = 'photo', parts = null, idPrefix = '' } = {}) {
-  const key = `${idPrefix}|${parts ? `parts:${[...parts].sort().join(',')}` : `group:${group}`}`;
-  if (spriteCache.has(key)) return spriteCache.get(key);
   const all = filterEntries();
   const names = selectFilterNames(all, { group, parts });
-  const defs = [], seen = new Set();
   for (const part of names) {
-    const entry = all[part];
-    if (!entry) throw new Error(`filtersSvg: unknown filter part "${part}"`);
-    const svgs = entry.markup.match(/<svg\b[\s\S]*?<\/svg>/g);
-    if (!svgs) continue;
-    for (const raw of svgs.join('').match(/<filter\b[\s\S]*?<\/filter>/g) ?? []) {
-      const id = raw.match(/\bid="([^"]+)"/)?.[1];
-      if (!id) throw new Error(`filtersSvg: filter in ${part} missing id`);
-      if (seen.has(id)) throw new Error(`filtersSvg: duplicate filter id "${id}" in ${part}`);
-      seen.add(id);
-      defs.push(idPrefix ? raw.replace(/\bid="(gamut-[^"]+)"/, `id="${idPrefix}$1"`) : raw);
-    }
+    if (!all[part]) throw new Error(`filtersSvg: unknown filter part "${part}"`);
   }
-  const svg = `<svg class="gamut-filters-svg" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
-  spriteCache.set(key, svg);
-  return svg;
+  const key = parts ? `parts:${names.join('\0')}` : `group:${group}`;
+  let baseSvg = spriteCache.get(key);
+  if (!baseSvg) {
+    const defs = [], seen = new Set();
+    for (const part of names) {
+      const entry = all[part];
+      const svgs = entry.markup.match(/<svg\b[\s\S]*?<\/svg>/g);
+      if (!svgs) continue;
+      for (const raw of svgs.join('').match(/<filter\b[\s\S]*?<\/filter>/g) ?? []) {
+        const id = raw.match(/\bid="([^"]+)"/)?.[1];
+        if (!id) throw new Error(`filtersSvg: filter in ${part} missing id`);
+        if (seen.has(id)) throw new Error(`filtersSvg: duplicate filter id "${id}" in ${part}`);
+        seen.add(id);
+        defs.push(raw);
+      }
+    }
+    baseSvg = `<svg class="gamut-filters-svg" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
+    spriteCache.set(key, baseSvg);
+  }
+  return idPrefix ? baseSvg.replace(/\bid="(gamut-[^"]+)"/g, (_, id) => `id="${idPrefix}${id}"`) : baseSvg;
 }
 
 // Build the matching CSS rules for the standalone SVG GPU filter kit (filters/filters.css).
@@ -67,7 +71,7 @@ export function filtersCss({ group = 'all', parts = null, idPrefix = '', layer =
     const entry = all[part];
     if (!entry) throw new Error(`filtersCss: unknown filter part "${part}"`);
     let css = entry.css.replace(/\.([a-z][a-z0-9-]*)/g, (m, cls) => (cls.startsWith(classPrefix) ? m : `.${classPrefix}${cls}`));
-    if (idPrefix) css = css.replace(/url\(#(gamut-[^)]+)\)/g, `url(#${idPrefix}$1)`);
+    if (idPrefix) css = css.replace(/url\(#(gamut-[^)]+)\)/g, (_, id) => `url(#${idPrefix}${id})`);
     return css;
   });
   const body = rules.join('\n');

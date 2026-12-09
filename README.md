@@ -16,7 +16,7 @@ Or link it from a CDN:
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.1.0/gamutant.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.1.2/gamutant.css">
 <div class="gamut-fit-screen" style="
   --gamut-in: oklch(0.8 0.2 55);
   width: 200px;

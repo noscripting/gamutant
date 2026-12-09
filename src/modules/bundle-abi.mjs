@@ -31,15 +31,15 @@ export const FIXED_ABI_EXACT = new Set([
 ]);
 
 export const isFixedAbi = (n) => FIXED_ABI_EXACT.has(n)
-  || /^--gamut--[vt](?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
+  || /^--gamut--[vtg](?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
   || /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n)
   || n.startsWith('--gamut--b4-q');
 
 const normIni = (ini) => (ini ?? '').replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/').trim();
 
-// Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut--v*`) and `t`-group (`--gamut--t*`) slots.
+// Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut--v*`), `t`-group (`--gamut--t*`), and `g`-group (`--gamut--g*`) slots.
 function abiPrefixFor(syn, ini, bank = 'o') {
-  const b = bank === 't' ? 't' : 'v';
+  const b = bank === 't' ? 't' : bank === 'g' ? 'g' : 'v';
   const k = `${syn}|${normIni(ini)}`;
   const known = {
     '<color>|transparent': `--gamut--${b}`,
@@ -124,10 +124,10 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     }
   };
 
-  // 1. Fixed-ABI global bank coloring: `'o'` (`--gamut--v*`) and `'t'` (`--gamut--t*`).
-  //    Every non-pinned register whose touching units ALL belong to bank `'o'` or ALL belong to bank `'t'` is
+  // 1. Fixed-ABI global bank coloring: `'o'` (`--gamut--v*`), `'t'` (`--gamut--t*`), and `'g'` (`--gamut--g*`).
+  //    Every non-pinned register whose touching units ALL belong to bank `'o'`, `'t'`, or `'g'` is
   //    graph-colored by unit interference into its global cross-bundle fixed-ABI bank.
-  for (const bank of ['o', 't']) {
+  for (const bank of ['o', 't', 'g']) {
     const byDesc = new Map();
     for (const [n, p] of props) {
       if (pinned.has(n) || rename.has(n)) continue;
@@ -176,7 +176,7 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     const ts = touches.get(n);
     if (!ts || ts.size !== 1) continue;
     const u = [...ts][0], g = unitGroup.get(u);
-    if (!g || g === 'o' || g === 't' || g.startsWith('u_')) continue;
+    if (!g || g === 'o' || g === 't' || g === 'g' || g.startsWith('u_')) continue;
     if (!byGroup.has(g)) byGroup.set(g, new Map());
     if (!byGroup.get(g).has(u)) byGroup.get(g).set(u, []);
     byGroup.get(g).get(u).push(n);

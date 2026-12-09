@@ -6,7 +6,7 @@
 //     theme-solve, daltonize, crisp, ramp) and any direct .gamut-* class usage across all 58 parts are tree-shaken
 //     cleanly from bundleCss against HTML markup via trimSheet() with all @function blocks stripped.
 import { REGISTRY } from '../registry.mjs';
-import { compile as compileSyntax } from '../syntax.mjs';
+import { compile as compileSyntax, hasGamutFnCall } from '../syntax.mjs';
 import { trim as trimSheet } from '../lib/css-trim.mjs';
 
 const CUSTOM_FN_PARTS = new Set(['fit-screen', 'fit-gradient']);
@@ -67,14 +67,23 @@ export function stripFunctionAtRules(css, { stripLeadingComments = false } = {})
   return out.replace(/\n{2,}/g, '\n').trim();
 }
 
+function extractHtmlCssSources(html) {
+  if (!html) return '';
+  const chunks = [];
+  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) chunks.push(m[1]);
+  for (const m of html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) chunks.push(m[1] ?? m[2] ?? '');
+  return chunks.join('\n');
+}
+
 export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '', staticFold = true, trim = true } = {}) {
   const syntax = compileSyntax(css, { from, all, staticFold });
   let trimmed = null;
   let out = syntax.css;
   if (bundleCss) {
     const combinedOther = [syntax.css, other].filter(Boolean).join('\n');
-    // Keep @function definitions only if uncompiled/refused or external CSS still invokes a --gamut-*() function.
-    const needsFn = /--gamut-[\w-]+\(/.test(combinedOther);
+    const htmlCss = extractHtmlCssSources(html);
+    // Keep @function definitions only if executable CSS (compiled, external, or HTML inline/<style>) actually invokes --gamut-*().
+    const needsFn = hasGamutFnCall(combinedOther) || hasGamutFnCall(htmlCss);
     const sourceBundle = needsFn ? bundleCss : stripFunctionAtRules(bundleCss);
     if (html && trim) {
       trimmed = trimSheet(sourceBundle, html, { other: combinedOther });

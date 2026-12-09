@@ -65,7 +65,7 @@ export function materialPart({ sharedTargets = true } = {}) {
   const c5cz9 = num((5 * cz) / 9), cInv42 = num(1 / 0.42);
   const sgAvg = (2 * SG[0] + SG[1] + 0.05 * SG[2]) / 3.05;
   steps.push(
-    { name: `${pre}q0`, expr: `clamp(1e-9, ${num(3.05 * 400 / AWN)} / (1 + exp(3.30064 - .42 * log(max(1e-30, ${num(sgAvg)} * ${Y})))), 1)` },
+    { name: `${pre}q0`, expr: `clamp(1e-9, ${num(3.05 * 400 / AWN)} / (1 + 27.13 * pow(max(1e-30, ${num(sgAvg)} * ${Y}), -.42)), 1)` },
     { name: `${pre}iy0`, expr: `calc(1 / max(1e-9, ${Y}))` },
     { name: `${pre}iy1`, expr: `calc(1 / max(1e-9, 1 - ${Y}))` },
   );
@@ -75,7 +75,7 @@ export function materialPart({ sharedTargets = true } = {}) {
   const a = '(11 * r - 12 * g + b)', b = '(r + g - 2 * b) * 11 / 9';
   const s1Stage = adStage('var(--gamut--in0)');
   const s2u = `color(from ${s1Stage} srgb-linear calc(${a}) calc(${b}) calc(max(0, (2 * r + g + .05 * b) / ${num(AWN)})) / calc(.5 + (r + g + 1.05 * b + .305) / 3000))`;
-  const kq = `${num(23 * 11 * 3000)} * (alpha - .5) / max(1e-30, (r * r + g * g) * exp(${num(10 / 9)} * log(max(1e-30, var(--gamut--rel) + 1)) + ${c5cz9} * log(max(1e-30, b))))`;
+  const kq = `${num(23 * 11 * 3000)} * (alpha - .5) / max(1e-30, (r * r + g * g) * pow(max(1e-30, var(--gamut--rel) + 1), ${num(10 / 9)}) * pow(max(1e-30, b), ${c5cz9}))`;
   const s2a = `color(from ${s2u} srgb-linear r g calc(${kq}) / 1)`;
   reg('s2', `color(from ${s2a} srgb-linear calc(b * r) calc(b * g) calc(atan2(g, r) / 1rad) / 1)`, palSteps);
   const cEff = 'max(0, var(--gamut-hct-c, 48))';
@@ -86,7 +86,7 @@ export function materialPart({ sharedTargets = true } = {}) {
   const grey = `1 - sign(hypot(r, g)) * max(0, sign(2e9 - hypot(r, g))) * max(0, sign(49.999 - abs(${T} - 50)))`;
   const WT = [[451, 288], [-891, -261], [-220, -6300]].map(([p, q]) => [p / 1403, q / 1403]);
   const X = (q, i) => `${num(460 * AWN / 1403)} * ${q} + b * (${lin(WT[i], ['r', 'g'])})`;
-  const uInv = (q, i) => `calc(exp(7.858667 + ${cInv42} * log(max(1e-30, 1 / (400 / (${X(q, i)}) - 1)))))`;
+  const uInv = (q, i) => `calc(${num(27.13 ** (1 / 0.42), 6)} * pow(max(1e-30, 1 / (400 / (${X(q, i)}) - 1)), ${cInv42}))`;
   const Gfrom = `${num(23 * AWN)} * (alpha + ${num(0.305 / AWN)}) / max(1e-9, (r * r + g * g) * pow(max(1e-30, alpha), ${c5cz9}) + 11 * r + 108 * g)`;
 
   const gtv = (n) => `var(--gamut--gt-${n})`;
@@ -112,12 +112,12 @@ export function materialPart({ sharedTargets = true } = {}) {
     { name: `${pre}hh`, expr: 'calc(atan2((r + g - 2 * b) * 11 / 9, 11 * r - 12 * g + b) / 1rad)' },
     { name: `${pre}cs`, expr: 'srgb-linear calc(cos(b)) calc(sin(b)) 0 / 1' },
     { name: `${pre}dh`, expr: 'srgb-linear calc(mod(r - g + 3 * pi, 2 * pi) - pi) 0 0 / 1' },
-    { name: `${pre}dc`, expr: 'srgb-linear 0 0 calc(clamp(-.8, r * b / (sign(r - g + 1e-12) * max(1e-7, abs(r - g))), .8)) / 1' },
+    { name: `${pre}dc`, expr: 'srgb-linear 0 0 calc(clamp(-.8, r * b / ((2 * max(0, sign(r - g)) - 1) * max(1e-7, abs(r - g))), .8)) / 1' },
     { name: `${pre}up`, expr: 'srgb-linear r g calc(r - max(0, sign(50 - r)) * b) / 1' },
     { name: `${pre}ht`, expr: `color(from ${R('s2')} srgb-linear 0 calc(2 * b) 0 / 1)` },
   );
   const invPipe = (sqExpr) => `color(from color(from ${sqExpr} ${R('g')}) ${R('ux')})`;
-  steps.push({ name: `${pre}gf`, expr: `color(from ${R('s2')} srgb-linear r g calc(${grey}) / 1)` });
+  reg('gf', `color(from ${R('s2')} srgb-linear r g calc(${grey}) / 1)`);
   // NJ = 2 Pade(1,1) interior J steps from exact q_grey(Y) holds high-chroma wide-gamut interiors within <= 0.05/255.
   reg('j1', `color-mix(in srgb-linear, color(from ${R('gf')} srgb-linear r g none / 1), color(from ${invPipe(`color(from ${R('gf')} srgb-linear r g 0 / calc((1 - b) * ${R('q0')}))`)} ${R('fn')}))`);
   const j2Expr = `color-mix(in srgb-linear, color(from ${R('j1')} srgb-linear r g none / 1), color(from ${invPipe(`color(from ${R('j1')} srgb-linear r g 0 / b)`)} ${R('fn')}))`;
@@ -143,7 +143,7 @@ export function materialPart({ sharedTargets = true } = {}) {
 
   let st = R('st0');
   for (let k = 1; k <= 4; k++) {
-    steps.push({ name: `${pre}ec${k}`, expr: edgeErr(st) });
+    reg(`ec${k}`, edgeErr(st));
     const ec = Rk(`ec${k}`);
     const dMix = `color-mix(in srgb-linear, color(from ${ec} srgb-linear calc(2 * r) 0 0 / 1), color(from ${st} srgb-linear 0 calc(2 * g) calc(2 * (b - r)) / 1))`;
     const dCol = `color(from ${dMix} ${Rk('dc')})`;

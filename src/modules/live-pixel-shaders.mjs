@@ -30,7 +30,7 @@ function wrapAttrs({ id = '', style = '', className = '' }, baseCls) {
   return `${idAttr} class="${cls}"${stAttr}`;
 }
 
-const g3 = (expr) => `color(srgb calc(${expr}) calc(${expr}) calc(${expr}))`;
+const g3 = (expr) => `color(from color(srgb calc(${expr}) 0 0) srgb r r r)`;
 
 // ---------------------------------------------------------------------------
 // 1. Live-Backdrop Adaptive Glass (.gamut-adaptive-glass)

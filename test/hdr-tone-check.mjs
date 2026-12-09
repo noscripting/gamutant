@@ -177,6 +177,8 @@ const CONTAINER_CASES = [
   { css: 'color(srgb-linear 8 2 0.4)', method: 'aces', target: 'srgb', headroom: 1 },
   { css: 'color(srgb-linear 6 1.5 0.2)', method: 'ictcp', target: 'display-p3', headroom: 2 },
   { css: 'color(srgb-linear 0.92 0.5 0.2)', method: 'inv-pbr', target: 'srgb', headroom: 4 },
+  { css: 'color(srgb-linear 3 1.5 0.5)', method: 'agx', target: 'a98-rgb', expectTarget: 'srgb', headroom: 2 },
+  { css: 'color(srgb-linear 3 1.5 0.5)', method: 'agx', target: 'prophoto-rgb', expectTarget: 'srgb', headroom: 2 },
 ];
 
 const rows = await runEngines(pick(), async (eng) => {
@@ -237,7 +239,7 @@ const rows = await runEngines(pick(), async (eng) => {
       const invRtOut = evalList(invRtCases.map((c) => ({ ...c, method: 'inv-pbr' })));
       const brandOut = evalList(brandColors.map((css) => ({ css, method: 'inv-pbr', headroom: 4, target: 'srgb' })));
       const hueOut = evalList(ictcpHueCases.map((c) => ({ ...c, method: 'ictcp', target: 'srgb' })));
-      const cqOut = Array.from({ length: 5 }, (_, i) => getComputedStyle(document.getElementById(`cq${i}`)).color);
+      const cqOut = Array.from(document.querySelectorAll('#cwrap i'), (el) => getComputedStyle(el).color);
       const pqParent = getComputedStyle(document.getElementById('pqchain')).getPropertyValue('--gamut-out').trim();
       const pqParentLin = toLin(pqParent);
       const pqChild = getComputedStyle(document.getElementById('pqout')).color;
@@ -394,7 +396,7 @@ const rows = await runEngines(pick(), async (eng) => {
       const linIn = c.css.startsWith('color(xyz-d65')
         ? [12 * 3.2409699419045226 - 8 * 1.537383177570094 - 2 * 0.4986107602930034, -12 * 0.9692436362808796 + 8 * 1.8759675015077202 + 2 * 0.04155505740717559, 12 * 0.05563007969699366 - 8 * 0.20397695888897652 + 2 * 1.0569715142428786]
         : inp.slice(0, 3);
-      const want = evalHdrToneJs(linIn, { method: c.method, headroom: c.headroom, target: c.target });
+      const want = evalHdrToneJs(linIn, { method: c.method, headroom: c.headroom, target: c.expectTarget ?? c.target });
       const err = gap255(got, want, c.headroom);
       if (!(err <= 0.15)) bad.push(`cq[${i}] ${c.method}/${c.target}: err=${err.toFixed(4)}/255`);
     });
