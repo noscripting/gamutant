@@ -397,10 +397,10 @@ export function hwCam16DirectFn(pool, {
     returnType: null,
   });
 
-  // Shared 1D exact line search matching class register boundary (f0 typed <color>, ft untyped)
+  // Shared 1D exact line search matching class register boundary (tr/f0 typed <color>, e/ft untyped)
   const fnLs = compileHelperFunction({
     fnName: P('ls'),
-    args: [P('e'), P('tr'), `${P('f0')} <color>: transparent`, P('ft')],
+    args: [P('e'), `${P('tr')} <color>: transparent`, `${P('f0')} <color>: transparent`, P('ft')],
     steps: [
       { name: P('w0'), expr: mix(V('f0'), V('ut')) },
       { name: P('nf'), expr: colT(V('f0'), V('ng')) },
@@ -412,7 +412,7 @@ export function hwCam16DirectFn(pool, {
     returnType: '<color>',
   });
 
-  // Step 0: e0 untyped, f0 typed, d0..2 untyped, t0 typed, ft0 untyped, e1 typed (matches class!)
+  // Step 0: e0 untyped, f0 typed, d0..2 typed, t0 typed, ft0 untyped, e1 typed (matches class!)
   const fnS0t = compileHelperFunction({
     fnName: P('s0t'),
     args: [P('e'), `${P('f0')} <color>: transparent`, `${P('tr')} <color>: transparent`],
@@ -420,21 +420,24 @@ export function hwCam16DirectFn(pool, {
     returnType: '<color>',
   });
   const h0s = fmtN(h0, 5), hFs = fmtN(fdH, 5);
-  const fnS0b = compileHelperFunction({
-    fnName: P('s0b'),
-    args: [P('e'), `${P('f0')} <color>: transparent`],
+  const fnS0c = compileHelperFunction({
+    fnName: P('s0c'),
+    args: [P('e'), `${P('f0')} <color>: transparent`, `${P('d0')} <color>: transparent`, `${P('d1')} <color>: transparent`, `${P('d2')} <color>: transparent`],
     steps: [
       { name: P('w0'), expr: mix(V('f0'), V('ut')) },
-      { name: P('nf'), expr: colT(V('f0'), V('ng')) },
-      { name: P('d0'), expr: mix(`${P('f')}(color(from ${V('e')} ${gt} calc(r + ${h0s}) g b/1))`, V('nf')) },
-      { name: P('d1'), expr: mix(`${P('f')}(color(from ${V('e')} ${gt} r calc(g + ${h0s}) b/1))`, V('nf')) },
-      { name: P('d2'), expr: mix(`${P('f')}(color(from ${V('e')} ${gt} r g calc(b + ${h0s})/1))`, V('nf')) },
       { name: P('nw'), expr: colT(V('w0'), V('sy')) },
       { name: P('n0'), expr: colT(V('d0'), V('sz')) },
       { name: P('n1'), expr: colT(V('d1'), V('sz')) },
       { name: P('n2'), expr: colT(V('d2'), V('sz')) },
     ],
     result: `${P('s0t')}(${V('e')},${V('f0')},color(from color-mix(in ${gt},${V('e')},color-mix(in ${gt},color(from ${projNeg(V('d0'), V('w0'), V('nw'), V('n0'), V('u0'))} ${gt} alpha none none/1),color-mix(in ${gt},color(from ${projNeg(V('d1'), V('w0'), V('nw'), V('n1'), V('u0'))} ${gt} none alpha none/1),color(from ${projNeg(V('d2'), V('w0'), V('nw'), V('n2'), V('u0'))} ${gt} none none alpha/1)))) ${gt} ${V('aa')}))`,
+    returnType: '<color>',
+  });
+  const fnS0b = compileHelperFunction({
+    fnName: P('s0b'),
+    args: [P('e'), `${P('f0')} <color>: transparent`],
+    steps: [{ name: P('nf'), expr: colT(V('f0'), V('ng')) }],
+    result: `${P('s0c')}(${V('e')},${V('f0')},${mix(`${P('f')}(color(from ${V('e')} ${gt} calc(r + ${h0s}) g b/1))`, V('nf'))},${mix(`${P('f')}(color(from ${V('e')} ${gt} r calc(g + ${h0s}) b/1))`, V('nf'))},${mix(`${P('f')}(color(from ${V('e')} ${gt} r g calc(b + ${h0s})/1))`, V('nf'))})`,
     returnType: '<color>',
   });
   const fnS0 = compileHelperFunction({
@@ -444,7 +447,7 @@ export function hwCam16DirectFn(pool, {
     returnType: '<color>',
   });
 
-  // Step 2 (reuses Step 1's typed Jacobian barriers d0, d1, d2; e2 typed, f2 typed, t2 & ft2 untyped!) -> Fin
+  // Step 2 (reuses Step 1's typed Jacobian barriers d0, d1, d2; e2 typed, f2 typed, t2 typed via s0t!) -> Fin
   const fnFin = compileHelperFunction({
     fnName: P('fin'),
     args: [`${P('e')} <color>: transparent`],
@@ -462,7 +465,7 @@ export function hwCam16DirectFn(pool, {
       { name: P('n2'), expr: colT(V('d2'), V('sz')) },
       { name: P('tr'), expr: `color(from color-mix(in ${gt},${V('e')},color-mix(in ${gt},color(from ${projNeg(V('d0'), V('w0'), V('nw'), V('n0'), V('u0'))} ${gt} alpha none none/1),color-mix(in ${gt},color(from ${projNeg(V('d1'), V('w0'), V('nw'), V('n1'), V('u0'))} ${gt} none alpha none/1),color(from ${projNeg(V('d2'), V('w0'), V('nw'), V('n2'), V('u0'))} ${gt} none none alpha/1)))) ${gt} ${V('aa')})` },
     ],
-    result: `${P('fin')}(${P('ls')}(${V('e')},${V('tr')},${V('f0')},${P('f')}(${V('tr')})))`,
+    result: `${P('fin')}(${P('s0t')}(${V('e')},${V('f0')},${V('tr')}))`,
     returnType: '<color>',
   });
   const fnS2 = compileHelperFunction({
@@ -515,5 +518,5 @@ export function hwCam16DirectFn(pool, {
     fnResult: `${P('run')}(${colT(`${P('f')}(var(--gamut-in))`, V('ng'))})`,
   }, pool);
 
-  return [fnF, fnLs, fnS0t, fnS0b, fnS0, fnFin, fnS2b, fnS2, fnS1c, fnS1b, fnS1, fnRun, entryFn].join('\n');
+  return [fnF, fnLs, fnS0t, fnS0c, fnS0b, fnS0, fnFin, fnS2b, fnS2, fnS1c, fnS1b, fnS1, fnRun, entryFn].join('\n');
 }

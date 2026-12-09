@@ -3,8 +3,7 @@
 // calls onto 3-engine pure CSS (with zero @function), and optionally bundles/tree-shakes gamutant CSS.
 // SPDX-License-Identifier: MIT
 import { compileSheet } from './sheet-compiler.mjs';
-
-const MAYBE_CALL = /(?:--gamut-[a-z0-9-]+|contrast-color|color-mix|device-cmyk|color-hdr|hdr-color)\s*\(/i;
+import { hasCompilerCall } from '../syntax.mjs';
 
 function matchFilter(filter, id) {
   if (!filter) return false;
@@ -59,7 +58,7 @@ export function gamutantVite(options = {}) {
     transform(code, id) {
       if (typeof code !== 'string' || !id) return null;
       if (!matchFilter(include, id) || matchFilter(exclude, id)) return null;
-      const hasCalls = MAYBE_CALL.test(code);
+      const hasCalls = hasCompilerCall(code);
       if (!hasCalls && !bundleCss) return null;
       const effBundle = bundleCss && prefix ? bundleCss.replace(/\.gamut-/g, `.${prefix}`) : bundleCss;
       const res = compileSheet(code, {

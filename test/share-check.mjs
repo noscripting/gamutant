@@ -132,6 +132,9 @@ if (PRIMARY_CTX.has(ctx)) {
   for (const t of ['apca-text', 'readable-text', 'contrast-color', 'theme-solve', 'palette-solve']) {
     if (shareInput('fit-gradient', t).length === 0) djPairs.push(['fit-gradient', t]);
   }
+  // Metric x metric disjoint-output pairs (regression gate for --gamut--rb-d vs --gamut--rb-t separation).
+  djPairs.push(['contrast-score', 'delta-e']);
+  djPairs.push(['delta-e', 'bt2390-pq']);
   for (const [a, b] of djPairs) {
     // Skip pairing two parts that both take --gamut-in with different input strings on one element.
     const inA = all[a][0][0].includes('--gamut-in:'), inB = all[b][0][0].includes('--gamut-in:');

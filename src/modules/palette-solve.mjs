@@ -276,15 +276,26 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     adef('o2', obsMacroBody(MACHADO.deutan, sev)),
     adef('o3', obsMacroBody(MACHADO.tritan, sev)),
   ];
-  const obsView = (src, o) => `color(from ${src} ${obsKeys[o]})`;
   const outRegs = Array.from({ length: 6 }, (_, i) => `var(--gamut-out-${i + 1})`);
+  // Hoist the 12 protan + deutan observer views (6 outputs x 2 observers) into pinned OKLab <color> registers
+  // inside .palette-audit so each Machado matrix + sRGB->OKLab conversion evaluates ONCE instead of 5x across the
+  // 15 pairs while keeping dist/all.css strictly below 125 @property registrations.
+  const obsViewRegs = [];
+  for (let o = 1; o <= 2; o++) {
+    for (let i = 0; i < 6; i++) {
+      const vName = `${P}ov${o}${i}`;
+      obsViewRegs.push(vName);
+      auditSteps.push({ name: vName, expr: `oklab(from color(from ${outRegs[i]} ${obsKeys[o]}) l a b/1)` });
+    }
+  }
+  const obsView = (i, o) => (o <= 2 ? `var(${P}ov${o}${i})` : `oklab(from color(from ${outRegs[i]} ${obsKeys[o]}) l a b/1)`);
   // Uniformly halve d^2 so l, a, b share identical scale (<= 0.75, safe inside oklab l in [0,1]), killing 60 calc()/.5* wrappers.
   const d2Expr = adef0('d2', 'calc(2*(l*l - l + a*a + b*b) + .5)');
   const dL = adef('dl', `${d2Expr} none none/1`);
   const dA = adef('da', `none ${d2Expr} none/1`);
   const dB = adef('db', `none none ${d2Expr}/1`);
   const distSlot = (i, j, o, slot) =>
-    `oklab(from ${mix(obsView(outRegs[i], o), invView(obsView(outRegs[j], o)), 'oklab')} ${slot === 0 ? dL : slot === 1 ? dA : dB})`;
+    `oklab(from ${mix(obsView(i, o), invView(obsView(j, o)), 'oklab')} ${slot === 0 ? dL : slot === 1 ? dA : dB})`;
 
   const slotPack = (expr, slot) => {
     if (slot === 0) return `${expr} none none/1`;
@@ -334,6 +345,7 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     { name: bgReg, syntax: '<color>', initial: 'transparent', pin: true },
     ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}a${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
     ...vpRegs.map((name) => ({ name, syntax: '<color>', initial: 'transparent', pin: true })),
+    ...obsViewRegs.map((name) => ({ name, syntax: '<color>', initial: 'transparent', pin: true })),
   ];
 
   return compilePartClass({

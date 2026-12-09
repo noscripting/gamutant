@@ -67,11 +67,23 @@ export function stripFunctionAtRules(css, { stripLeadingComments = false } = {})
   return out.replace(/\n{2,}/g, '\n').trim();
 }
 
+function decodeHtmlEntities(s) {
+  return s.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|(quot|apos|amp|lt|gt));?/gi, (_, hex, dec, named) => {
+    if (hex) { const cp = parseInt(hex, 16); return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''; }
+    if (dec) { const cp = parseInt(dec, 10); return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''; }
+    return { quot: '"', apos: "'", amp: '&', lt: '<', gt: '>' }[named.toLowerCase()] ?? '';
+  });
+}
+
 function extractHtmlCssSources(html) {
   if (!html) return '';
   const chunks = [];
   for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) chunks.push(m[1]);
-  for (const m of html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) chunks.push(m[1] ?? m[2] ?? '');
+  // Match real style attributes only (word boundary excluding data-style / my-style), quoted or unquoted, with HTML entity decoding.
+  for (const m of html.matchAll(/(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+    const raw = m[1] ?? m[2] ?? m[3] ?? '';
+    if (raw) chunks.push(decodeHtmlEntities(raw));
+  }
   return chunks.join('\n');
 }
 
@@ -86,7 +98,8 @@ export function compileSheet(css, { html = '', bundleCss = '', from, all = false
     const needsFn = hasGamutFnCall(combinedOther) || hasGamutFnCall(htmlCss);
     const sourceBundle = needsFn ? bundleCss : stripFunctionAtRules(bundleCss);
     if (html && trim) {
-      trimmed = trimSheet(sourceBundle, html, { other: combinedOther });
+      const trimOther = [combinedOther, htmlCss].filter(Boolean).join('\n');
+      trimmed = trimSheet(sourceBundle, html, { other: trimOther });
       const cleanTrim = trimmed.css ? (needsFn ? trimmed.css : stripFunctionAtRules(trimmed.css)) : '';
       out = cleanTrim ? `${cleanTrim}\n${syntax.css}` : syntax.css;
     } else {

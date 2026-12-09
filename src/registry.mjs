@@ -114,14 +114,14 @@ export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
   coreBrotli: 4060,
   coreRegisters: 16,
-  allRegisters: 112,
+  allRegisters: 124,
   maxBundleBrotli: 9600,
   bundleBrotli: {
     'gamutant.css': 4060,
     'dist/spaces.css': 9600,
     'dist/mix.css': 8180,
     'dist/analysis.css': 9600,
-    'dist/contrast.css': 8760,
+    'dist/contrast.css': 8980,
     'dist/spectral.css': 8740,
   },
 };

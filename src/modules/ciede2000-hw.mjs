@@ -244,10 +244,10 @@ export function hwCiede2000FitSpec({
       continue;
     }
 
-    // Final residual-cosine line search `wCos` (single-hop 3-channel Law of Cosines, 0 extra @property!)
+    // Final residual-cosine line search `wCos` (single-hop 3-channel Law of Cosines)
     const eTry = reg('t3', candExpr, true);
-    const W0 = locM('w0', evalW(curE));
-    const Wt = locM('wt', evalW(eTry));
+    const W0 = reg('w0', evalW(curE), true);
+    const Wt = reg('wt', evalW(eTry), true);
     const alGate = `color(from ${lab(mix(mix(lab(W0, tSqL), lab(Wt, tSqA01)), lab(mix(Wt, lab(W0, tNeg)), tSqB01)), tAl)} ${gt} none none none/alpha)`;
     const midDiff = `color-mix(in ${gt},${eTry},color(from ${curE} ${gt} ${tInv1}))`;
     const shifted = `color(from color-mix(in ${gt},color(from ${midDiff} ${gt} r g b/none),${alGate}) ${gt} ${tShfB})`;
@@ -444,14 +444,16 @@ export function hwCiede2000DirectFn(pool, {
   const fnSt0 = compileHelperFunction({ fnName: P('st0'), args: [P('e'), `${P('gg')} <color>: transparent`], steps: stepDecls(h0s), result: stepRes(V('u0')), returnType: '<color>' });
   const fnSt1 = compileHelperFunction({ fnName: P('st1'), args: [P('e'), `${P('gg')} <color>: transparent`], steps: stepDecls(hFs), result: stepRes(V('u1')), returnType: '<color>' });
   const fnSt2 = compileHelperFunction({ fnName: P('st2'), args: [P('e'), `${P('gg')} <color>: transparent`], steps: stepDecls(hFs), result: stepRes(V('u2')), returnType: '<color>' });
+  const fnLs2 = compileHelperFunction({
+    fnName: P('ls2'),
+    args: [P('e'), `${P('tr')} <color>: transparent`, `${P('w0')} <color>: transparent`, `${P('wt')} <color>: transparent`],
+    result: `color(from color-mix(in ${gt},color(from ${V('e')} ${gt} ${V('qt')}),color(from color-mix(in ${gt},color(from color-mix(in ${gt},${V('tr')},color(from ${V('e')} ${gt} ${V('i1')})) ${gt} r g b/none),color(from ${lab(mix(mix(lab(V('w0'), V('sl')), lab(V('wt'), V('sa0'))), lab(mix(V('wt'), lab(V('w0'), V('ng'))), V('sb0'))), V('al'))} ${gt} none none none/alpha)) ${gt} ${V('sfb')})) ${gt} ${V('usb')})`,
+    returnType: '<color>',
+  });
   const fnLs = compileHelperFunction({
     fnName: P('ls'),
     args: [P('e'), `${P('tr')} <color>: transparent`],
-    steps: [
-      { name: P('w0'), expr: ewExpr(V('e')) },
-      { name: P('wt'), expr: ewExpr(V('tr')) },
-    ],
-    result: `color(from color-mix(in ${gt},color(from ${V('e')} ${gt} ${V('qt')}),color(from color-mix(in ${gt},color(from color-mix(in ${gt},${V('tr')},color(from ${V('e')} ${gt} ${V('i1')})) ${gt} r g b/none),color(from ${lab(mix(mix(lab(V('w0'), V('sl')), lab(V('wt'), V('sa0'))), lab(mix(V('wt'), lab(V('w0'), V('ng'))), V('sb0'))), V('al'))} ${gt} none none none/alpha)) ${gt} ${V('sfb')})) ${gt} ${V('usb')})`,
+    result: `${P('ls2')}(${V('e')},${V('tr')},${ewExpr(V('e'))},${ewExpr(V('tr'))})`,
     returnType: '<color>',
   });
   const fnStL = compileHelperFunction({ fnName: P('stl'), args: [P('e'), `${P('gg')} <color>: transparent`], steps: stepDecls(hFs), result: `${P('ls')}(${V('e')},${stepRes(V('ul'))})`, returnType: '<color>' });
@@ -539,5 +541,5 @@ export function hwCiede2000DirectFn(pool, {
     fnResult: `${P('run')}(${p1Expr})`,
   }, pool);
 
-  return [fnGr, fnSt0, fnSt1, fnSt2, fnLs, fnStL, fnFin, fnK3, fnK2, fnK1, fnK0, fnRho, fnRun, entryFn].join('\n');
+  return [fnGr, fnSt0, fnSt1, fnSt2, fnLs2, fnLs, fnStL, fnFin, fnK3, fnK2, fnK1, fnK0, fnRho, fnRun, entryFn].join('\n');
 }

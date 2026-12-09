@@ -50,8 +50,8 @@ const ok = (pass, label) => {
   console.log(`${pass ? 'ok' : 'not ok'} ${checks} - ${label}`);
 };
 
-ok(br11B <= 4500 && colorProps <= 20 && numProps === 0 && totalProps === colorProps && fontFaces === 0 && animations === 0 && containers === 0 && ifCalls === 0,
-  `static budgets: ${br11B} B br11 (<=4500), ${colorProps} <color> / ${numProps} <number> @property (<=20/0), 0 @font-face/anim/@container/if()`);
+ok(br11B <= 4500 && colorProps <= 32 && numProps === 0 && totalProps === colorProps && fontFaces === 0 && animations === 0 && containers === 0 && ifCalls === 0,
+  `static budgets: ${br11B} B br11 (<=4500), ${colorProps} <color> / ${numProps} <number> @property (<=32/0), 0 @font-face/anim/@container/if()`);
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const hexToLin = (h) => [1, 3, 5].map((i) => decode(parseInt(h.slice(i, i + 2), 16) / 255));

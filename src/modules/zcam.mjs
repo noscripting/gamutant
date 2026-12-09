@@ -85,10 +85,11 @@ const fmt = (x, p = 7) => {
   return s.replace(/^(-?)0\./, '$1.');
 };
 
-const dotExpr = (row, vec, p = 7) => row
-  .map((k, i) => `${fmt(k, p)} * ${vec[i]}`)
+const dotExpr = (row, vec, p = 7) => (row
+  .map((k, i) => (Math.abs(k) < 1e-14 ? '' : k === 1 ? vec[i] : k === -1 ? `-${vec[i]}` : `${fmt(k, p)} * ${vec[i]}`))
+  .filter(Boolean)
   .join(' + ')
-  .replace(/\+ -/g, '- ');
+  .replace(/\+ -/g, '- ') || '0');
 
 const quad3 = (x0, y0, x1, y1, x2, y2) => {
   const l0 = y0 / ((x0 - x1) * (x0 - x2));
@@ -454,6 +455,18 @@ function zcamSlotDecls(s, { basis = M16, prefix = '--gamut--zc-', includeAdapt =
   return decls;
 }
 
+// Pure-<number> atan2(vy, vx) in degrees [0, 360) using partial-fraction [5/4] minimax on u = min(|vx|,|vy|)/max(|vx|,|vy|)
+// (max error 3.2e-4 deg, zero <angle> / atan2() / 1rad ops — avoids Blink currentColor relative-color angle crash,
+// and reads each quadrant stage once with zero exponential expansion).
+const atan2NumDeg = (vy, vx, uRef = null) => {
+  const ax = `abs(${vx})`, ay = `abs(${vy})`;
+  const u = uRef ?? `(min(${ax}, ${ay}) / max(1e-30, ${ax}, ${ay}))`;
+  const a0 = `(${u} * (13.698 + 17.037 / (1 + .7692 * ${u} * ${u}) + 26.561 / (1 + .22556 * ${u} * ${u})))`;
+  const q1 = `(45 + sign(${ax} - ${ay}) * (${a0} - 45))`;
+  const q2 = `(90 + sign(${vx}) * (${q1} - 90))`;
+  return `mod(180 + sign(${vy} + 1e-30) * (${q2} - 180), 360)`;
+};
+
 // Forward & inverse ZCAM builders (for @function backend).
 function buildZcamForwardExpr(srcExpr, { prefix = '--gamut--zc-', basis = M16 } = {}) {
   const Z = (k) => `var(${prefix}${k})`;
@@ -463,7 +476,7 @@ function buildZcamForwardExpr(srcExpr, { prefix = '--gamut--zc-', basis = M16 } 
   const s3 = pqEncStages(s2);
   const s4 = `color(from ${s3} xyz-d65 calc(max(0, y - 3.7035e-11)) calc(3.524 * (x - y) + .542708 * (z - y)) calc(.199076 * (x - y) - 1.295875 * (z - y)) / 1)`;
   const jExpr = `max(0, sign(x)) * 100 * pow(max(1e-30, x) / ${Z('iw1')}, ${Z('n1')})`;
-  const hExpr = `max(0, sign(hypot(y, z))) * mod(atan2(z, y) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
+  const hExpr = `max(0, sign(hypot(y, z))) * ${atan2NumDeg('z', 'y')}`;
   const s5 = `color(from ${s4} xyz-d65 calc(${jExpr}) calc(hypot(y, z)) calc(${hExpr}) / 1)`;
   const cExpr = `max(0, sign(y)) * ${Z('kc1')} * pow(max(1e-30, y), .74) * ${eccZcamCss('z')}`;
   return `color(from ${s5} xyz-d65 x calc(${cExpr}) z / 1)`;
@@ -499,7 +512,7 @@ export function zcamPart({ includeCat02 = false, sharedGuardSelectors = null } =
 
   const eccDecl = { name: `${P}ec`, expr: eccZcamCss('z') };
   const jFwd = `max(0, sign(x)) * 100 * pow(max(1e-30, x) / ${Z('iw1')}, ${Z('n1')})`;
-  const hFwd = `max(0, sign(hypot(y, z))) * mod(atan2(z, y) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
+  const hFwd = `max(0, sign(hypot(y, z))) * ${vv('h')}`;
   const cFwd = `max(0, sign(y)) * ${Z('kc1')} * pow(max(1e-30, y), .74) * ${Z('ec')}`;
   const fwdTplDecls = [
     eccDecl,
@@ -524,7 +537,7 @@ export function zcamPart({ includeCat02 = false, sharedGuardSelectors = null } =
     const radOut = `max(0, sign(y)) * pow(max(1e-30, y / (${Z('kc2')} * ${Z('ec')})), 1 / .74)`;
     const s1 = `color(from ${edExpr} xyz-d65 calc(${izOut}) calc(${radOut}) z / calc(max(0, sign(max(x, y)))))`;
     const s2 = `color(from ${s1} xyz-d65 x calc(y * cos(z * ${DEG_TO_RAD})) calc(y * sin(z * ${DEG_TO_RAD})) / alpha)`;
-    const s3 = `color(from ${s2} xyz-d65 ${[0, 1, 2].map((i) => `calc(${dotExpr(OPP_INV[i], ['x', 'y', 'z'])})`).join(' ')} / alpha)`;
+    const s3 = `color(from ${s2} xyz-d65 ${[0, 1, 2].map((i) => { const d = dotExpr(OPP_INV[i], ['x', 'y', 'z']); return d === 'x' || d === 'y' || d === 'z' ? d : `calc(${d})`; }).join(' ')} / alpha)`;
     const s4 = `color(from ${s3} xyz-d65 var(--gamut--pq-d1))`;
     const s5 = `color(from ${s4} xyz-d65 var(--gamut--pq-d2))`;
     const s6 = `color(from ${s5} xyz-d65 ${[0, 1, 2].map((i) => `calc((${dotExpr(mConeInv[i], ['x', 'y', 'z'])}) / ${Z(`g2_${i}`)})`).join(' ')} / alpha)`;
@@ -540,6 +553,8 @@ export function zcamPart({ includeCat02 = false, sharedGuardSelectors = null } =
   const hkEditStage = `color(from ${hkGathered} xyz-d65 calc(max(0, var(--gamut-hk-j, x) - var(--gamut--hk-b))) y z / 1)`;
 
   const vcDefaultDecls = [
+    { name: `${VC_P}u`, expr: '(min(abs(y), abs(z)) / max(1e-30, abs(y), abs(z)))' },
+    { name: `${VC_P}h`, expr: atan2NumDeg('z', 'y', vv('u')) },
     { name: `${VC_P}f1`, expr: 'var(--gamut-surround, 1)' },
     ...whiteDecls('1', 'd65'),
     { name: `${VC_P}f2`, expr: `var(--gamut-to-surround, ${vv('f1')})` },
@@ -663,10 +678,10 @@ function buildCam16ForwardExpr(srcExpr, { prefix = '--gamut--c16-' } = {}) {
   const bOpp = '((x + y - 2 * z) / 9)';
   const A = `((2 * x + y + .05 * z) * ${C('nbb1')})`;
   const u = '(x + y + 1.05 * z + .305)';
-  const jFwd = `max(0, sign(${A})) * 100 * pow(max(1e-30, ${A}) / ${C('aw1')}, ${C('cz1')})`;
-  const huFwd = `hypot(${aOpp}, ${bOpp}) / max(1e-20, ${u})`;
-  const hFwd = `max(0, sign(hypot(${aOpp}, ${bOpp}))) * mod(atan2(${bOpp}, ${aOpp}) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
-  const s3 = `color(from ${s2} xyz-d65 calc(${jFwd}) calc(${huFwd}) calc(${hFwd}) / 1)`;
+  const s2b = `color(from ${s2} xyz-d65 calc(${A}) calc(${aOpp} / max(1e-20, ${u})) calc(${bOpp} / max(1e-20, ${u})) / 1)`;
+  const jFwd = `max(0, sign(x)) * 100 * pow(max(1e-30, x) / ${C('aw1')}, ${C('cz1')})`;
+  const hFwd = `max(0, sign(hypot(y, z))) * ${atan2NumDeg('z', 'y')}`;
+  const s3 = `color(from ${s2b} xyz-d65 calc(${jFwd}) calc(hypot(y, z)) calc(${hFwd}) / 1)`;
   const tFwd = `(${C('p1_1')} * ((cos(z * ${DEG_TO_RAD} + 2) + 3.8) / 4) * y)`;
   const cFwd = `max(0, sign(y)) * pow(max(1e-30, ${tFwd}), .9) * ${C('k73_1')} * sqrt(max(0, x) / 100)`;
   return `color(from ${s3} xyz-d65 x calc(${cFwd}) z / 1)`;
@@ -737,10 +752,9 @@ export function cam16VcPart({ emitModifiers = true, sharedGuard = !emitModifiers
   const fwdS2 = `color(from ${fwdS1} xyz-d65 ${C('cp')})`;
   const aOpp = '((x - y) + (z - y) / 11)';
   const bOpp = '((x + y - 2 * z) / 9)';
-  const uOpp = '(x + y + 1.05 * z + .305)';
-  const huFwd = `hypot(${aOpp}, ${bOpp}) / max(1e-20, ${uOpp})`;
-  const hFwd = `max(0, sign(hypot(${aOpp}, ${bOpp}))) * mod(atan2(${bOpp}, ${aOpp}) / 1rad * ${RAD_TO_DEG} + 360, 360)`;
-  const fwdS3a = `color(from ${fwdS2} xyz-d65 calc(2 * x + y + .05 * z) calc(${huFwd}) calc(${hFwd}) / 1)`;
+  const uOpp = 'max(1e-20, x + y + 1.05 * z + .305)';
+  const fwdS2b = `color(from ${fwdS2} xyz-d65 calc(2 * x + y + .05 * z) calc(${aOpp} / ${C('u')}) calc(${bOpp} / ${C('u')}) / 1)`;
+  const fwdS3a = `color(from ${fwdS2b} xyz-d65 x calc(hypot(y, z)) calc(max(0, sign(hypot(y, z))) * ${vv('h')}) / 1)`;
   const fwdPreReg = `color(from ${fwdS3a} xyz-d65 x calc(${C('p1_1')} * ((cos(z * ${DEG_TO_RAD} + 2) + 3.8) / 4) * y) z / 1)`;
   const jCol = `color(from color-mix(in xyz-d65, color(from var(${HP}s1) xyz-d65 x none none / 1), color(from var(${v1Reg}) xyz-d65 none x none / 1)) xyz-d65 calc(max(0, sign(x)) * 100 * pow(max(1e-30, x) / y, ${C('cz1')})) none none / 1)`;
   const fwdS3 = `color-mix(in xyz-d65, ${jCol}, color(from var(${HP}s1) xyz-d65 none y z / 1))`;
@@ -812,6 +826,8 @@ export function cam16VcPart({ emitModifiers = true, sharedGuard = !emitModifiers
         selector: '.cam16-vc, .hct-vc',
         decls: [
           ...(emitModifiers ? [
+            { name: `${VC_P}u`, expr: '(min(abs(y), abs(z)) / max(1e-30, abs(y), abs(z)))' },
+            { name: `${VC_P}h`, expr: atan2NumDeg('z', 'y', vv('u')) },
             { name: `${VC_P}f1`, expr: 'var(--gamut-surround, 1)' },
             ...whiteDecls('1', 'd65'),
             { name: `${VC_P}f2`, expr: `var(--gamut-to-surround, ${vv('f1')})` },
@@ -826,6 +842,7 @@ export function cam16VcPart({ emitModifiers = true, sharedGuard = !emitModifiers
           ]),
           ...slotDeclsMinimal('1'),
           { name: `${P}cp`, expr: cpTpl },
+          { name: `${P}u`, expr: uOpp },
           { name: v1Reg, expr: buildVcReg('1') },
           { name: `${P}p1`, expr: C('p1_1') },
           { name: `${P}d0`, expr: C('d1_0') },

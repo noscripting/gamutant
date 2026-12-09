@@ -311,6 +311,10 @@ export function hasGamutFnCall(css) {
   return scanCssFunctionCalls(css, (name) => name.startsWith('--gamut-')).length > 0;
 }
 
+export function hasCompilerCall(css) {
+  return scanCssFunctionCalls(css, (key) => Object.prototype.hasOwnProperty.call(FUNCTIONS, key)).length > 0;
+}
+
 // "a, f(b, c) d" cut at its top-level commas, spaces or slashes (skipping comments & strings)
 const cut = (s, at) => { const out = []; let depth = 0, cur = '';
   const sep = (ch) => (at === ' ' ? /\s/.test(ch) : ch === at), keep = at !== ' ';
@@ -1317,13 +1321,18 @@ const REGISTRY_OVERRIDES = {
   'cam16-vc': { read: gamutCam16Vc, hoistable: true, variants: vcFullVariants, dropIfOnVariant: true },
   'hct-vc': { read: gamutHctVc, hoistable: true, variants: vcSurroundWhiteVariants, dropIfOnVariant: true },
   'cam16-fit': { ambient: ['--gamut-target'], hoistable: false },
+  'minde-3d': { ambient: ['--gamut-target'], hoistable: false },
+  'ciede2000-fit': { ambient: ['--gamut-target'], hoistable: false },
   'cvd-sim': { read: gamutCvdSim, hoistable: true },
   adapt: { read: gamutAdapt, hoistable: true },
   'delta-e': { read: gamutDeltaE, hoistable: true, outs: ['--gamut-de2000', '--gamut-deok', '--gamut-de76'], childReadback: true },
-  'contrast-score': { read: gamutContrastScore, hoistable: true, outs: ['--gamut-wcag', '--gamut-apca'], childReadback: true },
+  'contrast-score': { read: gamutContrastScore, ambient: ['--gamut-target'], hoistable: true, outs: ['--gamut-wcag', '--gamut-apca'], childReadback: true },
   'soft-proof': { read: gamutSoftProof, hoistable: true, variants: softProofVariants },
   'spectral-31': { read: gamutSpectral31, ambient: ['--gamut-kelvin'], hoistable: true, variants: spectralVariants },
 };
+export const CUSTOM_READER_PARTS = new Set(
+  Object.entries(REGISTRY_OVERRIDES).filter(([, v]) => v.read || v.custom).map(([k]) => k).concat(['fit-screen', 'fit-gradient']),
+);
 
 // Build FUNCTIONS data-driven from REGISTRY (every fn part + fit-screen + fit-gradient + 5 CSS Color 5/6/HDR drafts).
 export const FUNCTIONS = {
@@ -1386,7 +1395,7 @@ function ensureFitStop(ctx, d, st, input, target, method, hoist, fromGrad = fals
   const rKeys = ctx.localFitKeys.get(d.parent);
   const lHit = rKeys?.get(normKey) ?? st.pendingLocalFits.find((x) => x.key === normKey)?.k;
   if (lHit) return { k: lHit, reused: true };
-  const k = `s${++st.sid}`;
+  const k = `${ctx.scope}${++st.sid}`;
   st.pendingLocalFits.push({ key: normKey, k, input, target, method });
   st.add.push([`--gamut-out_${k}`, input]);
   return { k, reused: false };
@@ -1434,7 +1443,7 @@ function rewritePaletteCall(ctx, d, st, got, onRoot) {
   const rKeys = ctx.localPalKeys.get(d.parent);
   const lHit = hasPos ? (rKeys?.get(normKey) ?? st.pendingLocalPals.find((x) => x.key === normKey)?.k) : null;
   if (lHit) { st.dDeduped++; return `var(--gamut-out_${lHit})`; }
-  const k = `s${++st.sid}`;
+  const k = `${ctx.scope}${++st.sid}`;
   st.pendingLocalPals.push({ key: normKey, k, color, scale, step, tone, yellow, hasPos });
   st.add.push([`--gamut-out_${k}`, color]);
   return `var(--gamut-out_${k})`;
@@ -1487,12 +1496,14 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
   const { outProp, reg, decls, atRules, childBase, childAt, childAllEngines } = selectPartSlice(f, got);
   const ambient = got.targetVariant ? f.ambient.filter((a) => a !== '--gamut-target') : f.ambient;
   const mapChain = (chain, k) => chain.map(([n, p]) => [n, n === 'container' ? named(p, k, ambient) : p]);
-  const allowHoist = got.hoistable ?? f.hoistable;
+  const vTag = got.variants?.length ? got.variants.join(',') : got.variant ?? got.targetVariant ?? '';
+  const partKind = vTag ? `${name}:${outProp}:${vTag}` : `${name}:${outProp}`;
+  const normKey = `part\0${partKind}\0${got.set.map(([p, v]) => `${p}=${normText(v)}`).join('\0')}`;
+  const blocksHoistByAmbient = (ctx.hasAmbientTarget && ambient.includes('--gamut-target'))
+    || (ctx.hasAmbientHeadroom && ambient.includes('--gamut-headroom'));
+  const allowHoist = (got.hoistable ?? f.hoistable) && !blocksHoistByAmbient;
   const hoist = allowHoist && (onRoot || canHoist(got.set.map(([, v]) => v), d, ctx.hoistedOuts, st.pendingOuts));
   if (hoist) {
-    const vTag = got.variants?.length ? got.variants.join(',') : got.variant ?? got.targetVariant ?? '';
-    const partKind = vTag ? `${name}:${outProp}:${vTag}` : `${name}:${outProp}`;
-    const normKey = `part\0${partKind}\0${got.set.map(([p, v]) => `${p}=${normText(v)}`).join('\0')}`;
     const hit = ctx.hoistPartMap.get(normKey) ?? st.pendingHoistParts.find((x) => x.key === normKey)?.k;
     if (hit) { st.dDeduped++; return { rep: `var(${outProp}_${hit})` }; }
     const k = allocPendingHoist(ctx, st, normKey);
@@ -1506,12 +1517,18 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     st.pendingOuts.add(outVar);
     return { rep: `var(${outVar})` };
   }
+  // Intra-rule local reuse: share one emitted computation across repeated identical calls in the same rule & declaration epoch.
+  const localKey = `${ctx.ruleEpoch.get(d.parent) ?? 0}\0${normKey}`;
+  const rKeys = ctx.localPartKeys.get(d.parent);
+  const lHit = rKeys?.get(localKey) ?? st.pendingLocalParts.find((x) => x.key === localKey)?.outVar;
+  if (lHit) { st.dDeduped++; return { rep: `var(${lHit})` }; }
   if (childBase.length || childAt.length) {
     const fullSel = resolveFullSelector(d.parent);
     if (fullSel.includes('&')) {
       return { refuse: `${where}: ${name}() with dynamic element-dependent arguments requires CSS if() or hoisting; use static inputs or the .gamut-${name.slice(8)} class with a child element for WebKit/Firefox` };
     }
-    const k = `s${++st.sid}`;
+    const k = `${ctx.scope}${++st.sid}`;
+    const outVar = `${outProp}_${k}`;
     const pDecls = [...got.set.map(([p, v]) => `${p}_${k}: ${v};`), ...decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`)];
     const pAt = atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) }));
     const cDecls = childBase.map(([p, v]) => [named(p, k, ambient), named(v, k, ambient)]);
@@ -1519,14 +1536,17 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     st.add.push(...cDecls);
     if (cAt.length) st.pendingLocalAt.push(...cAt);
     st.pendingLocalParent.push({ parentSel: `:where(:has(> ${fullSel}))`, pDecls, pAt });
+    st.pendingLocalParts.push({ key: localKey, outVar });
     st.props.push(...reg.map((p) => named(p, k, ambient)));
-    return { rep: `var(${outProp}_${k})` };
+    return { rep: `var(${outVar})` };
   }
-  const k = `s${++st.sid}`;
+  const k = `${ctx.scope}${++st.sid}`;
+  const outVar = `${outProp}_${k}`;
   st.add.push(...got.set.map(([p, v]) => [`${p}_${k}`, v]), ...decls.map(([p, v]) => [named(p, k, ambient), named(v, k, ambient)]));
   if (atRules.length) st.pendingLocalAt.push(...atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) })));
+  st.pendingLocalParts.push({ key: localKey, outVar });
   st.props.push(...reg.map((p) => named(p, k, ambient)));
-  return { rep: `var(${outProp}_${k})` };
+  return { rep: `var(${outVar})` };
 }
 
 function commitDeclState(ctx, d, st) {
@@ -1559,6 +1579,10 @@ function commitDeclState(ctx, d, st) {
   if (st.pendingLocalPals.length) {
     if (!ctx.localPal.has(d.parent)) { ctx.localPal.set(d.parent, []); ctx.localPalKeys.set(d.parent, new Map()); }
     for (const l of st.pendingLocalPals) { ctx.localPal.get(d.parent).push(l); if (l.hasPos) ctx.localPalKeys.get(d.parent).set(l.key, l.k); }
+  }
+  if (st.pendingLocalParts.length) {
+    if (!ctx.localPartKeys.has(d.parent)) ctx.localPartKeys.set(d.parent, new Map());
+    for (const l of st.pendingLocalParts) ctx.localPartKeys.get(d.parent).set(l.key, l.outVar);
   }
   if (st.pendingLocalAt.length) {
     if (!ctx.localAt.has(d.parent)) ctx.localAt.set(d.parent, new Map());
@@ -1691,6 +1715,7 @@ const fmtNum = (x) => {
   return String(+x.toFixed(6));
 };
 const fmtColor = (space, coords, alpha = 1) => {
+  if (!coords.every(Number.isFinite) || !Number.isFinite(alpha)) return null;
   const a = clamp01(alpha);
   const aStr = a >= 1 - 5e-7 ? '' : ` / ${fmtNum(a)}`;
   if (space === 'oklab' || space === 'oklch' || space === 'lab' || space === 'lch') {
@@ -2293,7 +2318,9 @@ function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
   const deg = (Math.atan2(cb, ca) * 180) / Math.PI, hue = deg < 0 ? deg + 360 : deg >= 360 ? deg - 360 : deg;
   const J = 100 * ((p2 * nbb) / aw) ** (c * z), hp = hue < 20.14 ? hue + 360 : hue;
   const ct = ((50000 / 13) * 0.25 * (Math.cos((hp * Math.PI) / 180 + 2) + 3.8) * nbb * Math.hypot(ca, cb)) / (u + 0.305);
+  if (!Number.isFinite(J) || !Number.isFinite(ct) || ct < 0) return null;
   const chroma = Math.max(0, ct ** 0.9 * (1.64 - 0.29 ** n) ** 0.73 * Math.sqrt(Math.max(0, J) / 100) * sc);
+  if (!Number.isFinite(chroma)) return null;
   return fmtColor('srgb', solveHctSrgb8(hue, chroma, tVal).map((v) => v / 255));
 }
 
@@ -3139,17 +3166,26 @@ function tryStaticFold(name, got) {
 
 export function compile(css, { from, all = false, staticFold = false } = {}) {
   const root = postcss.parse(css, { from });
+  const scopeN = parseInt(hashKey((from ? `${from}\0` : '') + css).slice(0, 5), 36);
+  const scope = String.fromCharCode(97 + (scopeN % 26), 97 + (Math.floor(scopeN / 26) % 26));
+  const hasAmbientTarget = /--gamut-target\s*:/.test(css);
+  const hasAmbientHeadroom = /--gamut-headroom\s*:/.test(css);
   const ctx = {
+    scope, hasAmbientTarget, hasAmbientHeadroom,
     refused: [], head: [], by: {}, calls: 0, folded: 0, slotId: 0, hoisted: 0, deduped: 0,
     usedHoistIds: new Set(), hoistFitMap: new Map(), hoistFitList: [],
     hoistGradMap: new Map(), hoistPalMap: new Map(), hoistPalList: [],
     hoistPartMap: new Map(), hoistPartDecls: [], hoistPartAt: new Map(),
     hoistBodyDecls: [], hoistBodyAllDecls: [], hoistBodyAt: new Map(),
     hoistedOuts: new Set(), localFit: new Map(), localFitKeys: new Map(),
-    localPal: new Map(), localPalKeys: new Map(), localAt: new Map(), localParent: new Map(),
+    localPal: new Map(), localPalKeys: new Map(), localPartKeys: new Map(), ruleEpoch: new Map(),
+    localAt: new Map(), localParent: new Map(),
   };
 
   root.walkDecls((d) => {
+    if (d.prop.startsWith('--') && !d.prop.startsWith('--gamut--')) {
+      ctx.ruleEpoch.set(d.parent, (ctx.ruleEpoch.get(d.parent) ?? 0) + 1);
+    }
     const starts = scanCssFunctionCalls(d.value, (key) => Object.prototype.hasOwnProperty.call(FUNCTIONS, key));
     if (!starts.length) return;
     const where = `${d.source?.input.file ? d.source.input.file + ':' : ''}${d.source?.start?.line ?? '?'}`;
@@ -3157,7 +3193,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       value: d.value, sid: ctx.slotId, dCalls: 0, dFolded: 0, dDeduped: 0,
       add: [], props: [], count: {}, pendingOuts: new Set(), pendingIds: new Set(),
       pendingHoistFits: [], pendingHoistGrads: [], pendingHoistPals: [], pendingHoistParts: [],
-      pendingLocalFits: [], pendingLocalPals: [], pendingLocalAt: [], pendingLocalParent: [],
+      pendingLocalFits: [], pendingLocalPals: [], pendingLocalParts: [], pendingLocalAt: [], pendingLocalParent: [],
     };
     const spans = starts.map(([at, , openIdx]) => [at, callAt(st.value, at, openIdx)?.end ?? at]);
     for (const [at, name, openIdx] of starts.reverse()) {
@@ -3167,7 +3203,10 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       if (got === null) continue;
       if (got.refuse) { ctx.refused.push(`${where}: ${name}(${c.args}): ${got.refuse}`); return; }
       if (d.parent.type !== 'rule') { ctx.refused.push(`${where}: ${name}() outside a style rule`); return; }
-      let rep = staticFold ? tryStaticFold(name, got) : null;
+      const amb = got.targetVariant ? (f.ambient ?? []).filter((a) => a !== '--gamut-target') : (f.ambient ?? []);
+      const ambientBlocked = (ctx.hasAmbientTarget && amb.includes('--gamut-target'))
+        || (ctx.hasAmbientHeadroom && amb.includes('--gamut-headroom'));
+      let rep = staticFold && !ambientBlocked ? tryStaticFold(name, got) : null;
       if (rep !== null) {
         st.dFolded++;
       } else {

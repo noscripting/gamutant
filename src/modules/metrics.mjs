@@ -167,23 +167,23 @@ function deltaEIr({ useFn = false } = {}) {
   const gExpr = `lab(from ${cm} calc(1.5 - .5 / sqrt(1 + pow(25 / max(.002, a), 7))) 0 calc(1 + .015 * (l - 50) * (l - 50) / sqrt(20 + (l - 50) * (l - 50))) / 1)`;
   const primeOf = (src) =>
     `lab(from color-mix(in lab, lab(from ${src} none a b / 1), lab(from ${vk('g')} l none none / 1)) 50 calc(1000 * l * a) calc(1000 * b) / 1)`;
-  const diffLab = `color-mix(in lab, lab(from ${B} calc(l / 2) a b / 1), lab(from ${A} calc(50 - l / 2) calc(-1 * a) calc(-1 * b) / 1))`;
+  const diffLab = `color-mix(in lab, lab(from ${B} calc(l / 2) calc(a + 0) calc(b + 0) / 1), lab(from ${A} calc(50 - l / 2) calc(-1 * a) calc(-1 * b) / 1))`;
   const dlExpr = `lab(from ${diffLab} 0 calc(4 * (l - 25)) hypot(2 * (l - 25), a, b) / 1)`;
   const tlExpr = `lab(from color-mix(in lab, lab(from ${vk('dl')} none a none / 1), lab(from ${vk('g')} b none none / 1)) 0 calc(a / l) none / 1)`;
   const cPair = `color-mix(in lab, lab(from ${vk('q1')} 50 calc(hypot(a, b) / 1000) none / 1), lab(from ${vk('q2')} 50 none calc(hypot(a, b) / 1000) / 1))`;
   const ciExpr = `lab(from ${cPair} 50 calc((b - a) / (1 + .0225 * (a + b))) calc(2 * sqrt(max(0, a * b))) / 1)`;
   const hm = `color-mix(in lch shorter hue, ${vk('q1')}, ${vk('q2')})`;
   const lchMix = `color-mix(in lch, lch(from ${vk('q2')} calc(h / 4) none none / 1), lch(from ${hm} none c h / 1))`;
-  const T = `(1 - .17 * cos((h - 30) * ${RAD}) + .24 * cos(2 * h * ${RAD}) + .32 * cos((3 * h + 6) * ${RAD}) - .2 * cos((4 * h - 63) * ${RAD}))`;
+  const T = '(1 - .17*cos(pi/180*h - pi/6) + .24*cos(pi/90*h) + .32*cos(pi/60*h + pi/30) - .2*cos(pi/45*h - .35*pi))';
   const RT = '(-1 * sin(pi / 3 * exp(-1 * (h - 275) * (h - 275) / 625)) * 2 / sqrt(1 + pow(25000 / max(1, c), 7)))';
-  const tSH = `lch(from ${lchMix} calc(50 + 25 * ${RT}) calc(10 + sin((4 * l - h) * ${RAD}) / (1 + 1.5e-5 * c * ${T})) 0 / 1)`;
+  const tSH = `lch(from ${lchMix} calc(50 + 25 * ${RT}) calc(10 + sin(pi/180*(4*l - h)) / (1 + 1.5e-5 * c * ${T})) 0 / 1)`;
   const thPack = `lab(from color-mix(in lab, lab(from ${tSH} l a none / 1), lab(from ${vk('ci')} none none b / 1)) 50 calc((l - 50) / 25 * (a - 10) * b) calc((a - 10) * (a - 10) * b * b) / 1)`;
   const ch2 = `lab(from color-mix(in lab, lab(from ${thPack} none a b / 1), lab(from ${vk('ci')} calc(50 + .5 * a) none none / 1)) 0 none calc(max(0, 4 * (l - 50) * (l - 50) + b + 2 * a * (l - 50))) / 1)`;
   const de00Alpha = `lab(from color-mix(in lab, ${tlExpr}, ${ch2}) 0 0 0 / calc(sqrt(max(0, a * a + b)) / 128))`;
-  const okDiff = `color-mix(in oklab, oklab(from ${A} l a b / 1), oklab(from ${B} calc(1 - l) calc(-1 * a) calc(-1 * b) / 1))`;
+  const okDiff = `color-mix(in oklab, oklab(from ${A} calc(l + 0) calc(a + 0) calc(b + 0) / 1), oklab(from ${B} calc(1 - l) calc(-1 * a) calc(-1 * b) / 1))`;
   const deOkAlpha = `oklab(from ${okDiff} 0 0 0 / calc(hypot(l - .5, a, b) / .7))`;
   const resSpace = 'xyz';
-  const resName = '--gamut--rb-t';
+  const resName = '--gamut--rb-d';
   const rLane = `color(from ${de00Alpha} ${resSpace} round(alpha * 2047, 1) none 0 / 1)`;
   const gLane = `color(from ${deOkAlpha} ${resSpace} none round(alpha * 255, 1) 0 / 1)`;
   const bLane = `color(from lab(from ${vk('dl')} 0 0 0 / calc(b / 80)) ${resSpace} none none calc(2 * round(alpha * 255, 1)) / 1)`;
@@ -237,7 +237,7 @@ export function deltaEPart({ useFn = false } = {}) {
 //   - Zero 3x3 target matrices and zero @container style(--gamut-target: ...): typed `@property --gamut--gma-tgt`
 //     clamps fg/bg in the target gamut directly, then hardware `xyz-d65.y` gives exact CIE luminance Y for WCAG
 //     across all 5 gamuts (`<= 0.0006` error) and exact `r^2.4` APCA luminance via `1055*r - .055` (`<= 0.034` Lc).
-const APCA_DIV = +(1 / (1000 ** 2.4)).toPrecision(6);
+const APCA_DIV = +(1 / (10 ** 2.4)).toPrecision(6);
 
 function contrastScoreIr({ useFn = false } = {}) {
   const pre = '--gamut--cs-';
@@ -254,7 +254,15 @@ function contrastScoreIr({ useFn = false } = {}) {
   const bgCl = `color(from ${BG} ${gt} ${clTpl})`;
   const ywExpr = `color-mix(in xyz, color(from ${vk('fg')} xyz y none 0 / 1), color(from ${vk('bg')} xyz none y 0 / 1))`;
   const softCh = (ch) => `max(.00448, ${ch}, .00448 + .741 * ${ch}, .00348 + .83 * ${ch})`;
-  const apLum = (src) => `color(from ${src} ${gt} ${scTpl})`;
+  // Unified 5-gamut APCA c^2.4 transfer via xyz.y: probe color(tgt .1 .1 .1).y classifies the target EOTF
+  // (a98 .0063 < srgb/p3 .0100 < prophoto .0158 < rec2020 .0227) into nonzero alpha {.2, .4, .6, .8};
+  // then EOTF(max(0, A*c^p - B)) / 10^2.4 === c^2.4 across all 5 RGB gamuts with 0 extra @property.
+  const tpExpr = `color(from color(from color(${gt} .1 .1 .1) xyz 0 0 0 / calc(.2 + .2 * max(0, sign(y - .008)) + .2 * max(0, sign(y - .013)) + .2 * max(0, sign(y - .019)))) ${gt} none none none / alpha)`;
+  const j1 = 'max(0, sign(alpha - .3))', j2 = 'max(0, sign(alpha - .5))', j3 = 'max(0, sign(alpha - .7))';
+  const scA = `(12.3395 - 1.7895 * ${j1} + 10.9943 * ${j2} - 8.3257 * ${j3})`;
+  const scP = `(1.0913 - .0913 * ${j1} + .33333 * ${j2} - .25333 * ${j3})`;
+  const scB = `(.055 * (${j1} - ${j2}) + .0993 * ${j3})`;
+  const apLum = (src) => `color(from color-mix(in ${gt}, color(from ${src} ${gt} r g b / none), ${vk('tp')}) ${gt} ${scTpl})`;
   const yaFg = `color(from ${apLum(vk('fg'))} xyz calc(${APCA_DIV} * y) none 0 / 1)`;
   const yaBg = `color(from ${apLum(vk('bg'))} xyz none calc(${APCA_DIV} * y) 0 / 1)`;
   const yaExpr = `color(from color-mix(in xyz, ${yaFg}, ${yaBg}) xyz calc(${softCh('x')}) calc(${softCh('y')}) 0 / 1)`;
@@ -281,7 +289,11 @@ function contrastScoreIr({ useFn = false } = {}) {
   const baseSteps = [
     ...targetSteps,
     { name: `${pre}c`, expr: 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1' },
-    { name: `${pre}s`, expr: 'clamp(0, 1055 * r - .055, 1054.945) clamp(0, 1055 * g - .055, 1054.945) clamp(0, 1055 * b - .055, 1054.945) / 1' },
+    { name: `${pre}tp`, expr: tpExpr },
+    { name: `${pre}a`, expr: scA },
+    { name: `${pre}e`, expr: scP },
+    { name: `${pre}b`, expr: scB },
+    { name: `${pre}s`, expr: `max(0, ${vk('a')} * pow(max(0, r), ${vk('e')}) - ${vk('b')}) max(0, ${vk('a')} * pow(max(0, g), ${vk('e')}) - ${vk('b')}) max(0, ${vk('a')} * pow(max(0, b), ${vk('e')}) - ${vk('b')}) / 1` },
     { name: `${pre}fg`, expr: fgCl },
     { name: `${pre}bg`, expr: bgCl },
     { name: resName, expr: finalExpr },

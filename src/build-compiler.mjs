@@ -102,11 +102,28 @@ export default __proxy;
 `;
 }
 
+function readCustomReaderParts(syntaxPath) {
+  const src = readFileSync(syntaxPath, 'utf8');
+  const m = src.match(/const REGISTRY_OVERRIDES\s*=\s*\{([\s\S]*?)\n\};/);
+  if (!m) throw new Error(`build-compiler: REGISTRY_OVERRIDES not found in ${syntaxPath}`);
+  const out = new Set(['fit-screen', 'fit-gradient']);
+  for (const line of m[1].split('\n')) {
+    const k = /^\s*(?:'([^']+)'|([a-z0-9-]+))\s*:\s*\{(.*)$/.exec(line);
+    if (k && /\b(?:read|custom)\s*:/.test(k[3])) out.add(k[1] ?? k[2]);
+  }
+  return out;
+}
+
 export async function compilerBundles({ metafile = false } = {}) {
   const { REGISTRY } = await import(pathToFileURL(resolve(srcDir, 'registry.mjs')).href);
+  const CUSTOM_READER_PARTS = readCustomReaderParts(resolve(srcDir, syntaxEntry));
   const projectedRegistry = REGISTRY.map(({ part, fn }) => {
     if (!fn) return { part };
-    const slim = { args: fn.args };
+    const slim = {};
+    // Omit args for parts that supply a custom reader, and strip unused `: default` suffixes.
+    if (!CUSTOM_READER_PARTS.has(part) && fn.args) {
+      slim.args = fn.args.map((raw) => raw.split(':')[0].trim());
+    }
     if (fn.out) slim.out = fn.out;
     if (fn.drop) slim.drop = fn.drop;
     return { part, fn: slim };

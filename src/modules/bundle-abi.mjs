@@ -25,7 +25,7 @@ export const BUNDLE_TAG = Object.freeze({
 
 // Pinned cross-bundle & syntax-compiler ABI names (never renamed by banking, linking, or compaction).
 export const FIXED_ABI_EXACT = new Set([
-  '--gamut--res', '--gamut--cc', '--gamut--rb-o', '--gamut--rb-t',
+  '--gamut--res', '--gamut--cc', '--gamut--rb-o', '--gamut--rb-t', '--gamut--rb-d',
   '--gamut--p1', '--gamut--p2', '--gamut--p3',
   '--gamut--mt-yf', '--gamut--mx-c1', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt',
 ]);

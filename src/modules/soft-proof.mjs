@@ -530,31 +530,31 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
 
   const fnY0 = compileHelperFunction({
     fnName: PN('y0'),
-    args: [PN('x')],
+    args: [`${PN('x')} <color>: transparent`],
     result: colT(mix(V('x'), colT(colT(mix(colT(col(V('x'), 'r', 'g', 'b', '.5'), V('yn')), V('ny')), V('mi')), V('s2'))), V('x2')),
-    returnType: null,
+    returnType: '<color>',
   });
   const fnYk = compileHelperFunction({
     fnName: PN('yk'),
-    args: [PN('x'), PN('ka'), PN('sa')],
+    args: [`${PN('x')} <color>: transparent`, PN('ka'), PN('sa')],
     result: colT(mix(V('x'), colT(divS(colT(mix(evalYNSingle(V('x'), V('ka')), V('ny')), V('mi')), V('sa')), V('s2'))), V('x2')),
-    returnType: null,
+    returnType: '<color>',
   });
   const fnYc = compileHelperFunction({
     fnName: PN('yc'),
-    args: [PN('x'), PN('ka'), PN('sa'), PN('st')],
+    args: [`${PN('x')} <color>: transparent`, PN('ka'), PN('sa'), PN('st')],
     result: colT(colT(mix(V('x'), colT(divS(colT(mix(evalYNSingle(V('x'), V('ka')), V('ny')), V('mi')), V('sa')), V('st'))), V('x2')), V('cl')),
-    returnType: null,
+    returnType: '<color>',
   });
   const fnSt = compileHelperFunction({
     fnName: PN('st'),
-    args: [PN('a'), PN('g'), PN('ng'), PN('da'), PN('om')],
+    args: [`${PN('a')} <color>: transparent`, `${PN('g')} <color>: transparent`, `${PN('ng')} <color>: transparent`, PN('om')],
     steps: [
       { name: PN('nm'), expr: lab(mulLabHalf(V('a'), V('g'), V('ng')), '50', 'calc(2*((l - 50) + a + b))', '0') },
-      { name: PN('dn'), expr: mixL(lab(mulLabHalf(labT(V('da'), V('ls')), V('q1c'), V('n1')), '50', '0', 'calc(4*((l - 50) + a + b))'), mulLabK2(lab(V('da'), '50', '0', 'calc(2*a*b)'), V('wa'))) },
+      { name: PN('dn'), expr: mixL(lab(mulLabHalf(labT(V('a'), V('ls')), V('q1c'), V('n1')), '50', '0', 'calc(4*((l - 50) + a + b))'), mulLabK2(lab(V('a'), '50', '0', 'calc(2*a*b)'), V('wa'))) },
     ],
     result: lab(mixL(V('nm'), V('dn')), '50', '0', '0', `clamp(.05,.5 + ${V('om')}*clamp(-.45,.22*a/max(.000121,b + .000121),.45),.95)`),
-    returnType: null,
+    returnType: '<color>',
   });
 
   const fnFin3 = compileHelperFunction({
@@ -566,7 +566,7 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
   });
   const fnFin = compileHelperFunction({
     fnName: PN('fn1'),
-    args: [PN('cn'), `${PN('k')} <color>: transparent`],
+    args: [`${PN('cn')} <color>: transparent`, `${PN('k')} <color>: transparent`],
     steps: [
       { name: PN('kn'), expr: colT(V('k'), V('tv')) },
       { name: PN('tr'), expr: `color(from ${V('kn')} srgb-linear none none none/clamp(0,(${V('tc')} - r)/4,1))` },
@@ -580,11 +580,17 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     args: [`${PN('x')} <color>: transparent`, `${PN('k')} <color>: transparent`, `${PN('g2')} <color>: transparent`],
     steps: [
       { name: PN('ng2'), expr: labT(V('g2'), V('ln')) },
-      { name: PN('s0'), expr: col(`${PN('st')}(${V('d1c')},${V('g2')},${V('ng2')},${V('d1c')},.78)`, 'calc(4*(alpha - .5))', '0', '0') },
-      { name: PN('s1'), expr: col(`${PN('st')}(${V('d1m')},${V('g2')},${V('ng2')},${V('d1m')},.78)`, '0', 'calc(4*(alpha - .5))', '0') },
-      { name: PN('s2'), expr: col(`${PN('st')}(${V('d1y')},${V('g2')},${V('ng2')},${V('d1y')},.78)`, '0', '0', 'calc(2*(alpha - .5))') },
+      { name: PN('s0'), expr: col(`${PN('st')}(${V('d1c')},${V('g2')},${V('ng2')},.78)`, 'calc(4*(alpha - .5))', '0', '0') },
+      { name: PN('s1'), expr: col(`${PN('st')}(${V('d1m')},${V('g2')},${V('ng2')},.78)`, '0', 'calc(4*(alpha - .5))', '0') },
+      { name: PN('s2'), expr: col(`${PN('st')}(${V('d1y')},${V('g2')},${V('ng2')},.78)`, '0', '0', 'calc(2*(alpha - .5))') },
     ],
     result: `${PN('fn1')}(${colT(col(mix(V('x'), mix(mix(V('s0'), V('s1')), V('s2'))), 'clamp(0,2*r,1)', 'clamp(0,2*g,1)', 'clamp(0,2*b,1)'), V('tv'))},${V('k')})`,
+    returnType: '<color>',
+  });
+  const fnB2m = compileHelperFunction({
+    fnName: PN('b2m'),
+    args: [`${PN('x')} <color>: transparent`, `${PN('k')} <color>: transparent`, `${PN('d2')} <color>: transparent`],
+    result: `${PN('b2b')}(${V('x')},${V('k')},${mixL(labT(mulLabHalf(V('d2'), V('q1c'), V('n1')), V('l4')), mulLabK2(lab(V('d2'), '50', 'b', 'a'), V('wa')))})`,
     returnType: '<color>',
   });
   const fnB2a = compileHelperFunction({
@@ -592,9 +598,8 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     args: [`${PN('x')} <color>: transparent`, `${PN('k')} <color>: transparent`],
     steps: [
       { name: PN('ka'), expr: kToAl(V('k')) },
-      { name: PN('d2'), expr: labT(mixL(evalLab(V('x'), V('ka')), V('nl')), V('l1')) },
     ],
-    result: `${PN('b2b')}(${V('x')},${V('k')},${mixL(labT(mulLabHalf(V('d2'), V('q1c'), V('n1')), V('l4')), mulLabK2(lab(V('d2'), '50', 'b', 'a'), V('wa')))})`,
+    result: `${PN('b2m')}(${V('x')},${V('k')},${labT(mixL(evalLab(V('x'), V('ka')), V('nl')), V('l1'))})`,
     returnType: '<color>',
   });
 
@@ -604,10 +609,10 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     steps: [
       { name: PN('ng0'), expr: labT(V('g0'), V('ln')) },
       { name: PN('ak'), expr: labT(mixL(evalLab(V('x'), `color(from ${V('k')} srgb-linear none none none/calc(.39 + .5*r))`), V('n0')), V('l1')) },
-      { name: PN('sk'), expr: col(`${PN('st')}(${V('ak')},${V('g0')},${V('ng0')},${V('ak')},1)`, 'calc(alpha - .5)', '0', '0') },
-      { name: PN('s0'), expr: col(`${PN('st')}(${V('d1c')},${V('g0')},${V('ng0')},${V('d1c')},.78)`, 'calc(4*(alpha - .5))', '0', '0') },
-      { name: PN('s1'), expr: col(`${PN('st')}(${V('d1m')},${V('g0')},${V('ng0')},${V('d1m')},.78)`, '0', 'calc(4*(alpha - .5))', '0') },
-      { name: PN('s2'), expr: col(`${PN('st')}(${V('d1y')},${V('g0')},${V('ng0')},${V('d1y')},.78)`, '0', '0', 'calc(2*(alpha - .5))') },
+      { name: PN('sk'), expr: col(`${PN('st')}(${V('ak')},${V('g0')},${V('ng0')},1)`, 'calc(alpha - .5)', '0', '0') },
+      { name: PN('s0'), expr: col(`${PN('st')}(${V('d1c')},${V('g0')},${V('ng0')},.78)`, 'calc(4*(alpha - .5))', '0', '0') },
+      { name: PN('s1'), expr: col(`${PN('st')}(${V('d1m')},${V('g0')},${V('ng0')},.78)`, '0', 'calc(4*(alpha - .5))', '0') },
+      { name: PN('s2'), expr: col(`${PN('st')}(${V('d1y')},${V('g0')},${V('ng0')},.78)`, '0', '0', 'calc(2*(alpha - .5))') },
     ],
     result: `${PN('b2a')}(${col(mix(V('x'), mix(mix(V('s0'), V('s1')), V('s2'))), 'clamp(0,2*r,1)', 'clamp(0,2*g,1)', 'clamp(0,2*b,1)')},${col(mix(V('k'), V('sk')), 'clamp(0,2*r,1)', '0', '0')})`,
     returnType: '<color>',
@@ -629,7 +634,7 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     returnType: '<color>',
   });
 
-  const fnSy2 = compileHelperFunction({ fnName: PN('sy2'), args: [PN('x'), `${PN('k')} <color>: transparent`, PN('ka'), PN('sa')], result: `${PN('b1a')}(${PN('yc')}(${V('x')},${V('ka')},${V('sa')},${V('s2')}),${V('k')},${V('ka')})`, returnType: '<color>' });
+  const fnSy2 = compileHelperFunction({ fnName: PN('sy2'), args: [`${PN('x')} <color>: transparent`, `${PN('k')} <color>: transparent`, PN('ka'), PN('sa')], result: `${PN('b1a')}(${PN('yc')}(${V('x')},${V('ka')},${V('sa')},${V('s2')}),${V('k')},${V('ka')})`, returnType: '<color>' });
   const fnSy1 = compileHelperFunction({
     fnName: PN('sy1'),
     args: [`${PN('k')} <color>: transparent`],
@@ -658,7 +663,7 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     result: `${PN('sy1')}(${col(ekBounds, `clamp(0,min(g,r) + (.04 + .9*${gcrEff})*max(0,g - r),1)`, '0', '0')})`,
     returnType: '<color>',
   });
-  const fnSb2 = compileHelperFunction({ fnName: PN('sb2'), args: [`${PN('xa')} <color>: transparent`, PN('x'), PN('ka'), PN('sa')], result: `${PN('sk0')}(${V('xa')},${PN('yk')}(${V('x')},${V('ka')},${V('sa')}))`, returnType: '<color>' });
+  const fnSb2 = compileHelperFunction({ fnName: PN('sb2'), args: [`${PN('xa')} <color>: transparent`, `${PN('x')} <color>: transparent`, PN('ka'), PN('sa')], result: `${PN('sk0')}(${V('xa')},${PN('yk')}(${V('x')},${V('ka')},${V('sa')}))`, returnType: '<color>' });
   const fnSb1 = compileHelperFunction({
     fnName: PN('sb1'),
     args: [`${PN('xa')} <color>: transparent`],
@@ -672,7 +677,7 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     result: `${PN('sb2')}(${V('xa')},${PN('yk')}(${V('b0')},${V('ka')},${V('sa')}),${V('ka')},${V('sa')})`,
     returnType: '<color>',
   });
-  const fnSa2 = compileHelperFunction({ fnName: PN('sa2'), args: [PN('x')], result: `${PN('sb1')}(${PN('y0')}(${V('x')}))`, returnType: '<color>' });
+  const fnSa2 = compileHelperFunction({ fnName: PN('sa2'), args: [`${PN('x')} <color>: transparent`], result: `${PN('sb1')}(${PN('y0')}(${V('x')}))`, returnType: '<color>' });
 
   const wtB = lab(lab(V('l'), 'calc(.5*max(1e-6,hypot(a + 1e-6,b)))', 'calc(a + 1e-6)', 'b'), 'l', 'calc(a/(2*l))', 'calc(b/(2*l))');
   const wtD = lab(lab(wtB, 'calc(100/(1 + 7*max(0,1 - .087*a + .996*b)))', 'calc(2*l)', 'a', 'calc(.5 + .4*b)'), 'calc(50 - 18.8*(.01*l)*(.01*l)/(1 + 56900/(max(1,a)*max(1,a)*max(1,a))))', 'a', 'b', 'alpha');
@@ -728,6 +733,6 @@ export function softProofDirectFunctions(pool, { prefix = '--gamut--p' } = {}) {
     fnResult: `${PN('core')}(cmyk)`,
   }, pool);
 
-  const helpers = [fnY0, fnYk, fnYc, fnSt, fnFin3, fnFin, fnB2b, fnB2a, fnB1c, fnB1b, fnB1a, fnSy2, fnSy1, fnSk0, fnSb2, fnSb1, fnSa2, fnRun2, fnRun1, coreHelper].join('\n');
+  const helpers = [fnY0, fnYk, fnYc, fnSt, fnFin3, fnFin, fnB2b, fnB2m, fnB2a, fnB1c, fnB1b, fnB1a, fnSy2, fnSy1, fnSk0, fnSb2, fnSb1, fnSa2, fnRun2, fnRun1, coreHelper].join('\n');
   return { softProofFn: `${helpers}\n${softProofFn}`, cmykFromFn };
 }

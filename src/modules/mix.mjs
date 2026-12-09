@@ -2,7 +2,7 @@
 // (Compositing 1's blend modes), .color-interpolate (CSS Values 5's 8-stop color fold), and .fit-gradient (gradient
 // stops, each mapped).
 import paintData from '../paint.json' with { type: 'json' };
-import { FIREFOX_SUPPORTS, FN_SUPPORTS, GUARD, NOT_PCT_DIV_SUPPORTS, SEED } from './common.mjs';
+import { FIREFOX_SUPPORTS, FN_SUPPORTS, GUARD, IF_SUPPORTS, NOT_PCT_DIV_SUPPORTS, SEED } from './common.mjs';
 import { hwTargetDispatch } from './hw-alu.mjs';
 import { minde } from './mapping.mjs';
 import { compileFamilyClass, compileHelperFunction, compilePartClass, compilePartFunction, splitDecls } from './part-ir.mjs';
@@ -214,7 +214,7 @@ function colorMixIr() {
   const pair = (prev, k) => `color-mix(${sp}, ${prev} calc(var(--gamut--mx-s${k}) * 100%), var(--gamut-${k}))`;
   const bad = (k) => `(max(0, sign(${p(k)} + 1e24)) * max(0, sign(abs(${p(k)} - 50) - 50)))`;
   const gate = `calc((${Array.from({ length: MIX }, (_, i) => `${used(i + 1)} * ${bad(i + 1)}`).join(' + ')}) * 200%)`;
-  const outExpr = `color-mix(${sp}, var(--gamut--mx-c${MIX}) calc(min(100, round(var(--gamut--mx-T,0), 0.001)) * 1%), color-mix(${sp}, var(--gamut--mx-c${MIX}) 100%, var(--gamut-1, transparent) 0%) var(--gamut--mx-g))`;
+  const outExpr = `color-mix(${sp}, var(--gamut--mx-res) calc(min(100, round(var(--gamut--mx-T,0), 0.001)) * 1%), color-mix(${sp}, var(--gamut--mx-res) 100%, var(--gamut-1, transparent) 0%) var(--gamut--mx-g))`;
   const registers = [
     ...regQ.map((k) => ({ name: qName(k), syntax: '<number>', initial: '0' })),
     { name: '--gamut--mx-rem', syntax: '<number>', initial: '0' },
@@ -248,6 +248,7 @@ function colorMixIr() {
       { name: `--gamut--mx-u${i + 2}`, expr: pair(`var(--gamut--mx-c${i + 1})`, i + 2) },
       { name: `--gamut--mx-c${i + 2}`, expr: `var(--gamut--mx-u${i + 2}, var(--gamut--mx-c${i + 1}))` },
     ]).flat(),
+    { name: '--gamut--mx-res', expr: `var(--gamut--mx-c${MIX})` },
   ];
   return { registers, baseSteps, outExpr };
 }

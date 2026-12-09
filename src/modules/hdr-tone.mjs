@@ -480,6 +480,7 @@ export function hdrToneDirectFunction(pool) {
     fallback: 'var(--gamut-in)',
     args: ['--gamut-in', '--gamut-method none', '--gamut-headroom none', '--gamut-target none'],
     registers: [
+      colorReg('--gamut--ht-tg'),
       colorReg('--gamut--ht-a'),
       colorReg('--gamut--ht-b'),
       colorReg('--gamut--ht-c'),
@@ -493,12 +494,12 @@ export function hdrToneDirectFunction(pool) {
       { name: '--gamut--pq-im2', expr: '32 / 2523' },
       { name: '--gamut--pq-yw', expr: '203' },
       ...SHARED_PQ_DECLS,
-      { name: '--gamut--ht-tg', expr: TG_EXPR },
+      { name: '--gamut--ht-tg', expr: `if(style(${GMA_TARGET_PROP}: srgb): color(srgb-linear none none none / .2); else: ${TG_EXPR})` },
       ...SHARED_BASE_TPLS,
       { name: '--gamut--ht-dr', expr: '1' },
       { name: '--gamut--ht-h', expr: H_EXPR },
-      { name: '--gamut--ht-a', expr: applyInM(inVar) },
-      { name: '--gamut--ht-ao', expr: applyOutM(HT_A) },
+      { name: '--gamut--ht-a', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${idInFor(inVar)}; else: ${applyInM(inVar)})` },
+      { name: '--gamut--ht-ao', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${HT_A}; else: ${applyOutM(HT_A)})` },
       { name: '--gamut--ht-y', expr: yExpr },
       { name: '--gamut--ht-b', expr: bExpr },
       { name: '--gamut--ht-p', expr: pExpr },
@@ -507,6 +508,6 @@ export function hdrToneDirectFunction(pool) {
     media: [
       { cond: '(dynamic-range: high)', steps: [{ name: '--gamut--ht-dr', expr: '4' }] },
     ],
-    outExpr: outExprFor(inVar),
+    outExpr: `if(style(${GMA_TARGET_PROP}: srgb): ${idOutFor(inVar)}; else: ${outExprFor(inVar)})`,
   }, pool);
 }

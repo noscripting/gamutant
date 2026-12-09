@@ -408,7 +408,7 @@ export function okhslDirectFunctions(pool) {
   const okOutFn = compileHelperFunction({
     fnName: '--gamut--ok-out',
     args: [
-      `${OPRE}tgt: transparent`,
+      `${OPRE}tgt <color>: transparent`,
       `${OPRE}qm <color>: transparent`,
       `${OPRE}cb <color>: transparent`,
       `${OPRE}src: black`,
@@ -424,7 +424,7 @@ export function okhslDirectFunctions(pool) {
   const okGetCsFn = compileHelperFunction({
     fnName: '--gamut--ok-getcs',
     args: [`${OPRE}lsrc <color>: transparent`],
-    registers: [],
+    registers: [colorReg(`${OPRE}pa`), colorReg(`${OPRE}pv`), colorReg(`${OPRE}pb`)],
     steps: [
       mtkStep,
       mlStep,
@@ -504,6 +504,8 @@ export function okhslDirectFunctions(pool) {
       colorReg(`${OPRE}cb`),
       colorReg(`${OPRE}cusp`),
       colorReg(`${OPRE}pm`),
+      colorReg(`${OPRE}sa`),
+      colorReg(`${OPRE}s`),
       colorReg(`${OPRE}tgt`),
       colorReg(`${OPRE}qm`),
     ],

@@ -2,9 +2,7 @@
 // --gamut-*() calls to zero-runtime CSS colors and compiles dynamic var()/currentColor/screen calls onto
 // 3-engine pure CSS custom properties (with zero @function).
 // SPDX-License-Identifier: MIT
-import { compile } from '../syntax.mjs';
-
-const MAYBE_CALL = /(?:--gamut-[a-z0-9-]+|contrast-color|color-mix|device-cmyk|color-hdr|hdr-color)\s*\(/i;
+import { compile, hasCompilerCall } from '../syntax.mjs';
 
 export function gamutantPostcss(options = {}) {
   const { staticFold = true, all = false, onRefused = null } = options;
@@ -13,7 +11,7 @@ export function gamutantPostcss(options = {}) {
     Once(root, helpers = {}) {
       const { result, postcss } = helpers;
       const raw = root.toString();
-      if (!MAYBE_CALL.test(raw)) return;
+      if (!hasCompilerCall(raw)) return;
       const from = result?.opts?.from ?? root.source?.input?.file;
       const res = compile(raw, { from, all, staticFold });
       if (res.refused.length) {
