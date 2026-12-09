@@ -1,7 +1,21 @@
-// Pure Node ESM stylesheet compiler: compiles draft CSS color functions and --gamut-*() calls to 3-engine CSS
-// with zero @function, and optionally tree-shakes a gamutant bundle against HTML markup.
+// Pure Node ESM stylesheet compiler covering all 58 gamutant parts:
+//   - All 47 function parts (--gamut-*(), including fit-screen and fit-gradient) + 5 CSS Color 5/6/HDR drafts
+//     compile via compileSyntax(): literal calls static-fold to 0 B runtime CSS (0 @property), and dynamic
+//     var() / currentColor / screen-target calls lower to suffixed, deduplicated 3-engine CSS with zero @function.
+//   - All 11 class-only parts (pipe, check, system, palette-solve, light-dark, dark-adapt, color-extract,
+//     theme-solve, daltonize, crisp, ramp) and any direct .gamut-* class usage across all 58 parts are tree-shaken
+//     cleanly from bundleCss against HTML markup via trimSheet() with all @function blocks stripped.
+import { REGISTRY } from '../registry.mjs';
 import { compile as compileSyntax } from '../syntax.mjs';
 import { trim as trimSheet } from '../lib/css-trim.mjs';
+
+const CUSTOM_FN_PARTS = new Set(['fit-screen', 'fit-gradient']);
+export const FUNCTION_PARTS = Object.freeze(
+  REGISTRY.filter((r) => r.fn || CUSTOM_FN_PARTS.has(r.part)).map((r) => r.part),
+);
+export const CLASS_PARTS = Object.freeze(
+  REGISTRY.filter((r) => !r.fn && !CUSTOM_FN_PARTS.has(r.part)).map((r) => r.part),
+);
 
 // Strip leading license banners (optional) and top-level @function blocks safely, skipping comments and strings.
 export function stripFunctionAtRules(css, { stripLeadingComments = false } = {}) {

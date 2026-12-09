@@ -164,7 +164,7 @@ const styleOf = (bg, hexes, extra = '') =>
   `--gamut-bg:${bg};${hexes.map((h, i) => `--gamut-c${i + 1}:${h}`).join(';')};${extra}`;
 
 const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><body>
-  ${HOSTILE.map((p) => `<div id="${p.id}" class="palette-solve" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
+  ${HOSTILE.map((p) => `<div id="${p.id}" class="palette-solve palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
   <div id="good" class="palette-solve" style="${styleOf('#f8fafc', GOOD_HEXES)}"></div>
   <div id="mild" class="palette-solve" style="${styleOf('#f8fafc', MILD_HEXES)}"></div>
   ${HARMONIC_CASES.map((h) => `<div id="${h.id}" class="palette-solve" style="--gamut-bg:${h.bg};--gamut-c1:${h.c1}"></div>`).join('\n')}

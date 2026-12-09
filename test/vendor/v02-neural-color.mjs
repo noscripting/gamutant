@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
-import {compileColorMlp} from './css-mlp.mjs';
+import {compileColorMlp} from './v03-css-mlp.mjs';
 const channels=['r','g','b'];
-const weights=name=>JSON.parse(readFileSync(new URL('../'+name+'-mlp.json',import.meta.url),'utf8'));
+const weights=name=>JSON.parse(readFileSync(new URL('../../src/'+name+'-mlp.json',import.meta.url),'utf8'));
 const rel=(source,items,alpha='1')=>'color(from '+source+' srgb-linear '+items.join(' ')+' / '+alpha+')';
 const relSrgb=(source,items,alpha='1')=>'color(from '+source+' srgb '+items.join(' ')+' / '+alpha+')';
 const mix=(a,b)=>'color-mix(in srgb-linear,'+a+','+b+')';

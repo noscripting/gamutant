@@ -27,12 +27,22 @@ import postcss from 'postcss';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { GUARD, IF_SUPPORTS, IN0, SEED } from './modules/common.mjs';
+import { REGISTRY } from './registry.mjs';
+import { GUARD, IF_SUPPORTS, IN0, SEED, MACHADO_MATRICES, WCAG_WEIGHTS, APCA_WEIGHTS } from './modules/common.mjs';
 import { A75, ADAPTIVE_TARGETS, ES_ENC, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, rayTrace, secRows, secVals } from './modules/mapping.mjs';
-import { gradientMindeAnalytic } from './modules/mix.mjs';
+import { gradientMinde } from './modules/mix.mjs';
 import { evalKelvinJs } from './modules/kelvin.mjs';
-import { evalAdaptJs } from './modules/adapt.mjs';
-import { evalCvdSimJs } from './modules/cvd-sim.mjs';
+import { evalAdaptJs, WHITE_POINT_TOKENS, WHITE_POINTS_XYZ } from './modules/adapt.mjs';
+import { evalCvdSimJs, CVD_TOKENS } from './modules/cvd-sim.mjs';
+import { HDR_TONE_METHODS, HDR_TONE_TARGETS, evalHdrToneJs } from './modules/hdr-tone.mjs';
+import { ZCAM_SURROUNDS, ZCAM_WHITES, SURROUND_TOKENS, evalZcamTransferJs, evalHkMatchJs, evalCam16VcForwardJs, evalCam16VcInverseJs, evalHctVcJs } from './modules/zcam.mjs';
+import { PRESS_PROFILES, solveSoftProofJs } from './modules/soft-proof.mjs';
+import { SPECTRAL_31_ILLUMINANT_IDS, upsampleSpectral31Js, evalSpectral31Js } from './modules/spectral-31.mjs';
+import { evalIccCmykJs } from './modules/icc-cmyk.mjs';
+import { LUT_FORMULAS } from './modules/lut.mjs';
+import { ciede2000Js, evalContrastScoreJs } from './modules/metrics.mjs';
+import { gamutSpace, targetOf, certifiedMinDeltaE } from './modules/active-set-gma.mjs';
+import { exactMinDe2000 } from './modules/ciede2000-collapse.mjs';
 
 const PAINT_DATA = JSON.parse(readFileSync(new URL('../src/paint.json', import.meta.url), 'utf8'));
 
@@ -278,7 +288,7 @@ function colorMix(args, { all = false } = {}) {
   if (items.some((t) => !t)) return { refuse: 'an empty color' };
   if (items.length < 3 && !all) return null;
   if (items.length > 6) return { refuse: `${items.length} colors, the part holds 6` };
-  const set = [['--gamut-mix-count', String(items.length)]]; if (space) set.push(['--gamut-space', space]);
+  const set = [['--gamut-count', String(items.length)]]; if (space) set.push(['--gamut-space', space]);
   for (const [i, item] of items.entries()) {
     // (a calc() of a percentage the compiler can't fold, one with a length in it, goes to the part as written: Chrome
     // and WebKit read it, Firefox 159 doesn't divide a percentage by 1% there, SPEC M1)
@@ -286,10 +296,11 @@ function colorMix(args, { all = false } = {}) {
     const words = cut(item, ' ').map(fold), pct = words.filter(isPct), rest = words.filter((w) => !isPct(w));
     if (pct.length > 1) return { refuse: `two percentages in "${item}"` };
     if (rest.length !== 1) return { refuse: `"${item}": a color and at most one written percentage` };
-    set.push([`--gamut-mix-${i + 1}`, rest[0]]);
-    if (pct.length && !PERCENT.test(pct[0])) set.push([`--gamut-mix-pct-${i + 1}`, `clamp(0%, ${pct[0]}, 100%)`]);
+    set.push([`--gamut-${i + 1}`, rest[0]]);
+    const pctCalcToNum = (e) => e.replace(/(\d+(?:\.\d+)?|\.\d+)%/g, '$1');
+    if (pct.length && !PERCENT.test(pct[0])) set.push([`--gamut-pct-${i + 1}`, `clamp(0, ${pctCalcToNum(pct[0])}, 100)`]);
     else if (pct.length) { const p = parseFloat(pct[0]); if (!(p >= 0 && p <= 100)) return { refuse: `${pct[0]} is outside 0% to 100%` };
-      set.push([`--gamut-mix-pct-${i + 1}`, String(p)]); }   // a number: Firefox doesn't read a percentage here
+      set.push([`--gamut-pct-${i + 1}`, String(p)]); }   // a number: Firefox doesn't read a percentage here
   }
   return { set, variant: 'light' };
 }
@@ -303,19 +314,19 @@ function gamutColorMix(args) {
   const space = items[0], rest = items.slice(1);
   const paint = space.toLowerCase() === 'paint';
   const count = Math.ceil(rest.length / 2);
-  const set = [['--gamut-mix-count', String(count)]];
+  const set = [['--gamut-count', String(count)]];
   if (!paint) set.push(['--gamut-space', space]);
   for (let i = 0; i < count; i++) {
     const col = rest[2 * i], rawP = rest[2 * i + 1];
-    set.push([`--gamut-mix-${i + 1}`, col]);
+    set.push([`--gamut-${i + 1}`, col]);
     if (!isOmitted(rawP)) {
       const folded = fold(rawP);
       if (PERCENT.test(folded)) {
         const p = parseFloat(folded);
         if (!(p >= 0 && p <= 100)) return { refuse: `${rawP} is outside 0% to 100%` };
-        set.push([`--gamut-mix-pct-${i + 1}`, String(p)]);
+        set.push([`--gamut-pct-${i + 1}`, String(p)]);
       } else {
-        set.push([`--gamut-mix-pct-${i + 1}`, folded]);
+        set.push([`--gamut-pct-${i + 1}`, folded]);
       }
     }
   }
@@ -345,7 +356,7 @@ function colorHdr(args) {
   for (const [i, item] of items.entries()) {
     const words = cut(item, ' '), n = words.filter((w) => NUMBER.test(w)), rest = words.filter((w) => !NUMBER.test(w));
     if (n.length > 1 || rest.length !== 1) return { refuse: `"${item}": a color and at most one written headroom` };
-    set.push([`--gamut-hdr-${i + 1}`, rest[0]]); if (n.length) set.push([`--gamut-hdr-h${i + 1}`, n[0]]);
+    set.push([`--gamut-${i + 1}`, rest[0]]); if (n.length) set.push([`--gamut-h${i + 1}`, n[0]]);
   }
   return { set };
 }
@@ -607,7 +618,7 @@ function hwFitMinde() {
 let fitCache;
 function fitData() {
   if (fitCache) return fitCache;
-  const m = hwFitMinde(), gm = gradientMindeAnalytic({ regSrc: true }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
+  const m = hwFitMinde(), gm = gradientMinde({ halvings: 5 }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
   const n9 = (x) => +x.toPrecision(9);
   const adHx0 = hexBody(0, 0.5, null), adHxA98 = hexBody(0, 0.5, ES_ENC['a98-rgb'].p);
   const esHx0 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, null), esHxA98 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, ES_ENC['a98-rgb'].p);
@@ -701,7 +712,7 @@ function emitFitItem(method, { k, input, target }, ren, { m, gm, ad, rt, es }, {
   }
   mainDecls.push(`--gamut-in_${k}: ${input};`, `--gamut--in0_${k}: ${ren(IN0)};`);
   if (method === 'grad') {
-    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / 1);'));
+    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none);'));
     for (const d of gm.decls) mainDecls.push(ren(d));
     mainDecls.push(`--gamut-out_${k}: ${ren(gm.out)};`);
     return;
@@ -732,7 +743,7 @@ function emitFitItem(method, { k, input, target }, ren, { m, gm, ad, rt, es }, {
 
 function emitFitGroup(sel, items, propsOut) {
   const data = fitData();
-  const objs = { css: data.m, grad: { ...data.gm, regs: ['--gamut--b'] }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
+  const objs = { css: data.m, grad: { ...data.gm, regs: data.gm.fused }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
   const regColor = (name, inh = false) => `@property ${name}{syntax:'<color>';inherits:${inh};initial-value:${inh ? 'transparent' : 'black'}}`;
   const rename = (text, k, regSet, tag, seedVar = 'var(--gamut-in)') => text
     .replaceAll(SEED, seedVar)
@@ -769,13 +780,13 @@ function emitFitGroup(sel, items, propsOut) {
 }
 
 // a part loaded from parts/<file>.css: its base declarations, nested @supports/@media/@container overrides,
-// optional modifier variants (such as .gamut-mix-paint or .gamut-relight-d50), optional child readback rules for
-// :root -> body @container style() numeric outputs on non-if() engines, and @property registrations
-const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls = null, variants = null, targetVariants = false, drop = [], childReadback = false, outs = null } = {}) => { let got;
+// optional modifier variants (such as .gamut-mix-paint or .gamut-hdr-aces), optional child readback rules for
+// :root -> body / :has(> sel) @container style() numeric outputs on non-if() engines, and @property registrations
+const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls = null, variants = null, targetVariants = false, drop = [], childReadback = false, outs = null, dropIfOnVariant = false } = {}) => { let got;
   const dropSet = new Set(drop);
   const allOuts = outs ?? [out];
   const outSet = new Set(allOuts);
-  return { out, outs: allOuts, read, ambient, hoistable, get text() { return got ??= (() => {
+  return { out, outs: allOuts, read, ambient, hoistable, dropIfOnVariant, get text() { return got ??= (() => {
     const root = postcss.parse(readPartCss(file));
     const decls = [], paintBase = [], paintDecls = [], atRules = [], variantDecls = {}, variantAt = {};
     const childBase = [], childAtRaw = [];
@@ -833,7 +844,8 @@ const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls 
         paintDecls.push(...list);
       } else if (variants && !chain.length) {
         for (const [vk, vSel] of Object.entries(variants)) {
-          if (sels.includes(vSel)) (variantDecls[vk] ??= []).push(...list);
+          const targets = Array.isArray(vSel) ? vSel : [vSel];
+          if (targets.some((ts) => sels.includes(ts))) (variantDecls[vk] ??= []).push(...list);
         }
       }
     });
@@ -849,9 +861,22 @@ const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls 
         childByOut[o] = { childBase: base, childAt: at };
       }
     }
-    const props = []; root.walkAtRules('property', (a) => { const n = a.params.trim(); if (!ambient.includes(n) && !dropSet.has(n)) props.push(a.toString()); });
+    const props = [];
+    root.walkAtRules('property', (a) => {
+      const n = a.params.trim();
+      if (ambient.includes(n) || dropSet.has(n)) return;
+      let text = a.toString();
+      let mediaGamut = false;
+      for (let p = a.parent; p && p.type !== 'root'; p = p.parent) {
+        if (p.type === 'atrule' && (p.name === 'media' || p.name === 'supports')) {
+          if (p.name === 'media' && /color-gamut/i.test(p.params)) mediaGamut = true;
+          text = `@${p.name} ${p.params} { ${text} }`;
+        }
+      }
+      props.push({ name: n, text, mediaGamut });
+    });
     // If a childReadback part's Chrome if() branch delegates to a private @function (e.g. nibble readback),
-    // drop that branch in zero-@function syntax.mjs output and run the universal :root -> body @container readback in all 3 engines.
+    // drop that branch in zero-@function syntax.mjs output and run the universal @container readback in all 3 engines.
     const dropFnIf = childReadback && atRules.some((a) => a.decls.some(([, v]) => /--gamut--[\w-]+\(/.test(v)));
     const cleanAtRules = dropFnIf ? atRules.filter((a) => !a.decls.some(([, v]) => /--gamut--[\w-]+\(/.test(v))) : atRules;
     if (!decls.length && !cleanAtRules.length) throw new Error(`parts/${file}.css has no ${cls} rule`);
@@ -899,29 +924,17 @@ function gamutColorInterpolate(args) {
   const count = Math.ceil(rest.length / 2);
   const set = [['--gamut-space', space], ['--gamut-t', t], ['--gamut-stops', String(count)]];
   for (let i = 0; i < count; i++) {
-    set.push([`--gamut-stop-${i + 1}`, rest[2 * i]]);
+    set.push([`--gamut-${i + 1}`, rest[2 * i]]);
     if (!isOmitted(rest[2 * i + 1])) set.push([`--gamut-at-${i + 1}`, rest[2 * i + 1]]);
   }
   return { set };
-}
-
-const RELIGHT_ILLS = new Set(['a', 'd50', 'd65', 'fl2', 'fl11', 'ledb1']);
-function gamutRelight(args) {
-  const items = cut(args, ',');
-  if (!items.length || items.length > 2) return { refuse: `${items.length} arguments, --gamut-relight() takes 1 to 2` };
-  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
-  const set = [['--gamut-in', items[0]]];
-  if (isOmitted(items[1])) return { set, variant: 'a' };
-  const ill = items[1].trim().toLowerCase();
-  if (!RELIGHT_ILLS.has(ill)) return { refuse: `"${items[1]}" is not a CIE illuminant (a, d50, d65, fl2, fl11, ledb1)` };
-  return { set, variant: ill };
 }
 
 function gamutHdrColor(args) {
   const items = cut(args, ',');
   if (!items.length || items.length > 5) return { refuse: `${items.length} arguments, --gamut-hdr-color() takes 1 to 5` };
   if (items.some((t) => !t)) return { refuse: 'an empty argument' };
-  const names = ['--gamut-hdr-1', '--gamut-hdr-h1', '--gamut-hdr-2', '--gamut-hdr-h2', '--gamut-headroom'];
+  const names = ['--gamut-1', '--gamut-h1', '--gamut-2', '--gamut-h2', '--gamut-headroom'];
   const set = [];
   items.forEach((v, i) => { if (!isOmitted(v)) set.push([names[i], v]); });
   const hasRoom = !isOmitted(items[4]);
@@ -929,7 +942,12 @@ function gamutHdrColor(args) {
   return { set, hoistable: hasRoom };
 }
 
-const CVD_TYPES = new Set(['deutan', 'protan', 'tritan']);
+const CVD_TOKEN_MAP = { 'var(--gamut-protan)': 'protan', 'var(--gamut-deutan)': 'deutan', 'var(--gamut-tritan)': 'tritan' };
+const WHITE_TOKEN_MAP = Object.fromEntries(Object.keys(WHITE_POINTS_XYZ).map((id) => [`var(--gamut-${id})`, id]));
+const SURROUND_TOKEN_MAP = { 'var(--gamut-surround-average)': 'average', 'var(--gamut-surround-dim)': 'dim', 'var(--gamut-surround-dark)': 'dark' };
+const SURROUND_NUM_TO_KEY = { 1: 'average', 0.9: 'dim', 0.8: 'dark' };
+const normTok = (s) => s.trim().replace(/\s+/g, '').toLowerCase();
+
 function gamutCvdSim(args) {
   const items = cut(args, ',');
   if (!items.length || items.length > 3) return { refuse: `${items.length} arguments, --gamut-cvd-sim() takes 1 to 3` };
@@ -937,24 +955,40 @@ function gamutCvdSim(args) {
   const set = [['--gamut-in', items[0]]];
   let kind = 'deutan';
   if (!isOmitted(items[1])) {
-    kind = items[1].trim().toLowerCase();
-    if (!CVD_TYPES.has(kind)) return { refuse: `"${items[1]}" is not a CVD type (deutan, protan, tritan)` };
+    const raw = items[1].trim(), n = normTok(raw);
+    if (CVD_TOKEN_MAP[n]) {
+      kind = CVD_TOKEN_MAP[n];
+      set.push(['--gamut-cvd', CVD_TOKENS[`--gamut-${kind}`]]);
+    } else if (/^(?:color|rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|var)\(|^#/i.test(raw)) {
+      kind = null;
+      set.push(['--gamut-cvd', raw]);
+    } else {
+      return { refuse: `"${items[1]}" is not a CVD token (var(--gamut-deutan), var(--gamut-protan), var(--gamut-tritan)) or color` };
+    }
   }
   if (!isOmitted(items[2])) set.push(['--gamut-severity', items[2]]);
-  return { set, variant: kind };
+  return { set, meta: { cvd: kind } };
 }
 
-const ADAPT_ILLS = new Set(['d65', 'd50', 'a', 'fl2', 'e', 'd75']);
 function gamutAdapt(args) {
   const items = cut(args, ',');
   if (!items.length || items.length > 3) return { refuse: `${items.length} arguments, --gamut-adapt() takes 1 to 3` };
   if (items.some((t) => !t)) return { refuse: 'an empty argument' };
   const set = [['--gamut-in', items[0]]];
-  const from = isOmitted(items[1]) ? 'd65' : items[1].trim().toLowerCase();
-  const to = isOmitted(items[2]) ? 'd50' : items[2].trim().toLowerCase();
-  if (!ADAPT_ILLS.has(from)) return { refuse: `"${items[1]}" is not a Bradford illuminant (d65, d50, a, fl2, e, d75)` };
-  if (!ADAPT_ILLS.has(to)) return { refuse: `"${items[2]}" is not a Bradford illuminant (d65, d50, a, fl2, e, d75)` };
-  return { set, variants: [`from-${from}`, `to-${to}`] };
+  const parseWp = (raw, defId) => {
+    if (isOmitted(raw)) return { id: defId, css: null };
+    const t = raw.trim(), n = normTok(t);
+    if (WHITE_TOKEN_MAP[n]) return { id: WHITE_TOKEN_MAP[n], css: WHITE_POINT_TOKENS[`--gamut-${WHITE_TOKEN_MAP[n]}`] };
+    if (/^(?:color|rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|var)\(|^#/i.test(t) || CSS4_NAMED[n]) return { id: null, css: t };
+    return null;
+  };
+  const f = parseWp(items[1], 'd65');
+  const t = parseWp(items[2], 'd50');
+  if (!f) return { refuse: `"${items[1]}" is not a white-point token (var(--gamut-d65..d75)) or color` };
+  if (!t) return { refuse: `"${items[2]}" is not a white-point token (var(--gamut-d65..d75)) or color` };
+  if (f.css) set.push(['--gamut-from', f.css]);
+  if (t.css) set.push(['--gamut-to', t.css]);
+  return { set, meta: { from: f.id, to: t.id, fromCss: f.css, toCss: t.css } };
 }
 
 const DELTA_E_METRICS = { de2000: '--gamut-de2000', ok: '--gamut-deok', 76: '--gamut-de76' };
@@ -980,18 +1014,203 @@ function gamutContrastScore(args) {
   return { set, out: CONTRAST_METRICS[m] };
 }
 
+const HDR_TONE_METHOD_SET = new Set(HDR_TONE_METHODS);
+const HDR_TONE_TARGET_SET = new Set(HDR_TONE_TARGETS);
+function gamutHdrTone(args) {
+  const items = cut(args, ',');
+  if (!items.length || items.length > 4) return { refuse: `${items.length} arguments, --gamut-hdr-tone() takes 1 to 4` };
+  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [['--gamut-in', items[0]]];
+  const method = isOmitted(items[1]) ? 'agx' : items[1].trim().toLowerCase();
+  if (!HDR_TONE_METHOD_SET.has(method)) return { refuse: `"${items[1]}" is not an HDR tone method (${HDR_TONE_METHODS.join(', ')})` };
+  const hasRoom = !isOmitted(items[2]);
+  if (hasRoom) set.push(['--gamut-headroom', items[2]]);
+  const target = isOmitted(items[3]) ? 'srgb' : items[3].trim().toLowerCase();
+  if (!HDR_TONE_TARGET_SET.has(target)) return { refuse: `"${items[3]}" is not an HDR tone target (${HDR_TONE_TARGETS.join(', ')})` };
+  return { set, variants: [`method-${method}`, `target-${target}`], meta: { method, target, hasRoom } };
+}
+
+const VC_WHITE_SET = new Set(Object.keys(ZCAM_WHITES));
+function parseSurroundArg(raw, defKey = 'average') {
+  if (isOmitted(raw)) return { key: defKey, css: null };
+  const t = raw.trim(), n = normTok(t);
+  if (SURROUND_TOKEN_MAP[n]) {
+    const key = SURROUND_TOKEN_MAP[n];
+    return { key, css: SURROUND_TOKENS[`--gamut-surround-${key}`] };
+  }
+  if (NUMBER.test(t)) {
+    const num = parseFloat(t);
+    return { key: SURROUND_NUM_TO_KEY[num] ?? null, css: t };
+  }
+  if (/^var\(/i.test(t)) return { key: null, css: t };
+  return null;
+}
+
+function gamutZcam(args) {
+  const items = cut(args, ',');
+  if (!items.length || items.length > 7) return { refuse: `${items.length} arguments, --gamut-zcam() takes 1 to 7` };
+  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [['--gamut-in', items[0]]];
+  if (!isOmitted(items[1])) set.push(['--gamut-zcam-dj', items[1]]);
+  if (!isOmitted(items[2])) set.push(['--gamut-zcam-dc', items[2]]);
+  if (!isOmitted(items[3])) set.push(['--gamut-zcam-dh', items[3]]);
+  const sur = parseSurroundArg(items[4], 'average');
+  if (!sur) return { refuse: `"${items[4]}" is not a ZCAM surround (var(--gamut-surround-average|dim|dark) or number)` };
+  if (sur.css) set.push(['--gamut-surround', sur.css]);
+  if (!isOmitted(items[5])) set.push(['--gamut-hdr-la', items[5]]);
+  const white = isOmitted(items[6]) ? 'd65' : items[6].trim().toLowerCase();
+  if (!VC_WHITE_SET.has(white)) return { refuse: `"${items[6]}" is not a ZCAM white (d65, d50, a)` };
+  return { set, variants: [`white-${white}`], meta: { surround: sur.key, white } };
+}
+
+function gamutCam16Vc(args) {
+  const items = cut(args, ',');
+  if (!items.length || items.length > 7) return { refuse: `${items.length} arguments, --gamut-cam16-vc() takes 1 to 7` };
+  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [['--gamut-in', items[0]]];
+  const sur = parseSurroundArg(items[4], 'average');
+  if (!sur) return { refuse: `"${items[4]}" is not a CAM16 surround (var(--gamut-surround-average|dim|dark) or number)` };
+  if (sur.css) set.push(['--gamut-surround', sur.css]);
+  const white = isOmitted(items[6]) ? 'd65' : items[6].trim().toLowerCase();
+  if (!VC_WHITE_SET.has(white)) return { refuse: `"${items[6]}" is not a CAM16 white (d65, d50, a)` };
+  const toSur = isOmitted(items[1]) ? { key: sur.key, css: null } : parseSurroundArg(items[1], sur.key);
+  if (!toSur) return { refuse: `"${items[1]}" is not a CAM16 surround (var(--gamut-surround-average|dim|dark) or number)` };
+  if (toSur.css) set.push(['--gamut-to-surround', toSur.css]);
+  if (!isOmitted(items[2])) set.push(['--gamut-to-la', items[2]]);
+  const toWhite = isOmitted(items[3]) ? white : items[3].trim().toLowerCase();
+  if (!VC_WHITE_SET.has(toWhite)) return { refuse: `"${items[3]}" is not a CAM16 white (d65, d50, a)` };
+  if (!isOmitted(items[5])) set.push(['--gamut-hdr-la', items[5]]);
+  return {
+    set,
+    variants: [`white-${white}`, `to-${toWhite}`],
+    meta: { surround: sur.key, white, toSurround: toSur.key, toWhite },
+  };
+}
+
+function gamutHctVc(args) {
+  const raw = args.trim() === '' ? [] : cut(args, ',');
+  if (raw.length > 6) return { refuse: `${raw.length} arguments, --gamut-hct-vc() takes 0 to 6` };
+  if (raw.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [];
+  if (!isOmitted(raw[0])) set.push(['--gamut-hct-h', raw[0]]);
+  if (!isOmitted(raw[1])) set.push(['--gamut-hct-c', raw[1]]);
+  if (!isOmitted(raw[2])) set.push(['--gamut-hct-t', raw[2]]);
+  const sur = parseSurroundArg(raw[3], 'average');
+  if (!sur) return { refuse: `"${raw[3]}" is not an HCT surround (var(--gamut-surround-average|dim|dark) or number)` };
+  if (sur.css) set.push(['--gamut-surround', sur.css]);
+  if (!isOmitted(raw[4])) set.push(['--gamut-hdr-la', raw[4]]);
+  const white = isOmitted(raw[5]) ? 'd65' : raw[5].trim().toLowerCase();
+  if (!VC_WHITE_SET.has(white)) return { refuse: `"${raw[5]}" is not an HCT white (d65, d50, a)` };
+  return { set, variants: [`white-${white}`], meta: { surround: sur.key, white } };
+}
+
+const PRESS_SET = new Set(Object.keys(PRESS_PROFILES));
+function gamutSoftProof(args) {
+  const items = cut(args, ',');
+  if (!items.length || items.length > 6) return { refuse: `${items.length} arguments, --gamut-soft-proof() takes 1 to 6` };
+  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [['--gamut-in', items[0]]];
+  if (!isOmitted(items[1])) set.push(['--gamut-gcr', items[1]]);
+  if (!isOmitted(items[2])) set.push(['--gamut-tac', items[2]]);
+  if (!isOmitted(items[3])) set.push(['--gamut-bpc', items[3]]);
+  if (!isOmitted(items[4])) set.push(['--gamut-paper-sim', items[4]]);
+  const press = isOmitted(items[5]) ? 'fogra39' : items[5].trim().toLowerCase();
+  if (!PRESS_SET.has(press)) return { refuse: `"${items[5]}" is not a press profile (fogra39, uncoated, newsprint)` };
+  return { set, variants: press === 'fogra39' ? ['fogra39'] : [press], meta: { press } };
+}
+
+const SPECTRAL_ILL_ALIAS = { ledb1: 'led-b1', hps: 'sodium-hps' };
+const SPECTRAL_ILL_SET = new Set([...SPECTRAL_31_ILLUMINANT_IDS, 'ledb1', 'hps', 'kelvin', 'uv']);
+function gamutSpectral31(args) {
+  const items = cut(args, ',');
+  if (!items.length || items.length > 5) return { refuse: `${items.length} arguments, --gamut-spectral-31() takes 1 to 5` };
+  if (items.some((t) => !t)) return { refuse: 'an empty argument' };
+  const set = [['--gamut-in', items[0]]];
+  const rawIll = isOmitted(items[1]) ? 'd65' : items[1].trim().toLowerCase();
+  if (!SPECTRAL_ILL_SET.has(rawIll)) return { refuse: `"${items[1]}" is not a spectral illuminant (${[...SPECTRAL_31_ILLUMINANT_IDS, 'kelvin', 'uv'].join(', ')})` };
+  const illuminant = SPECTRAL_ILL_ALIAS[rawIll] ?? rawIll;
+  if (!isOmitted(items[2])) set.push(['--gamut-metamer-1', items[2]]);
+  if (!isOmitted(items[3])) set.push(['--gamut-metamer-2', items[3]]);
+  if (!isOmitted(items[4])) set.push(['--gamut-metamer-3', items[4]]);
+  return { set, variant: illuminant, hoistable: illuminant !== 'kelvin', meta: { illuminant } };
+}
+
 const hdr = part('hdr-color', '.gamut-hdr-color', '--gamut-out', colorHdr, { ambient: ['--gamut-headroom'], hoistable: false });
 const mixPartSpec = (read) => part('color-mix', '.gamut-color-mix', '--gamut-out', read, { hoistable: true, paintCls: '.gamut-color-mix.gamut-mix-paint' });
-const cmykArgs = ['c', 'm', 'y', 'k', 'alpha'].map((c) => [`--gamut-cmyk-${c}`, 'none']);
-const recArgs = ['r', 'g', 'b', 'alpha'].map((c) => [`--gamut-rec2100-${c}`, 'none']);
-const lutArgs = ['r', 'g', 'b'].map((c) => [`--gamut-lut-${c}`, 'none']);
-const relightVariants = Object.fromEntries([...RELIGHT_ILLS].map((id) => [id, `.gamut-relight-${id}`]));
-const cvdVariants = Object.fromEntries([...CVD_TYPES].map((id) => [id, `.gamut-cvd-sim-${id}`]));
-const adaptVariants = Object.fromEntries([
-  ...[...ADAPT_ILLS].map((id) => [`from-${id}`, `.gamut-adapt-from-${id}`]),
-  ...[...ADAPT_ILLS].map((id) => [`to-${id}`, `.gamut-adapt-to-${id}`]),
-]);
+const hdrToneVariants = {
+  ...Object.fromEntries(HDR_TONE_METHODS.map((m) => [`method-${m}`, `.gamut-hdr-${m}`])),
+  'target-srgb': '.gamut-hdr-target-srgb',
+  'target-display-p3': '.gamut-hdr-target-p3',
+  'target-rec2020': '.gamut-hdr-target-rec2020',
+};
+const vcSurroundWhiteVariants = {
+  ...Object.fromEntries([...VC_WHITE_SET].map((w) => [`white-${w}`, `.gamut-white-${w}`])),
+};
+const vcFullVariants = {
+  ...vcSurroundWhiteVariants,
+  ...Object.fromEntries([...VC_WHITE_SET].map((w) => [`to-${w}`, `.gamut-to-${w}`])),
+};
+const softProofVariants = {
+  fogra39: [],
+  uncoated: '.gamut-soft-proof.gamut-press-uncoated',
+  newsprint: '.gamut-soft-proof.gamut-press-newsprint',
+};
+const spectralVariants = {
+  d65: '.gamut-illuminant-d65',
+  a: '.gamut-illuminant-a',
+  d50: '.gamut-illuminant-d50',
+  fl2: '.gamut-illuminant-fl2',
+  fl11: '.gamut-illuminant-fl11',
+  'led-b1': '.gamut-illuminant-led-b1',
+  'sodium-hps': '.gamut-illuminant-sodium-hps',
+  kelvin: '.gamut-illuminant-kelvin',
+  uv: '.gamut-illuminant-uv',
+};
 
+// Parse a REGISTRY fn.args array into a positional() reader automatically (respecting `none`, `gate`, and `: default`).
+const ZERO_ARG_PARTS = new Set(['hct', 'okhsl', 'okhsv', 'device-cmyk', 'icc-cmyk', 'rec2100-pq', 'rec2100-hlg', 'rec2100-linear', 'jzazbz', 'jzczhz', 'ictcp', 'kelvin', 'hct-vc']);
+const TWO_ARG_PARTS = new Set(['color-equal']);
+function registryReader(entry) {
+  const fnName = `--gamut-${entry.part}`;
+  const minArgs = ZERO_ARG_PARTS.has(entry.part) ? 0 : TWO_ARG_PARTS.has(entry.part) ? 2 : 1;
+  const specs = entry.fn.args.map((raw, i) => {
+    const bare = raw.split(':')[0].trim();
+    const [prop, flag] = bare.split(/\s+/);
+    if (flag === 'gate' || flag === 'none') return [prop, flag];
+    if (i >= minArgs) return [prop, 'none'];
+    return prop;
+  });
+  return positional(fnName, specs, minArgs);
+}
+
+// Per-part behavioral overrides layered on top of REGISTRY metadata (custom parsers, modifier variants, ambient inputs).
+const REGISTRY_OVERRIDES = {
+  'screen-edge': { read: gamutScreenEdge, ambient: ['--gamut-target'], hoistable: false, targetVariants: true },
+  'palette-step': { custom: { out: '--gamut-out', read: paletteStep, ambient: [], hoistable: true } },
+  'color-equal': { hoistable: true, childReadback: true },
+  'readable-text': { read: readableText, hoistable: true },
+  'contrast-color': { hoistable: false },
+  'color-mix': { custom: mixPartSpec(gamutColorMix) },
+  'color-interpolate': { read: gamutColorInterpolate, hoistable: true },
+  okhsl: { ambient: ['--gamut-target'], hoistable: false },
+  'okhsl-from': { ambient: ['--gamut-target'], hoistable: false },
+  okhsv: { ambient: ['--gamut-target'], hoistable: false },
+  'hdr-color': { read: gamutHdrColor, hoistable: false },
+  'hdr-tone': { read: gamutHdrTone, hoistable: true, variants: hdrToneVariants },
+  zcam: { read: gamutZcam, hoistable: true, variants: vcSurroundWhiteVariants, dropIfOnVariant: true },
+  'hk-match': { ambient: ['--gamut-surround', '--gamut-white', '--gamut-hdr-la'], hoistable: false },
+  'cam16-vc': { read: gamutCam16Vc, hoistable: true, variants: vcFullVariants, dropIfOnVariant: true },
+  'hct-vc': { read: gamutHctVc, hoistable: true, variants: vcSurroundWhiteVariants, dropIfOnVariant: true },
+  'cam16-fit': { ambient: ['--gamut-target'], hoistable: false },
+  'cvd-sim': { read: gamutCvdSim, hoistable: true },
+  adapt: { read: gamutAdapt, hoistable: true },
+  'delta-e': { read: gamutDeltaE, hoistable: true, outs: ['--gamut-de2000', '--gamut-deok', '--gamut-de76'], childReadback: true },
+  'contrast-score': { read: gamutContrastScore, hoistable: true, outs: ['--gamut-wcag', '--gamut-apca'], childReadback: true },
+  'soft-proof': { read: gamutSoftProof, hoistable: true, variants: softProofVariants },
+  'spectral-31': { read: gamutSpectral31, ambient: ['--gamut-kelvin'], hoistable: true, variants: spectralVariants },
+};
+
+// Build FUNCTIONS data-driven from REGISTRY (every fn part + fit-screen + fit-gradient + 5 CSS Color 5/6/HDR drafts).
 export const FUNCTIONS = {
   'contrast-color': part('contrast-color', '.gamut-contrast-color', '--gamut-text', contrastColor, { hoistable: false }),
   'color-mix': mixPartSpec(colorMix),
@@ -999,47 +1218,32 @@ export const FUNCTIONS = {
   'color-hdr': hdr, 'hdr-color': hdr,
   '--gamut-fit-screen': { out: '--gamut-out', read: fitScreen, ambient: [], hoistable: true },
   '--gamut-fit-gradient': { out: '--gamut-out', read: fitGradient, ambient: [], hoistable: true },
-  '--gamut-screen-edge': part('screen-edge', '.gamut-screen-edge', '--gamut-out', gamutScreenEdge, { ambient: ['--gamut-target'], hoistable: false, targetVariants: true }),
-  '--gamut-palette-step': { out: '--gamut-out', read: paletteStep, ambient: [], hoistable: true },
-  '--gamut-hct': part('hct', '.gamut-hct', '--gamut-out', positional('--gamut-hct', [['--gamut-hct-h', 'none'], ['--gamut-hct-c', 'none'], ['--gamut-hct-t', 'none']], 0), { hoistable: true }),
-  '--gamut-alpha': part('alpha', '.gamut-alpha', '--gamut-out', positional('--gamut-alpha', ['--gamut-in', ['--gamut-alpha-value', 'none']], 1), { hoistable: true }),
-  '--gamut-color-equal': part('color-equal', '.gamut-color-equal', '--gamut-equal', positional('--gamut-color-equal', ['--gamut-equal-a', '--gamut-equal-b'], 2), { hoistable: true, childReadback: true }),
-  '--gamut-delta-e': part('delta-e', '.gamut-delta-e', '--gamut-de2000', gamutDeltaE, { hoistable: true, outs: ['--gamut-de2000', '--gamut-deok', '--gamut-de76'], childReadback: true }),
-  '--gamut-contrast-score': part('contrast-score', '.gamut-contrast-score', '--gamut-wcag', gamutContrastScore, { hoistable: true, outs: ['--gamut-wcag', '--gamut-apca'], childReadback: true }),
-  '--gamut-cvd-sim': part('cvd-sim', '.gamut-cvd-sim', '--gamut-out', gamutCvdSim, { hoistable: true, variants: cvdVariants }),
-  '--gamut-adapt': part('adapt', '.gamut-adapt', '--gamut-out', gamutAdapt, { hoistable: true, variants: adaptVariants }),
-  '--gamut-readable-text': part('readable-text', '.gamut-readable-text', '--gamut-text', readableText, { hoistable: true }),
-  '--gamut-contrast-color': part('contrast-color', '.gamut-contrast-color', '--gamut-text', positional('--gamut-contrast-color', ['--gamut-bg', ['--gamut-ratio', 'none'], ...Array.from({ length: 6 }, (_, i) => [`--gamut-try-${i + 1}`, 'none'])], 1), { hoistable: false }),
-  '--gamut-color-mix': mixPartSpec(gamutColorMix),
-  '--gamut-color-interpolate': part('color-interpolate', '.gamut-color-interpolate', '--gamut-out', gamutColorInterpolate, { hoistable: true }),
-  '--gamut-color-layers': part('color-layers', '.gamut-color-layers', '--gamut-out', positional('--gamut-color-layers', Array.from({ length: 6 }, (_, i) => [`--gamut-layer-${i + 1}`, 'none']), 1), { hoistable: true }),
-  '--gamut-okhsl': part('okhsl', '.gamut-okhsl', '--gamut-out', positional('--gamut-okhsl', [['--gamut-okhsl-h', 'none'], ['--gamut-okhsl-s', 'none'], ['--gamut-okhsl-l', 'none']], 0), { ambient: ['--gamut-target'], hoistable: false }),
-  '--gamut-okhsl-from': part('okhsl-from', '.gamut-okhsl-from', '--gamut-out', positional('--gamut-okhsl-from', [['--gamut-in', 'gate'], ['--gamut-okhsl-s', 'none'], ['--gamut-okhsl-l', 'none']], 1), { ambient: ['--gamut-target'], hoistable: false }),
-  '--gamut-okhsv': part('okhsv', '.gamut-okhsv', '--gamut-out', positional('--gamut-okhsv', [['--gamut-okhsv-h', 'none'], ['--gamut-okhsv-s', 'none'], ['--gamut-okhsv-v', 'none']], 0), { ambient: ['--gamut-target'], hoistable: false }),
-  '--gamut-device-cmyk': part('device-cmyk', '.gamut-device-cmyk', '--gamut-out', positional('--gamut-device-cmyk', cmykArgs, 0), { hoistable: true }),
-  '--gamut-icc-cmyk': part('icc-cmyk', '.gamut-icc-cmyk', '--gamut-out', positional('--gamut-icc-cmyk', cmykArgs, 0), { hoistable: true }),
-  '--gamut-rec2100-pq': part('rec2100-pq', '.gamut-rec2100-pq', '--gamut-out', positional('--gamut-rec2100-pq', recArgs, 0), { hoistable: true }),
-  '--gamut-rec2100-hlg': part('rec2100-hlg', '.gamut-rec2100-hlg', '--gamut-out', positional('--gamut-rec2100-hlg', recArgs, 0), { hoistable: true }),
-  '--gamut-rec2100-linear': part('rec2100-linear', '.gamut-rec2100-linear', '--gamut-out', positional('--gamut-rec2100-linear', recArgs, 0), { hoistable: true }),
-  '--gamut-jzazbz': part('jzazbz', '.gamut-jzazbz', '--gamut-out', positional('--gamut-jzazbz', ['jz', 'az', 'bz', 'alpha'].map((c) => [`--gamut-jzazbz-${c}`, 'none']), 0), { hoistable: true }),
-  '--gamut-jzczhz': part('jzczhz', '.gamut-jzczhz', '--gamut-out', positional('--gamut-jzczhz', ['jz', 'cz', 'hz', 'alpha'].map((c) => [`--gamut-jzczhz-${c}`, 'none']), 0), { hoistable: true }),
-  '--gamut-ictcp': part('ictcp', '.gamut-ictcp', '--gamut-out', positional('--gamut-ictcp', ['i', 'ct', 'cp', 'alpha'].map((c) => [`--gamut-ictcp-${c}`, 'none']), 0), { hoistable: true }),
-  '--gamut-hdr-color': part('hdr-color', '.gamut-hdr-color', '--gamut-out', gamutHdrColor, { hoistable: false }),
-  '--gamut-bt2390-pq': part('bt2390-pq', '.gamut-bt2390-pq', '--gamut-pq-out', positional('--gamut-bt2390-pq', ['--gamut-pq-signal', ['--gamut-pq-master', 'none'], ['--gamut-pq-display', 'none'], ['--gamut-pq-master-black', 'none'], ['--gamut-pq-display-black', 'none']], 1), { hoistable: true }),
-  '--gamut-minde-3d': part('minde-3d', '.gamut-minde-3d', '--gamut-out', positional('--gamut-minde-3d', ['--gamut-in', ['--gamut-wl', 'none']], 1), { hoistable: true }),
-  '--gamut-ciede2000-fit': part('ciede2000-fit', '.gamut-ciede2000-fit', '--gamut-out', positional('--gamut-ciede2000-fit', ['--gamut-in'], 1), { hoistable: true }),
-  '--gamut-cam16-fit': part('cam16-fit', '.gamut-cam16-fit', '--gamut-out', positional('--gamut-cam16-fit', ['--gamut-in'], 1), { ambient: ['--gamut-target'], hoistable: false }),
-  '--gamut-apca-text': part('apca-text', '.gamut-apca-text', '--gamut-text', positional('--gamut-apca-text', ['--gamut-bg', ['--gamut-fg', 'none'], ['--gamut-lc', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true }),
-  '--gamut-wcag-cvd': part('wcag-cvd', '.gamut-wcag-cvd', '--gamut-text', positional('--gamut-wcag-cvd', ['--gamut-bg', ['--gamut-fg', 'none'], ['--gamut-ratio', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true }),
-  '--gamut-brand-repair': part('brand-repair', '.gamut-brand-repair', '--gamut-out', positional('--gamut-brand-repair', ['--gamut-in', ['--gamut-bg', 'none'], ['--gamut-peer', 'none'], ['--gamut-lc', 'none'], ['--gamut-sep', 'none'], ['--gamut-severity', 'none']], 1), { hoistable: true, drop: ['--gamut-dl', '--gamut-dh'] }),
-  '--gamut-paint-unmix': part('paint-unmix', '.gamut-paint-unmix', '--gamut-out', positional('--gamut-paint-unmix', ['--gamut-in', ['--gamut-p1', 'none'], ['--gamut-p2', 'none'], ['--gamut-p3', 'none'], ['--gamut-p4', 'none']], 1), { hoistable: true, drop: ['--gamut-w1', '--gamut-w2', '--gamut-w3', '--gamut-w4'] }),
-  '--gamut-spectral-mix': part('spectral-mix', '.gamut-spectral-mix', '--gamut-out', positional('--gamut-spectral-mix', ['--gamut-pigment-1', ['--gamut-pigment-2', 'none'], ['--gamut-weight-1', 'none'], ['--gamut-weight-2', 'none']], 1), { hoistable: true }),
-  '--gamut-lut-filmic': part('lut-filmic', '.gamut-lut-filmic', '--gamut-out', positional('--gamut-lut-filmic', ['--gamut-in'], 1), { hoistable: true }),
-  '--gamut-lut-cine': part('lut-cine', '.gamut-lut-cine', '--gamut-out', positional('--gamut-lut-cine', ['--gamut-in'], 1), { hoistable: true }),
-  '--gamut-lut-kodak': part('lut-kodak', '.gamut-lut-kodak', '--gamut-out', positional('--gamut-lut-kodak', ['--gamut-in'], 1), { hoistable: true }),
-  '--gamut-relight': part('relight', '.gamut-relight', '--gamut-out', gamutRelight, { hoistable: true, variants: relightVariants }),
-  '--gamut-kelvin': part('kelvin', '.gamut-kelvin', '--gamut-out', positional('--gamut-kelvin', [['--gamut-temp', 'none'], ['--gamut-duv', 'none']], 0), { hoistable: true }),
 };
+for (const entry of REGISTRY) {
+  if (!entry.fn) continue;
+  const ov = REGISTRY_OVERRIDES[entry.part] ?? {};
+  const fnName = `--gamut-${entry.part}`;
+  if (ov.custom) {
+    FUNCTIONS[fnName] = ov.custom;
+    continue;
+  }
+  FUNCTIONS[fnName] = part(
+    entry.part,
+    `.gamut-${entry.part}`,
+    entry.fn.out ?? '--gamut-out',
+    ov.read ?? registryReader(entry),
+    {
+      ambient: ov.ambient ?? [],
+      hoistable: ov.hoistable ?? true,
+      variants: ov.variants ?? null,
+      targetVariants: ov.targetVariants ?? false,
+      drop: ov.drop ?? entry.fn.drop ?? [],
+      childReadback: ov.childReadback ?? false,
+      outs: ov.outs ?? null,
+      dropIfOnVariant: ov.dropIfOnVariant ?? false,
+    },
+  );
+}
 const IF_COND = IF_SUPPORTS.replace(/^@supports\s+/, '');
 const CALL = new RegExp(`(?<![\\w-])(${Object.keys(FUNCTIONS).sort((a, b) => b.length - a.length).join('|')})\\(`, 'gi');
 const named = (text, k, keep) => text.replace(/--gamut-[a-zA-Z0-9_-]+/g, (n) => (keep.includes(n) ? n : `${n}_${k}`));
@@ -1126,7 +1330,6 @@ function selectPartSlice(f, got) {
   const otherOuts = new Set((f.outs ?? [outProp]).filter((o) => o !== outProp));
   const { decls: baseDecls, paintDecls, variantDecls, variantAt, atRules: rawAtRules, childByOut = {}, childAllEngines = false, props: rawReg } = f.text;
   const { childBase = [], childAt = [] } = childByOut[outProp] ?? {};
-  const reg = otherOuts.size ? rawReg.filter((p) => !otherOuts.has(p.match(/^@property\s+(--[\w-]+)/)?.[1])) : rawReg;
   let decls = got.variant === 'paint' && paintDecls ? paintDecls
     : got.variants?.length ? [...baseDecls, ...got.variants.flatMap((v) => variantDecls?.[v] ?? [])]
     : got.variant && variantDecls?.[got.variant] ? [...baseDecls, ...variantDecls[got.variant]] : baseDecls;
@@ -1134,9 +1337,11 @@ function selectPartSlice(f, got) {
   let atRules = otherOuts.size
     ? rawAtRules.map((a) => ({ chain: a.chain, decls: a.decls.filter(([p]) => !otherOuts.has(p)) })).filter((a) => a.decls.length)
     : rawAtRules;
-  if ((got.variant && variantDecls?.[got.variant]) || got.variants?.length) {
-    // Explicit preset (e.g. --gamut-relight(c, d50), --gamut-adapt(c, d65, a)): drop ambient @container queries
-    atRules = atRules.filter((a) => !a.chain.some(([n]) => n === 'container'));
+  const hasExplicitVariant = (got.variant && got.variant !== 'paint' && (variantDecls?.[got.variant] !== undefined || got.variant === 'fogra39')) || Boolean(got.variants?.length);
+  if (hasExplicitVariant) {
+    // Explicit preset (e.g. --gamut-hdr-tone(c, aces), --gamut-zcam(..., dim, ..., d50), --gamut-soft-proof(..., uncoated)):
+    // drop ambient @container queries (and Chrome inline if() VC switches when dropIfOnVariant is set).
+    atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p))));
   } else if (got.targetVariant) {
     // Explicit target (e.g. --gamut-screen-edge(c, 0.8, display-p3)): drop @media/@container target switches and apply target's rules
     atRules = [
@@ -1144,6 +1349,22 @@ function selectPartSlice(f, got) {
       ...(variantAt?.[got.targetVariant] ?? []),
     ];
   }
+  // Collect custom properties actually referenced by this slice so multi-class parts emit zero dead @property rules.
+  const used = new Set([outProp]);
+  const scan = (s) => { for (const m of s.matchAll(/--gamut-[a-zA-Z0-9_-]+/g)) used.add(m[0]); };
+  for (const [p, v] of decls) { used.add(p); scan(v); }
+  for (const a of atRules) {
+    for (const [, pr] of a.chain) scan(pr);
+    for (const [p, v] of a.decls) { used.add(p); scan(v); }
+  }
+  for (const [p, v] of childBase) { used.add(p); scan(v); }
+  for (const a of childAt) {
+    for (const [, pr] of a.chain) scan(pr);
+    for (const [p, v] of a.decls) { used.add(p); scan(v); }
+  }
+  const reg = rawReg
+    .filter((entry) => !otherOuts.has(entry.name) && used.has(entry.name) && !(got.targetVariant && entry.mediaGamut))
+    .map((entry) => entry.text);
   return { outProp, reg, decls, atRules, childBase, childAt, childAllEngines };
 }
 
@@ -1171,7 +1392,20 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     return { rep: `var(${outVar})` };
   }
   if (childBase.length || childAt.length) {
-    return { refuse: `${where}: ${name}() with dynamic element-dependent arguments requires CSS if() or hoisting; use static inputs or the .gamut-${name.slice(8)} class with a child element for WebKit/Firefox` };
+    const fullSel = resolveFullSelector(d.parent);
+    if (fullSel.includes('&')) {
+      return { refuse: `${where}: ${name}() with dynamic element-dependent arguments requires CSS if() or hoisting; use static inputs or the .gamut-${name.slice(8)} class with a child element for WebKit/Firefox` };
+    }
+    const k = `s${++st.sid}`;
+    const pDecls = [...got.set.map(([p, v]) => `${p}_${k}: ${v};`), ...decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`)];
+    const pAt = atRules.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) }));
+    const cDecls = childBase.map(([p, v]) => [named(p, k, ambient), named(v, k, ambient)]);
+    const cAt = childAt.map((a) => ({ chain: mapChain(a.chain, k), decls: a.decls.map(([p, v]) => `${named(p, k, ambient)}: ${named(v, k, ambient)};`) }));
+    st.add.push(...cDecls);
+    if (cAt.length) st.pendingLocalAt.push(...cAt);
+    st.pendingLocalParent.push({ parentSel: `:where(:has(> ${fullSel}))`, pDecls, pAt });
+    st.props.push(...reg.map((p) => named(p, k, ambient)));
+    return { rep: `var(${outProp}_${k})` };
   }
   const k = `s${++st.sid}`;
   st.add.push(...got.set.map(([p, v]) => [`${p}_${k}`, v]), ...decls.map(([p, v]) => [named(p, k, ambient), named(v, k, ambient)]));
@@ -1214,6 +1448,10 @@ function commitDeclState(ctx, d, st) {
   if (st.pendingLocalAt.length) {
     if (!ctx.localAt.has(d.parent)) ctx.localAt.set(d.parent, new Map());
     pushAt(ctx.localAt.get(d.parent), st.pendingLocalAt);
+  }
+  if (st.pendingLocalParent.length) {
+    if (!ctx.localParent.has(d.parent)) ctx.localParent.set(d.parent, []);
+    ctx.localParent.get(d.parent).push(...st.pendingLocalParent);
   }
   d.value = st.value; ctx.head.push(...st.props); ctx.slotId = st.sid; ctx.calls += st.dCalls; ctx.deduped += st.dDeduped;
   for (const [name, c] of Object.entries(st.count)) ctx.by[name] = (ctx.by[name] ?? 0) + c;
@@ -1864,27 +2102,12 @@ const HCT_ENV = (() => {
   const PLANES = Array.from({ length: 255 }, (_, i) => { const v = (i + 0.5) / 255; return 100 * (v <= 0.040449936 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); });
   return { K: S2X[1], yFromL, n, z, c, nbb, aw, SD, LIN, PLANES };
 })();
-function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
-  if (stepStr === undefined && toneStr === undefined) return null; // sibling-index() is DOM-dependent
-  const col = parseStaticColor(colorStr);
-  if (!col) return null;
-  const sc = scaleStr === undefined ? 1 : NUMBER.test(scaleStr) ? parseFloat(scaleStr) : NaN;
-  const tVal = toneStr !== undefined
-    ? (NUMBER.test(toneStr) ? parseFloat(toneStr) : NaN)
-    : (NUMBER.test(stepStr) ? 95 - 85 * clamp01(parseFloat(stepStr)) : NaN);
-  if (!Number.isFinite(sc) || !Number.isFinite(tVal)) return null;
+const solveHctSrgb8 = (hue, chroma, tc) => {
   const { K, yFromL, n, z, c, nbb, aw, SD, LIN, PLANES } = HCT_ENV;
   const adapt = (x) => { const af = Math.abs(x) ** 0.42; return (Math.sign(x) * 400 * af) / (af + 27.13); };
   const unadapt = (x) => Math.sign(x) * Math.max(0, (27.13 * Math.abs(x)) / (400 - Math.abs(x))) ** (1 / 0.42);
   const delin = (x) => { const v = x / 100; return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055); };
   const toInt = (lin) => lin.map((x) => Math.min(255, Math.max(0, Math.round(delin(x)))));
-  const rgbLin = mv3(M_XYZ65_SRGB, col.xyz65);
-  const [rA, gA, bA] = mv3(SD, rgbLin.map((x) => x * 100)).map(adapt);
-  const ca = (11 * rA - 12 * gA + bA) / 11, cb = (rA + gA - 2 * bA) / 9, u = (20 * rA + 20 * gA + 21 * bA) / 20, p2 = (40 * rA + 20 * gA + bA) / 20;
-  const deg = (Math.atan2(cb, ca) * 180) / Math.PI, hue = deg < 0 ? deg + 360 : deg >= 360 ? deg - 360 : deg;
-  const J = 100 * ((p2 * nbb) / aw) ** (c * z), hp = hue < 20.14 ? hue + 360 : hue;
-  const ct = ((50000 / 13) * 0.25 * (Math.cos((hp * Math.PI) / 180 + 2) + 3.8) * nbb * Math.hypot(ca, cb)) / (u + 0.305);
-  const chroma = Math.max(0, ct ** 0.9 * (1.64 - 0.29 ** n) ** 0.73 * Math.sqrt(Math.max(0, J) / 100) * sc);
   const hueOf = (lin) => { const [x, y, w] = mv3(SD, lin).map(adapt); return Math.atan2((x + y - 2 * w) / 9, (11 * x - 12 * y + w) / 11); };
   const sanitize = (x) => (x + Math.PI * 8) % (Math.PI * 2);
   const cyclic = (a, b, q) => sanitize(b - a) < sanitize(q - a);
@@ -1933,19 +2156,472 @@ function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
     }
     return toInt(bisectToLimit(y, h));
   };
-  const tc = Math.max(0, Math.min(100, tVal));
-  const out8 = Math.abs(tc - 99) < 1e-4 && hue >= 105 && hue < 125
+  const clT = Math.max(0, Math.min(100, tc));
+  return Math.abs(clT - 99) < 1e-4 && hue >= 105 && hue < 125
     ? (() => { const a = solveTone(98), b = solveTone(100); return a.map((v, k) => Math.round((v + b[k]) / 2)); })()
-    : solveTone(tc);
-  return fmtColor('srgb', out8.map((v) => v / 255));
+    : solveTone(clT);
+};
+function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
+  if (stepStr === undefined && toneStr === undefined) return null; // sibling-index() is DOM-dependent
+  const col = parseStaticColor(colorStr);
+  if (!col) return null;
+  const sc = scaleStr === undefined ? 1 : NUMBER.test(scaleStr) ? parseFloat(scaleStr) : NaN;
+  const tVal = toneStr !== undefined
+    ? (NUMBER.test(toneStr) ? parseFloat(toneStr) : NaN)
+    : (NUMBER.test(stepStr) ? 95 - 85 * clamp01(parseFloat(stepStr)) : NaN);
+  if (!Number.isFinite(sc) || !Number.isFinite(tVal)) return null;
+  const { n, z, c, nbb, aw, SD } = HCT_ENV;
+  const adapt = (x) => { const af = Math.abs(x) ** 0.42; return (Math.sign(x) * 400 * af) / (af + 27.13); };
+  const rgbLin = mv3(M_XYZ65_SRGB, col.xyz65);
+  const [rA, gA, bA] = mv3(SD, rgbLin.map((x) => x * 100)).map(adapt);
+  const ca = (11 * rA - 12 * gA + bA) / 11, cb = (rA + gA - 2 * bA) / 9, u = (20 * rA + 20 * gA + 21 * bA) / 20, p2 = (40 * rA + 20 * gA + bA) / 20;
+  const deg = (Math.atan2(cb, ca) * 180) / Math.PI, hue = deg < 0 ? deg + 360 : deg >= 360 ? deg - 360 : deg;
+  const J = 100 * ((p2 * nbb) / aw) ** (c * z), hp = hue < 20.14 ? hue + 360 : hue;
+  const ct = ((50000 / 13) * 0.25 * (Math.cos((hp * Math.PI) / 180 + 2) + 3.8) * nbb * Math.hypot(ca, cb)) / (u + 0.305);
+  const chroma = Math.max(0, ct ** 0.9 * (1.64 - 0.29 ** n) ** 0.73 * Math.sqrt(Math.max(0, J) / 100) * sc);
+  return fmtColor('srgb', solveHctSrgb8(hue, chroma, tVal).map((v) => v / 255));
+}
+
+// --- Static evaluators for all remaining gamutant parts (zero runtime CSS) -----------------------------------------
+const parseStaticNum = (s, def) => (s === undefined ? def : NUMBER.test(s) ? parseFloat(s) : NaN);
+const parseStaticUnit = (s, def, pctScale = 1) => {
+  if (s === undefined) return def;
+  const t = s.trim().toLowerCase();
+  if (t === 'none') return 0;
+  if (PERCENT.test(t)) return (parseFloat(t) / 100) * pctScale;
+  return NUMBER.test(t) ? parseFloat(t) : NaN;
+};
+const xyz65ToTargetLin = (xyz, target) => mv3(M_XYZ_SPACE[target], target === 'prophoto-rgb' ? mv3(M_D65_D50, xyz) : xyz);
+const targetLinToXyz65 = (lin, target) => {
+  if (target === 'srgb' || target === 'srgb-linear') return mv3(M_SRGB_XYZ65, lin);
+  const xyz = mv3(M_SPACE_XYZ[target === 'display-p3-linear' ? 'display-p3' : target], lin);
+  return target === 'prophoto-rgb' ? mv3(M_D50_D65, xyz) : xyz;
+};
+const inUnitCube = (v, eps = 0) => v[0] >= -eps && v[0] <= 1 + eps && v[1] >= -eps && v[1] <= 1 + eps && v[2] >= -eps && v[2] <= 1 + eps;
+
+function targetCuspAtHue(target, hueRad) {
+  // Exact gamut cusp on the 6 saturated edges of target's linear RGB cube matching OKLab hue.
+  const edges = [
+    (t) => [1, t, 0], (t) => [1 - t, 1, 0], (t) => [0, 1, t],
+    (t) => [0, 1 - t, 1], (t) => [t, 0, 1], (t) => [1, 0, 1 - t],
+  ];
+  const ca = Math.cos(hueRad), sa = Math.sin(hueRad);
+  const sinDiff = (lin) => {
+    const [, a, b] = xyz65ToOklab(targetLinToXyz65(lin, target));
+    return ca * b - sa * a;
+  };
+  for (const edge of edges) {
+    const f0 = sinDiff(edge(0)), f1 = sinDiff(edge(1));
+    const [L0, a0, b0] = xyz65ToOklab(targetLinToXyz65(edge(0.5), target));
+    if (f0 * f1 <= 0 && (ca * a0 + sa * b0) > -0.1) {
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 40; i++) {
+        const m = (lo + hi) / 2;
+        if (f0 * sinDiff(edge(m)) <= 0) hi = m; else lo = m;
+      }
+      const [Lc, ac, bc] = xyz65ToOklab(targetLinToXyz65(edge((lo + hi) / 2), target));
+      if (ca * ac + sa * bc > 0) return [Lc, Math.hypot(ac, bc)];
+    }
+  }
+  return okCusp(ca, sa);
+}
+
+function staticFitGamutAdaptive(xyz65, alpha, target) {
+  const lin0 = xyz65ToTargetLin(xyz65, target);
+  if (inUnitCube(lin0, 1e-6)) return fmtColor(target, lin0.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), alpha);
+  const [L, a, b] = xyz65ToOklab(xyz65);
+  if (L >= 1) return fmtColor(target, [1, 1, 1], alpha);
+  if (L <= 0) return fmtColor(target, [0, 0, 0], alpha);
+  const C = Math.hypot(a, b);
+  if (C < 1e-7) return fmtColor(target, xyz65ToTarget(oklabToXyz65([L, 0, 0]), target).map(clamp01), alpha);
+  const [Lc] = targetCuspAtHue(target, Math.atan2(b, a));
+  const Ld = L - Lc, k = 2 * (L > Lc ? 1 - Lc : Lc);
+  const e1 = 0.5 * k + Math.abs(Ld) + (0.05 * C) / k;
+  const L0 = Lc + (k * Ld) / (e1 + Math.sqrt(Math.max(0, e1 * e1 - 2 * k * Math.abs(Ld))));
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 50; i++) {
+    const t = (lo + hi) / 2;
+    const p = oklabToXyz65([L0 + t * (L - L0), t * a, t * b]);
+    if (inUnitCube(xyz65ToTargetLin(p, target))) lo = t; else hi = t;
+  }
+  const lin = xyz65ToTargetLin(oklabToXyz65([L0 + lo * (L - L0), lo * a, lo * b]), target).map(clamp01);
+  return fmtColor(target, lin.map(TRANSFER[target].fromLin), alpha);
+}
+
+function staticFitGamutRayTrace(xyz65, alpha, target) {
+  const lin0 = xyz65ToTargetLin(xyz65, target);
+  if (inUnitCube(lin0, 2e-5)) return fmtColor(target, lin0.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), alpha);
+  const [L, a, b] = xyz65ToOklab(xyz65);
+  if (L >= 1) return fmtColor(target, [1, 1, 1], alpha);
+  if (L <= 0) return fmtColor(target, [0, 0, 0], alpha);
+  const H = Math.atan2(b, a);
+  const toLin = (c) => xyz65ToTargetLin(oklabToXyz65([L, c * Math.cos(H), c * Math.sin(H)]), target);
+  const cast = (start, end) => {
+    let tnear = -Infinity, tfar = Infinity;
+    const dir = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      const s = start[i], d = end[i] - s; dir[i] = d;
+      if (Math.abs(d) > 1e-12) {
+        const t1 = -s / d, t2 = (1 - s) / d;
+        tnear = Math.max(Math.min(t1, t2), tnear);
+        tfar = Math.min(Math.max(t1, t2), tfar);
+      } else if (s < 0 || s > 1) return null;
+    }
+    if (tnear > tfar || tfar < 0) return null;
+    if (tnear < 0) tnear = tfar;
+    return Number.isFinite(tnear) ? start.map((s, i) => s + dir[i] * tnear) : null;
+  };
+  let anchor = toLin(0), rgb = lin0, last = rgb;
+  for (let i = 0; i < 4; i++) {
+    if (i > 0) {
+      const [, ra, rb] = xyz65ToOklab(targetLinToXyz65(rgb, target));
+      rgb = toLin(Math.hypot(ra, rb));
+    }
+    const hit = cast(anchor, rgb);
+    if (!hit) { rgb = last; break; }
+    if (i > 0 && rgb.every((v) => v > 1e-6 && v < 1 - 1e-6)) anchor = rgb;
+    rgb = hit; last = rgb;
+  }
+  return fmtColor(target, rgb.map((v) => TRANSFER[target].fromLin(clamp01(v))), alpha);
+}
+
+function staticFitGamutEdgeSeeker(xyz65, alpha, target) {
+  const lin0 = xyz65ToTargetLin(xyz65, target);
+  if (inUnitCube(lin0, 2e-5)) return fmtColor(target, lin0.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), alpha);
+  const [L, a, b] = xyz65ToOklab(xyz65);
+  if (L >= 1) return fmtColor(target, [1, 1, 1], alpha);
+  if (L <= 0) return fmtColor(target, [0, 0, 0], alpha);
+  const C = Math.hypot(a, b);
+  if (C < 1e-7) return fmtColor(target, xyz65ToTarget(oklabToXyz65([L, 0, 0]), target).map(clamp01), alpha);
+  const ua = a / C, ub = b / C;
+  let lo = 0, hi = C;
+  for (let i = 0; i < 55; i++) {
+    const m = (lo + hi) / 2;
+    if (inUnitCube(xyz65ToTargetLin(oklabToXyz65([L, m * ua, m * ub]), target))) lo = m; else hi = m;
+  }
+  const lin = xyz65ToTargetLin(oklabToXyz65([L, lo * ua, lo * ub]), target).map(clamp01);
+  return fmtColor(target, lin.map(TRANSFER[target].fromLin), alpha);
+}
+
+function staticScreenEdge(col, relVal, target) {
+  const lch = col.space === 'oklch'
+    ? { coords: [...col.coords], alpha: col.alpha, none: [...col.none] }
+    : colorToSpace(col, 'oklch');
+  const L = lch.coords[0];
+  if (L >= 1) return fmtColor(target, [1, 1, 1], col.alpha);
+  if (L <= 0) return fmtColor(target, [0, 0, 0], col.alpha);
+  const hRad = (lch.coords[2] * Math.PI) / 180, ca = Math.cos(hRad), sa = Math.sin(hRad);
+  const ok = (c) => inUnitCube(xyz65ToTargetLin(oklabToXyz65([L, c * ca, c * sa]), target));
+  const top = target === 'prophoto-rgb' ? 1.8 : 0.7;
+  const exits = [];
+  for (let c = 0.002, was = true; c <= top + 0.002; c += 0.002) {
+    const is = ok(c);
+    if (was && !is) {
+      let lo = c - 0.002, hi = c;
+      for (let i = 0; i < 45; i++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
+      exits.push(lo);
+    }
+    was = is;
+  }
+  const cEdge = (exits.length ? exits[exits.length - 1] : top) * Math.max(0, relVal);
+  const lin = xyz65ToTargetLin(oklabToXyz65([L, cEdge * ca, cEdge * sa]), target).map(clamp01);
+  return fmtColor(target, lin.map(TRANSFER[target].fromLin), col.alpha);
+}
+
+function staticOkhslFrom(col, sArg, lArg) {
+  const [L0, a0, b0] = xyz65ToOklab(col.xyz65);
+  const C0 = Math.hypot(a0, b0);
+  const aU = C0 > 1e-4 ? a0 / C0 : 1, bU = C0 > 1e-4 ? b0 / C0 : 0;
+  const getCs = (L) => {
+    const [Lc, Cc] = okCusp(aU, bU);
+    let Cmax;
+    if (-(Lc - L) <= 0) Cmax = (Cc * L) / Lc;
+    else {
+      const t = (Cc * (L - 1)) / (Lc - 1);
+      const kl = 0.3963377774 * aU + 0.2158037573 * bU, km = -0.1055613458 * aU - 0.0638541728 * bU, ks = -0.0894841775 * aU - 1.2914855480 * bU;
+      const [l_, m_, s_] = [L + t * kl, L + t * km, L + t * ks], cc = [l_ ** 3, m_ ** 3, s_ ** 3];
+      const d1 = [3 * kl * l_ * l_, 3 * km * m_ * m_, 3 * ks * s_ * s_], d2 = [6 * kl * kl * l_, 6 * km * km * m_, 6 * ks * ks * s_];
+      const steps = OK_RGB.map((w) => {
+        const r = w[0] * cc[0] + w[1] * cc[1] + w[2] * cc[2] - 1, r1 = w[0] * d1[0] + w[1] * d1[1] + w[2] * d1[2], r2 = w[0] * d2[0] + w[1] * d2[1] + w[2] * d2[2];
+        const u = r1 / (r1 * r1 - 0.5 * r * r2); return u >= 0 ? -r * u : Number.MAX_VALUE;
+      });
+      Cmax = t + Math.min(...steps);
+    }
+    const Smax = Cc / Lc, Tmax = Cc / (1 - Lc), k = Cmax / Math.min(L * Smax, (1 - L) * Tmax);
+    const Sm = 0.11516993 + 1 / (7.44778970 + 4.15901240 * bU + aU * (-2.19557347 + 1.75198401 * bU + aU * (-2.13704948 - 10.02301043 * bU + aU * (-4.24894561 + 5.38770819 * bU + 4.69891013 * aU))));
+    const Tm = 0.11239642 + 1 / (1.61320320 - 0.68124379 * bU + aU * (0.40370612 + 0.90148123 * bU + aU * (-0.27087943 + 0.61223990 * bU + aU * (0.00299215 - 0.45399568 * bU - 0.14661872 * aU))));
+    const Ca = L * Sm, Cb = (1 - L) * Tm;
+    const Cmid = 0.9 * k * Math.sqrt(Math.sqrt(1 / (1 / Ca ** 4 + 1 / Cb ** 4)));
+    const C_0 = Math.sqrt(1 / (1 / (L * 0.4) ** 2 + 1 / ((1 - L) * 0.8) ** 2));
+    return [C_0, Cmid, Cmax];
+  };
+  let sOwn = 0;
+  if (C0 > 1e-4 && L0 > 1e-4 && L0 < 1 - 1e-4) {
+    const [C_0, Cmid, Cmax] = getCs(L0);
+    if (C0 < Cmid) {
+      const k1 = 0.8 * C_0, k2 = 1 - k1 / Cmid;
+      sOwn = 0.8 * (C0 / (k1 + k2 * C0));
+    } else {
+      const k0 = Cmid, k1 = (0.2 * Cmid * Cmid * 1.25 * 1.25) / C_0, k2 = 1 - k1 / (Cmax - Cmid);
+      sOwn = 0.8 + 0.2 * ((C0 - k0) / (k1 + k2 * (C0 - k0)));
+    }
+  }
+  const L = lArg !== undefined ? okToeInv(clamp01(lArg)) : L0;
+  const s = sArg !== undefined ? clamp01(sArg) : sOwn;
+  if (L >= 1 - 1e-6) return fmtColor('oklab', [1, 0, 0], col.alpha);
+  if (L <= 1e-6) return fmtColor('oklab', [0, 0, 0], col.alpha);
+  const [C_0, Cmid, Cmax] = getCs(L);
+  let C;
+  if (s < 0.8) { const t = 1.25 * s, k1 = 0.8 * C_0, k2 = 1 - k1 / Cmid; C = (t * k1) / (1 - k2 * t); }
+  else { const t = (s - 0.8) / 0.2, k0 = Cmid, k1 = (0.2 * Cmid * Cmid * 1.25 * 1.25) / C_0, k2 = 1 - k1 / (Cmax - Cmid); C = k0 + (t * k1) / (1 - k2 * t); }
+  return fmtColor('oklab', [L, C * aU, C * bU], col.alpha);
+}
+
+// HDR spaces & BT.2390-8 PQ EETF (matching modules/hdr.mjs)
+const REC2100_M = [[0.63696, 0.14462, 0.16888], [0.2627, 0.678, 0.059302], [0, 0.028073, 1.061]];
+const JZ_PQ_M = [[1, 0.13861, 0.058047], [1, -0.13861, -0.058047], [1, -0.096019, -0.81189]];
+const JZ_XYZ_M = [[1.9242, -1.0048, 0.037651], [0.35032, 0.72648, -0.065384], [-0.090983, -0.31273, 1.5228]];
+const IC_PQ_M = [[1, 0.008609, 0.11103], [1, -0.008609, -0.11103], [1, 0.56003, -0.32063]];
+const IC_XYZ_M = [[2.07015, -1.32635, 0.206651], [0.364739, 0.680566, -0.0453045], [-0.0497472, -0.049261, 1.18807]];
+const hdrPqEotf = (c, k, s) => {
+  const u = Math.sign(c) * Math.exp(k * Math.log(Math.max(1e-30, Math.abs(c)))) - 1;
+  const q = Math.max(s, 21 / 128 + u) / Math.max(1e-9, 21 / 128 - (299 / 16) * u);
+  return Math.sign(q) * Math.exp((8192 / 1305) * Math.log(Math.max(1e-30, Math.abs(q)))) * (10000 / 203);
+};
+const staticJzazbzCore = (jz, az, bz, alpha) => {
+  const iz = (jz + 1.63e-11) / (0.44 + 0.56 * jz);
+  const pq = mv3(JZ_PQ_M, [iz, az, bz]);
+  const lms = pq.map((v) => hdrPqEotf(v, 320 / 42891, -1e9));
+  const [x0, y0, z0] = mv3(JZ_XYZ_M, lms);
+  const x = (x0 + 0.15 * z0) / 1.15;
+  const y = (y0 - 0.34 * x) / 0.66;
+  return fmtColor('xyz-d65', [x, y, z0], alpha);
+};
+const staticBt2390Pq = (sig, master, disp, masterBlk, dispBlk) => {
+  const pqEnc = (L) => (1.00878 - 0.172842 / (1 + 18.6875 * (Math.max(1e-30, L) / 10000) ** 0.159302)) ** 78.8438;
+  const M = pqEnc(master), D = Math.min(M, pqEnc(disp)), B = pqEnc(masterBlk), F = pqEnc(dispBlk);
+  const K = 1.5 * D - 0.5 * M;
+  const p = M === K ? (sig >= K ? 1 : 0) : clamp01((sig - K) / (M - K));
+  const base = Math.min(sig, K) + (D - K) * (1 - Math.max(0, 1 - p) ** 3);
+  const u = Math.max(0, (M - base) / Math.max(1e-8, M - B));
+  return fmtNum(base + (F - B) * u ** 4);
+};
+
+// Exact 17-knot separable / 17^3 Kasson-Sakamoto tetrahedral LUT evaluator (matching modules/lut.mjs)
+function staticEvalLut(kind, col) {
+  const [r, g, b] = xyz65ToTarget(col.xyz65, 'srgb').map(clamp01);
+  if (kind === 'filmic') {
+    const pole = (x) => 0.731 / (x + 0.5207) - 0.6183 / (x + 0.2718);
+    const ev = (c) => {
+      const x0 = Math.min(15 / 16, Math.floor(c * 16) / 16);
+      const f = (c - x0) * 16;
+      return 0.871 + 0.04287 * c + (1 - f) * pole(x0) + f * pole(x0 + 0.0625);
+    };
+    return fmtColor('srgb', [ev(r), ev(g), ev(b)], 1);
+  }
+  const fn = LUT_FORMULAS[kind];
+  const s = 1 / 16, cm = 1 - s;
+  const r0 = Math.min(cm, Math.floor(r * 16) * s), g0 = Math.min(cm, Math.floor(g * 16) * s), b0 = Math.min(cm, Math.floor(b * 16) * s);
+  const fr = (r - r0) * 16, fg = (g - g0) * 16, fb = (b - b0) * 16;
+  const hi = Math.max(fr, fg, fb), lo = Math.min(fr, fg, fb), mid = fr + fg + fb - hi - lo;
+  const sgn = (x) => (x > 0 ? 1 : x < 0 ? -1 : 0);
+  const v0 = fn([r0, g0, b0]);
+  const v1 = fn([r0 + s * (1 - sgn(hi - fr)), g0 + s * (1 - sgn(hi - fg)), b0 + s * (1 - sgn(hi - fb))]);
+  const v2 = fn([r0 + s * sgn(fr - lo), g0 + s * sgn(fg - lo), b0 + s * sgn(fb - lo)]);
+  const v3 = fn([r0 + s, g0 + s, b0 + s]);
+  const w0 = 1 - hi, w1 = hi - mid, w2 = mid - lo, w3 = lo;
+  return fmtColor('srgb', [0, 1, 2].map((i) => clamp01(w0 * v0[i] + w1 * v1[i] + w2 * v2[i] + w3 * v3[i])), 1);
+}
+
+// 3D CAM16-UCS gamut mapper on sRGB cube (matching modules/cam16-fit-hw.mjs & test/v003-core-check.mjs)
+const CAM16_UCS_ENV = (() => {
+  const M16 = [[0.401288, 0.650173, -0.051461], [-0.250268, 1.204414, 0.045854], [-0.002079, 0.048952, 0.953127]];
+  const wp = [95.047, 100, 108.883], y50 = 100 * ((50 + 16) / 116) ** 3;
+  const La = (200 / Math.PI) * y50 / 100, W16 = M16.map((r) => r[0] * wp[0] + r[1] * wp[1] + r[2] * wp[2]);
+  const dAd = Math.min(1, Math.max(0, 1 - Math.exp((-La - 42) / 92) / 3.6)), rgbD = W16.map((w) => dAd * (100 / w) + 1 - dAd);
+  const k4 = (1 / (5 * La + 1)) ** 4, fl = k4 * La + 0.1 * (1 - k4) ** 2 * Math.cbrt(5 * La);
+  const nC = y50 / 100, cz = 0.69 * (1.48 + Math.sqrt(nC)), nbb = 0.725 / nC ** 0.2;
+  const rgbAW = W16.map((w, i) => { const f = (fl * rgbD[i] * w / 100) ** 0.42; return 400 * f / (f + 27.13); });
+  const aw = (2 * rgbAW[0] + rgbAW[1] + 0.05 * rgbAW[2]) * nbb, k73 = (1.64 - 0.29 ** nC) ** 0.73, fl25 = fl ** 0.25;
+  const toUcs = (xyz) => {
+    const r = M16.map((row, i) => {
+      const v = (row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2]) * 100 * rgbD[i] * fl;
+      const f = Math.abs(v) ** 0.42;
+      return Math.sign(v) * 400 * f / (f + 27.13);
+    });
+    const a = r[0] - (12 * r[1]) / 11 + r[2] / 11, b = (r[0] + r[1] - 2 * r[2]) / 9;
+    const u = r[0] + r[1] + 1.05 * r[2] + 0.305, A = (2 * r[0] + r[1] + 0.05 * r[2]) * nbb;
+    if (A <= 0) return [0, 0, 0];
+    const J = 100 * (A / aw) ** cz, h = Math.atan2(b, a), et = 0.25 * (Math.cos(h + 2) + 3.8);
+    const t = ((50000 / 13) * nbb * et * Math.hypot(a, b)) / u;
+    const C = Math.max(0, t) ** 0.9 * k73 * Math.sqrt(J / 100), M = C * fl25;
+    const Jp = (1.7 * J) / (1 + 0.007 * J), Mp = Math.log(1 + 0.0228 * M) / 0.0228;
+    return [Jp, Mp * Math.cos(h), Mp * Math.sin(h)];
+  };
+  return { toUcs };
+})();
+function staticCam16Fit(xyz65, alpha) {
+  const lin = mv3(M_XYZ65_SRGB, xyz65);
+  if (inUnitCube(lin, 1e-6)) return fmtColor('srgb', lin.map((v) => clamp01(linToSrgb(clamp01(v)))), alpha);
+  const uT = CAM16_UCS_ENV.toUcs(xyz65);
+  const d2 = (e) => {
+    const u = CAM16_UCS_ENV.toUcs(mv3(M_SRGB_XYZ65, e.map(srgbToLin)));
+    return (u[0] - uT[0]) ** 2 + (u[1] - uT[1]) ** 2 + (u[2] - uT[2]) ** 2;
+  };
+  let bestE = lin.map((v) => clamp01(linToSrgb(clamp01(v)))), bestF = d2(bestE);
+  for (let ax = 0; ax < 3; ax++) for (const b of [0, 1]) for (let i = 0; i <= 14; i++) for (let j = 0; j <= 14; j++) {
+    const e = [0, 0, 0]; e[ax] = b; e[(ax + 1) % 3] = i / 14; e[(ax + 2) % 3] = j / 14;
+    const f = d2(e); if (f < bestF) { bestF = f; bestE = e; }
+  }
+  let x = [...bestE], step = 0.04;
+  for (let it = 0; it < 60; it++) {
+    let imp = false;
+    for (let k = 0; k < 3; k++) for (const dir of [-1, 1]) {
+      const q = [...x]; q[k] = clamp01(q[k] + dir * step);
+      const f = d2(q); if (f < bestF) { x = q; bestF = f; imp = true; }
+    }
+    if (!imp) step *= 0.5;
+  }
+  return fmtColor('srgb', x, alpha);
+}
+
+// Exact JS mirrors of modules/solve.mjs (.apca-text, .wcag-cvd, .brand-repair, .paint-unmix)
+const SOLVE_OBS = [null, MACHADO_MATRICES.protan, MACHADO_MATRICES.deutan, MACHADO_MATRICES.tritan];
+const simLinObs = (lin, m, sev) => (m
+  ? [0, 1, 2].map((i) => clamp01((1 - sev) * lin[i] + sev * (m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2])))
+  : lin);
+const apcaSoft = (y) => Math.max(0.00448, y, 0.00448 + 0.741 * y, 0.00348 + 0.83 * y);
+const apcaRaw = (y) => Math.max(0, y - 0.26183 * Math.max(0, 0.022 - y));
+const apcaYOfLin = (lin) => {
+  const s = lin.map((v) => linToSrgb(clamp01(v)) ** 2.4);
+  return APCA_WEIGHTS[0] * s[0] + APCA_WEIGHTS[1] * s[1] + APCA_WEIGHTS[2] * s[2];
+};
+const wcagYOfLin = (lin) => WCAG_WEIGHTS[0] * lin[0] + WCAG_WEIGHTS[1] * lin[1] + WCAG_WEIGHTS[2] * lin[2];
+const solveRayFromPole = (seed, poleDir, limits, keep, sev) => {
+  const flipped = seed.map((v) => v + poleDir * (1 - 2 * v));
+  const half = flipped.map((v) => 0.5 * v);
+  let u = 1;
+  for (let i = 0; i < 4; i++) {
+    const obs = simLinObs(half, SOLVE_OBS[i], sev);
+    const aSlope = WCAG_WEIGHTS[0] * obs[0] + WCAG_WEIGHTS[1] * obs[1] + WCAG_WEIGHTS[2] * obs[2];
+    const bSlope = WCAG_WEIGHTS[1] * obs[1] + WCAG_WEIGHTS[2] * obs[2];
+    const lim = limits[i];
+    const ui = clamp01(Math.max(lim / Math.max(1e-6, 2 * aSlope), (lim - WCAG_WEIGHTS[0]) / Math.max(1e-6, 2 * bSlope)));
+    u = Math.min(u, ui);
+  }
+  const ret = u + keep * (1 - u);
+  const scaled = half.map((v) => 2 * v * ret);
+  const outLin = scaled.map((v) => clamp01(v + poleDir * (1 - 2 * v)));
+  return fmtColor('srgb', outLin.map(linToSrgb));
+};
+function staticApcaText(bgCol, fgCol, lc, sev) {
+  const s = clamp01(sev);
+  const bg = mv3(M_XYZ65_SRGB, bgCol.xyz65).map(clamp01);
+  const fg = mv3(M_XYZ65_SRGB, fgCol.xyz65).map(clamp01);
+  const yb = SOLVE_OBS.map((m) => apcaSoft(apcaYOfLin(simLinObs(bg, m, s))));
+  const yf = SOLVE_OBS.map((m) => apcaSoft(apcaYOfLin(simLinObs(fg, m, s))));
+  const q = Math.max(0.1, lc / 100 + 0.027) / 1.14;
+  const minB = Math.min(...yb), maxB = Math.max(...yb);
+  const poleDir = (1 + 0.00448 ** 0.57) - maxB ** 0.65 - minB ** 0.56 > 0 ? 1 : 0;
+  const alpha = 0.5 + 0.5 * poleDir;
+  const limits = yb.map((y) => {
+    const aim = Math.max(0, y ** (0.47 + 0.18 * alpha) + (4 * alpha - 3) * q) ** (1.895869 - 0.282966 * alpha);
+    const raw = apcaRaw(aim);
+    return (2 * alpha - 1) * (1 - 0.88 * raw - 0.12 * Math.sqrt(raw)) + (2 - 2 * alpha) * raw;
+  });
+  const keep = lc <= 0 || yb.every((b, i) => Math.max(b ** 0.56 - yf[i] ** 0.57, yf[i] ** 0.62 - b ** 0.65) >= q) ? 1 : 0;
+  return solveRayFromPole(fg, poleDir, limits, keep, s);
+}
+function staticWcagCvd(bgCol, fgCol, ratio, sev) {
+  const s = clamp01(sev), R = Math.max(1, ratio);
+  const bg = mv3(M_XYZ65_SRGB, bgCol.xyz65).map(clamp01);
+  const fg = mv3(M_XYZ65_SRGB, fgCol.xyz65).map(clamp01);
+  const b = SOLVE_OBS.map((m) => wcagYOfLin(simLinObs(bg, m, s)));
+  const poleDir = 1.05 / (Math.max(...b) + 0.05) - 20 * Math.min(...b) - 1 > 0 ? 1 : 0;
+  const limOf = (y, p) => (p ? 1.05 - (y + 0.05) * R : (y + 0.05) / R - 0.05);
+  const limits = b.map((y) => limOf(y, poleDir));
+  const revLimits = b.map((y) => limOf(y, 1 - poleDir));
+  const flipped = fg.map((v) => v + poleDir * (1 - 2 * v));
+  const half = flipped.map((v) => 0.5 * v);
+  const keep = SOLVE_OBS.every((m, i) => 2 * wcagYOfLin(simLinObs(half, m, s)) + revLimits[i] >= 1) ? 1 : 0;
+  return solveRayFromPole(fg, poleDir, limits, keep, s);
+}
+function staticBrandRepair(inCol, bgCol, peerCol, lc, sep, sev) {
+  const s = clamp01(sev), separation = Math.max(0, sep);
+  const inLch = colorToSpace(inCol, 'oklch').coords;
+  const peerLch = colorToSpace(peerCol, 'oklch').coords;
+  const bg = mv3(M_XYZ65_SRGB, bgCol.xyz65).map(clamp01);
+  const peer = mv3(M_XYZ65_SRGB, peerCol.xyz65).map(clamp01);
+  const yb = SOLVE_OBS.map((m) => apcaSoft(apcaYOfLin(simLinObs(bg, m, s))));
+  const q = Math.max(0.1, lc / 100 + 0.027) / 1.14;
+  const minB = Math.min(...yb), maxB = Math.max(...yb);
+  const poleDir = (1 + 0.00448 ** 0.57) - maxB ** 0.65 - minB ** 0.56 > 0 ? 1 : 0;
+  const alpha = 0.5 + 0.5 * poleDir;
+  const hardY = minB + poleDir * (maxB - minB);
+  const aim = Math.max(0, hardY ** (0.47 + 0.18 * alpha) + (4 * alpha - 3) * q) ** (1.895869 - 0.282966 * alpha);
+  const poleL = Math.cbrt(apcaRaw(aim));
+  const hDiff = (((inLch[2] - peerLch[2]) / 360) % 1 + 1) % 1;
+  const hBit = 0.5 - hDiff > 0 ? 1 : 0;
+  const grayE = 0.016 + 0.08 * poleDir + 0.944 * poleL;
+  const lStart = Math.max(0.05, Math.min(0.98, inLch[0] + (lc > 0 ? 1 : 0) * (2 * poleDir - 1) * Math.max(0, (2 * poleDir - 1) * (grayE - inLch[0]))));
+  const brandAt = (lVal, hb) => {
+    const taper = Math.min(1, 2.2 * Math.min(lVal, 1 - lVal));
+    const hDeg = inLch[2] + 16.875 * hb;
+    const rad = (hDeg * Math.PI) / 180;
+    const xyz = oklabToXyz65([lVal, inLch[1] * taper * Math.cos(rad), inLch[1] * taper * Math.sin(rad)]);
+    return mv3(M_XYZ65_SRGB, xyz).map(clamp01);
+  };
+  const cand = brandAt(lStart, hBit);
+  const sepVal = separation + 0.003;
+  let maxEx = 0;
+  for (let i = 0; i < 4; i++) {
+    const oc = xyz65ToOklab(mv3(M_SRGB_XYZ65, simLinObs(cand, SOLVE_OBS[i], s)));
+    const op = xyz65ToOklab(mv3(M_SRGB_XYZ65, simLinObs(peer, SOLVE_OBS[i], s)));
+    const dl = oc[0] - op[0], da = oc[1] - op[1], db = oc[2] - op[2];
+    const rem = sepVal * sepVal - (da * da + db * db);
+    if (rem > dl * dl) {
+      const ex = Math.sqrt(Math.max(0, rem)) - (2 * poleDir - 1) * dl;
+      if (ex > maxEx) maxEx = ex;
+    }
+  }
+  const lvl = Math.max(0, Math.min(15, Math.floor((lStart + (2 * poleDir - 1) * 1.06 * maxEx - 0.05) / 0.062) + poleDir));
+  const outLin = brandAt(0.05 + lvl * 0.062, hBit);
+  return fmtColor('srgb', outLin.map(linToSrgb));
+}
+function staticPaintUnmix(inCol, pCols) {
+  const toKs = (col) => mv3(M_XYZ65_SRGB, col.xyz65).map((v) => {
+    const c = Math.max(0.004, Math.min(0.999, v));
+    return 0.03125 * (c + 1 / c - 2);
+  });
+  const ks = pCols.map(toKs), kt = toKs(inCol);
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const d1 = sub(ks[0], ks[3]), d2 = sub(ks[1], ks[3]), d3 = sub(ks[2], ks[3]), db = sub(kt, ks[3]);
+  const c23 = cross(d2, d3), c31 = cross(d3, d1), c12 = cross(d1, d2);
+  const detRaw = dot(d1, c23);
+  const detSafe = (detRaw < 0 ? -1 : 1) * Math.max(1e-12, Math.abs(detRaw));
+  const r = dot(db, c23) / detSafe, g = dot(db, c31) / detSafe, b = dot(db, c12) / detSafe;
+  const u1 = Math.max(0, r), u2 = Math.max(0, g), u3 = Math.max(0, b), u4 = Math.max(0, 1 - r - g - b);
+  const wSum = u1 + u2 + u3 + u4;
+  const q15 = (u) => Math.floor(((15 * u) / wSum) * 16) / 16;
+  const w1 = q15(u1) / 15, w2 = q15(u2) / 15, w3 = q15(u3) / 15, w4 = 1 - w1 - w2 - w3;
+  const kAvg = [0, 1, 2].map((i) => w1 * ks[0][i] + w2 * ks[1][i] + w3 * ks[2][i] + w4 * ks[3][i]);
+  const refl = kAvg.map((k) => { const x = 16 * k; return 1 / (1 + x + Math.sqrt(Math.max(0, x * (x + 2)))); });
+  return fmtColor('srgb-linear', refl);
 }
 
 function tryStaticFold(name, got) {
   if (got.fit) {
     const { input, target, method } = got.fit;
-    if (target === 'screen' || method !== 'css') return null;
+    if (target === 'screen') return null;
     const c = parseStaticColor(input);
-    return c ? staticFitGamut(c.xyz65, c.alpha, target) : null;
+    if (!c) return null;
+    if (method === 'css') return staticFitGamut(c.xyz65, c.alpha, target);
+    if (method === 'adaptive') return staticFitGamutAdaptive(c.xyz65, c.alpha, target);
+    if (method === 'ray-trace') return staticFitGamutRayTrace(c.xyz65, c.alpha, target);
+    if (method === 'edge-seeker') return staticFitGamutEdgeSeeker(c.xyz65, c.alpha, target);
+    return null;
   }
   if (got.gradient) {
     const { from, to, hue, target } = got.gradient;
@@ -1957,6 +2633,57 @@ function tryStaticFold(name, got) {
     return staticPaletteStep(color, scale, step, tone);
   }
   const map = new Map(got.set ?? []);
+  if (name === '--gamut-screen-edge') {
+    if (!got.targetVariant) return null; // screen target depends on display gamut
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const rel = parseStaticNum(map.get('--gamut-rel'), 1);
+    return col && Number.isFinite(rel) ? staticScreenEdge(col, rel, got.targetVariant) : null;
+  }
+  if (name === '--gamut-color-equal') {
+    const a = parseStaticColor(map.get('--gamut-equal-a')), b = parseStaticColor(map.get('--gamut-equal-b'));
+    if (!a || !b) return null;
+    if (a.none.some(Boolean) || b.none.some(Boolean)) {
+      if (a.space !== b.space || a.none.some((v, i) => v !== b.none[i])) return '0';
+      const sameCh = a.coords.every((v, i) => a.none[i] || Math.abs(v - b.coords[i]) < 1e-5);
+      return sameCh && (a.none[3] || Math.abs(a.alpha - b.alpha) < 1e-5) ? '1' : '0';
+    }
+    const okA = xyz65ToOklab(a.xyz65), okB = xyz65ToOklab(b.xyz65);
+    const diff = Math.max(Math.abs(okA[0] - okB[0]), Math.abs(okA[1] - okB[1]), Math.abs(okA[2] - okB[2]), Math.abs(a.alpha - b.alpha));
+    return diff < 1e-5 ? '1' : '0';
+  }
+  if (name === '--gamut-color-interpolate') {
+    const words = (map.get('--gamut-space') ?? 'oklab').trim().toLowerCase().split(/\s+/);
+    const space = words[0] === 'xyz' ? 'xyz-d65' : words[0];
+    if (!LIGHT_SPACES.has(space)) return null;
+    let hue = 'shorter';
+    if (words.length > 1) {
+      if (words[words.length - 1] !== 'hue' || words.length !== 3 || !GRAD_HUES.has(words[1])) return null;
+      hue = words[1];
+    }
+    const t = parseStaticNum(map.get('--gamut-t'), NaN);
+    const count = parseInt(map.get('--gamut-stops'), 10);
+    if (!Number.isFinite(t) || !Number.isFinite(count) || count < 1) return null;
+    const stops = [];
+    for (let i = 1; i <= count; i++) {
+      const c = parseStaticColor(map.get(`--gamut-${i}`));
+      const pRaw = map.get(`--gamut-at-${i}`);
+      if (!c || pRaw === undefined || !NUMBER.test(pRaw)) return null;
+      const p = parseFloat(pRaw);
+      stops.push({ c: colorToSpace(c, space), p: stops.length ? Math.max(stops[stops.length - 1].p, p) : p });
+    }
+    let res;
+    if (count === 1 || t <= stops[0].p) res = stops[0].c;
+    else if (t >= stops[count - 1].p) res = stops[count - 1].c;
+    else {
+      let k = 0;
+      while (k < count - 2 && stops[k + 1].p <= t) k++;
+      const d = stops[k + 1].p - stops[k].p;
+      res = d <= 0 ? stops[k + 1].c : mixTwoInSpace(stops[k].c, stops[k + 1].c, (t - stops[k].p) / d, space, hue);
+    }
+    if (space === 'hsl') return fmtColor('srgb', hslToSrgb(res.coords), res.alpha);
+    if (space === 'hwb') return fmtColor('srgb', hwbToSrgb(res.coords), res.alpha);
+    return fmtColor(space, res.coords, res.alpha);
+  }
   if (name === 'device-cmyk' || name === '--gamut-device-cmyk') {
     const vals = ['c', 'm', 'y', 'k'].map((k) => {
       const s = map.get(`--gamut-cmyk-${k}`);
@@ -1970,12 +2697,18 @@ function tryStaticFold(name, got) {
     const [c, m, y, k] = vals;
     return fmtColor('srgb', [c, m, y].map((v) => 1 - Math.min(1, v * (1 - k) + k)), a);
   }
+  if (name === '--gamut-icc-cmyk') {
+    const vals = ['c', 'm', 'y', 'k'].map((k) => parseStaticUnit(map.get(`--gamut-cmyk-${k}`), 0, 1));
+    const a = parseStaticUnit(map.get('--gamut-cmyk-alpha'), 1, 1);
+    if (!vals.every(Number.isFinite) || !Number.isFinite(a)) return null;
+    return fmtColor('srgb-linear', evalIccCmykJs(vals[0], vals[1], vals[2], vals[3], a).lin, a);
+  }
   if (name === 'color-mix' || name === '--gamut-color-mix') {
-    const count = parseInt(map.get('--gamut-mix-count'), 10);
+    const count = parseInt(map.get('--gamut-count'), 10);
     if (!Number.isFinite(count) || count < 1) return null;
     const items = [];
     for (let i = 1; i <= count; i++) {
-      const cStr = map.get(`--gamut-mix-${i}`), pStr = map.get(`--gamut-mix-pct-${i}`);
+      const cStr = map.get(`--gamut-${i}`), pStr = map.get(`--gamut-pct-${i}`);
       if (!cStr) return null;
       let p;
       if (pStr !== undefined) {
@@ -2002,12 +2735,192 @@ function tryStaticFold(name, got) {
     const l = lS === undefined ? 0.5 : PERCENT.test(lS) ? parseFloat(lS) / 100 : NUMBER.test(lS) ? parseFloat(lS) : NaN;
     return [h, s, l].every(Number.isFinite) ? staticOkhsl(h, s, l) : null;
   }
+  if (name === '--gamut-okhsl-from') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    if (!col) return null;
+    const sS = map.get('--gamut-okhsl-s'), lS = map.get('--gamut-okhsl-l');
+    const s = sS === undefined ? undefined : NUMBER.test(sS) ? parseFloat(sS) : NaN;
+    const l = lS === undefined ? undefined : NUMBER.test(lS) ? parseFloat(lS) : NaN;
+    if ((s !== undefined && !Number.isFinite(s)) || (l !== undefined && !Number.isFinite(l))) return null;
+    return staticOkhslFrom(col, s, l);
+  }
   if (name === '--gamut-okhsv') {
     const hS = map.get('--gamut-okhsv-h'), sS = map.get('--gamut-okhsv-s'), vS = map.get('--gamut-okhsv-v');
     const h = hS === undefined ? 0 : parseAngleDeg(hS);
     const s = sS === undefined ? 0 : PERCENT.test(sS) ? parseFloat(sS) / 100 : NUMBER.test(sS) ? parseFloat(sS) : NaN;
     const v = vS === undefined ? 1 : PERCENT.test(vS) ? parseFloat(vS) / 100 : NUMBER.test(vS) ? parseFloat(vS) : NaN;
     return [h, s, v].every(Number.isFinite) ? staticOkhsv(h, s, v) : null;
+  }
+  if (name === '--gamut-hct') {
+    const h = parseStaticNum(map.get('--gamut-hct-h'), 0);
+    const c = parseStaticNum(map.get('--gamut-hct-c'), 48);
+    const t = parseStaticNum(map.get('--gamut-hct-t'), 50);
+    return [h, c, t].every(Number.isFinite) ? fmtColor('srgb', solveHctSrgb8(h, Math.max(0, c), t).map((v) => v / 255)) : null;
+  }
+  if (name === '--gamut-rec2100-pq' || name === '--gamut-rec2100-hlg' || name === '--gamut-rec2100-linear') {
+    const ch = ['r', 'g', 'b'].map((k) => parseStaticUnit(map.get(`--gamut-rec2100-${k}`), 0, 1));
+    const a = parseStaticUnit(map.get('--gamut-rec2100-alpha'), 1, 1);
+    if (!ch.every(Number.isFinite) || !Number.isFinite(a)) return null;
+    const lin = name === '--gamut-rec2100-pq' ? ch.map((v) => hdrPqEotf(v, 32 / 2523, 0))
+      : name === '--gamut-rec2100-hlg' ? ch.map((v) => (v <= 0.5 ? 1.2581 * v * v : Math.exp(5.5918 * v - 4.2876) + 0.089536))
+      : ch;
+    return fmtColor('xyz-d65', mv3(REC2100_M, lin), a);
+  }
+  if (name === '--gamut-jzazbz') {
+    const jz = parseStaticUnit(map.get('--gamut-jzazbz-jz'), 0, 1);
+    const az = parseStaticUnit(map.get('--gamut-jzazbz-az'), 0, 0.21);
+    const bz = parseStaticUnit(map.get('--gamut-jzazbz-bz'), 0, 0.21);
+    const a = parseStaticUnit(map.get('--gamut-jzazbz-alpha'), 1, 1);
+    return [jz, az, bz, a].every(Number.isFinite) ? staticJzazbzCore(jz, az, bz, a) : null;
+  }
+  if (name === '--gamut-jzczhz') {
+    const jz = parseStaticUnit(map.get('--gamut-jzczhz-jz'), 0, 1);
+    const cz = parseStaticUnit(map.get('--gamut-jzczhz-cz'), 0, 0.26);
+    const hS = map.get('--gamut-jzczhz-hz');
+    const hz = hS === undefined ? 0 : parseAngleDeg(hS);
+    const a = parseStaticUnit(map.get('--gamut-jzczhz-alpha'), 1, 1);
+    if (![jz, cz, hz, a].every(Number.isFinite)) return null;
+    const rad = (hz * Math.PI) / 180;
+    return staticJzazbzCore(jz, cz * Math.cos(rad), cz * Math.sin(rad), a);
+  }
+  if (name === '--gamut-ictcp') {
+    const iVal = parseStaticUnit(map.get('--gamut-ictcp-i'), 0, 1);
+    const ct = parseStaticUnit(map.get('--gamut-ictcp-ct'), 0, 0.5);
+    const cp = parseStaticUnit(map.get('--gamut-ictcp-cp'), 0, 0.5);
+    const a = parseStaticUnit(map.get('--gamut-ictcp-alpha'), 1, 1);
+    if (![iVal, ct, cp, a].every(Number.isFinite)) return null;
+    const lms = mv3(IC_PQ_M, [iVal, ct, cp]).map((v) => hdrPqEotf(v, 32 / 2523, 0));
+    return fmtColor('xyz-d65', mv3(IC_XYZ_M, lms), a);
+  }
+  if (name === '--gamut-hdr-color') {
+    const hrStr = map.get('--gamut-headroom');
+    if (hrStr === undefined || !NUMBER.test(hrStr)) return null; // ambient headroom stays reactive
+    const c1Str = map.get('--gamut-1') ?? map.get('--gamut-2');
+    const c2Str = map.get('--gamut-2') ?? map.get('--gamut-1');
+    const c1 = parseStaticColor(c1Str), c2 = parseStaticColor(c2Str);
+    const h1 = parseStaticNum(map.get('--gamut-h1'), 0);
+    const h2 = parseStaticNum(map.get('--gamut-h2'), 1);
+    const H = parseFloat(hrStr);
+    if (!c1 || !c2 || ![h1, h2, H].every(Number.isFinite)) return null;
+    const w = h1 === h2 ? (H >= h2 ? 1 : 0) : clamp01((H - h1) / (h2 - h1));
+    const eps = 4.926e-6;
+    const xyz = [0, 1, 2].map((i) => {
+      const x = c1.xyz65[i], y = c2.xyz65[i], mn = Math.min(0, x, y);
+      const sx = x - mn + eps, sy = y - mn + eps, off = eps - mn;
+      return sx * Math.exp(w * Math.log(sy / sx)) - off;
+    });
+    return fmtColor('xyz-d65', xyz, c1.alpha + w * (c2.alpha - c1.alpha));
+  }
+  if (name === '--gamut-bt2390-pq') {
+    const sig = parseStaticNum(map.get('--gamut-pq-signal'), 0.58069);
+    const master = parseStaticNum(map.get('--gamut-pq-master'), 1000);
+    const disp = parseStaticNum(map.get('--gamut-pq-display'), 203);
+    const mBlk = parseStaticNum(map.get('--gamut-pq-master-black'), 0);
+    const dBlk = parseStaticNum(map.get('--gamut-pq-display-black'), 0);
+    return [sig, master, disp, mBlk, dBlk].every(Number.isFinite) ? staticBt2390Pq(sig, master, disp, mBlk, dBlk) : null;
+  }
+  if (name === '--gamut-hdr-tone') {
+    if (!got.meta?.hasRoom) return null; // omitted headroom adapts to @media (dynamic-range: high)
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const headroom = parseStaticNum(map.get('--gamut-headroom'), NaN);
+    if (!col || !Number.isFinite(headroom)) return null;
+    const srgbLin = mv3(M_XYZ65_SRGB, col.xyz65);
+    const outLin = evalHdrToneJs(srgbLin, { method: got.meta.method, headroom, target: got.meta.target });
+    return fmtColor('srgb-linear', outLin, col.alpha);
+  }
+  if (name === '--gamut-zcam') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const dj = parseStaticNum(map.get('--gamut-zcam-dj'), 0);
+    const dc = parseStaticNum(map.get('--gamut-zcam-dc'), 0);
+    const dh = parseStaticNum(map.get('--gamut-zcam-dh'), 0);
+    const la = parseStaticNum(map.get('--gamut-hdr-la'), 100);
+    if (!col || !got.meta?.surround || ![dj, dc, dh, la].every(Number.isFinite)) return null;
+    const vc = { surround: got.meta.surround, la: Math.max(1e-6, la), white: got.meta?.white ?? 'd65' };
+    return fmtColor('xyz-d65', evalZcamTransferJs(col.xyz65, vc, vc, { edits: { dj, dc, dh } }).xyz, col.alpha);
+  }
+  if (name === '--gamut-hk-match') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const refStr = map.get('--gamut-hk-ref');
+    const refCol = refStr !== undefined ? parseStaticColor(refStr) : null;
+    const jStr = map.get('--gamut-hk-j');
+    const targetJhk = jStr !== undefined ? parseStaticNum(jStr, NaN) : null;
+    const strength = parseStaticNum(map.get('--gamut-hk-strength'), 1);
+    if (!col || (refStr !== undefined && !refCol) || (jStr !== undefined && !Number.isFinite(targetJhk)) || !Number.isFinite(strength)) return null;
+    const res = evalHkMatchJs(col.xyz65, { targetJhk, refXyz: refCol?.xyz65 ?? null, vc: { surround: 'average', la: 100, white: 'd65' }, strength });
+    return fmtColor('xyz-d65', res.xyz, col.alpha);
+  }
+  if (name === '--gamut-cam16-vc') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const la = parseStaticNum(map.get('--gamut-hdr-la'), 31.830989);
+    const toLa = parseStaticNum(map.get('--gamut-to-la'), la);
+    if (!col || !got.meta?.surround || !got.meta?.toSurround || ![la, toLa].every(Number.isFinite)) return null;
+    const fromVc = { surround: got.meta.surround, la: Math.max(1e-6, la), white: got.meta?.white ?? 'd65' };
+    const toVc = { surround: got.meta.toSurround, la: Math.max(1e-6, toLa), white: got.meta?.toWhite ?? fromVc.white };
+    return fmtColor('xyz-d65', evalCam16VcInverseJs(evalCam16VcForwardJs(col.xyz65, fromVc), toVc), col.alpha);
+  }
+  if (name === '--gamut-hct-vc') {
+    const H = parseStaticNum(map.get('--gamut-hct-h'), 0);
+    const C = parseStaticNum(map.get('--gamut-hct-c'), 48);
+    const T = parseStaticNum(map.get('--gamut-hct-t'), 50);
+    const la = parseStaticNum(map.get('--gamut-hdr-la'), 11.725678);
+    if (!got.meta?.surround || ![H, C, T, la].every(Number.isFinite)) return null;
+    const vc = { surround: got.meta.surround, la: Math.max(1e-6, la), white: got.meta?.white ?? 'd65' };
+    return fmtColor('xyz-d65', evalHctVcJs(((H % 360) + 360) % 360, Math.max(0, C), Math.max(0, Math.min(100, T)), vc));
+  }
+  if (name === '--gamut-minde-3d') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const wl = parseStaticNum(map.get('--gamut-wl'), 1);
+    if (!col || !Number.isFinite(wl) || !(wl > 0)) return null;
+    const lin = mv3(M_XYZ65_SRGB, col.xyz65);
+    if (inUnitCube(lin, 1e-6)) return fmtColor('srgb', lin.map((v) => clamp01(linToSrgb(clamp01(v)))), col.alpha);
+    const S = gamutSpace('srgb');
+    const res = certifiedMinDeltaE(S, targetOf(S, lin), { weight: wl, clip: lin });
+    return fmtColor('srgb', res.x.map((v) => clamp01(linToSrgb(clamp01(v)))), col.alpha);
+  }
+  if (name === '--gamut-ciede2000-fit') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    if (!col) return null;
+    const lin = mv3(M_XYZ65_SRGB, col.xyz65);
+    if (inUnitCube(lin, 1e-6)) return fmtColor('srgb', lin.map((v) => clamp01(linToSrgb(clamp01(v)))), col.alpha);
+    const res = exactMinDe2000('srgb', xyz65ToLab(col.xyz65));
+    return fmtColor('srgb', res.e.map(clamp01), col.alpha);
+  }
+  if (name === '--gamut-cam16-fit') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    return col ? staticCam16Fit(col.xyz65, col.alpha) : null;
+  }
+  if (name === '--gamut-apca-text') {
+    const bg = parseStaticColor(map.get('--gamut-bg'));
+    const fg = parseStaticColor(map.get('--gamut-fg') ?? '#eb2d2d');
+    const lc = parseStaticNum(map.get('--gamut-lc'), 60);
+    const sev = parseStaticNum(map.get('--gamut-severity'), 1);
+    return bg && fg && Number.isFinite(lc) && Number.isFinite(sev) ? staticApcaText(bg, fg, lc, sev) : null;
+  }
+  if (name === '--gamut-wcag-cvd') {
+    const bg = parseStaticColor(map.get('--gamut-bg'));
+    const fg = parseStaticColor(map.get('--gamut-fg') ?? '#eb2d2d');
+    const ratio = parseStaticNum(map.get('--gamut-ratio'), 4.5);
+    const sev = parseStaticNum(map.get('--gamut-severity'), 1);
+    return bg && fg && Number.isFinite(ratio) && Number.isFinite(sev) ? staticWcagCvd(bg, fg, ratio, sev) : null;
+  }
+  if (name === '--gamut-brand-repair') {
+    const inC = parseStaticColor(map.get('--gamut-in'));
+    const bg = parseStaticColor(map.get('--gamut-bg') ?? '#ffffff');
+    const peer = parseStaticColor(map.get('--gamut-peer') ?? '#eab308');
+    const lc = parseStaticNum(map.get('--gamut-lc'), 60);
+    const sep = parseStaticNum(map.get('--gamut-sep'), 0.16);
+    const sev = parseStaticNum(map.get('--gamut-severity'), 1);
+    return inC && bg && peer && [lc, sep, sev].every(Number.isFinite) ? staticBrandRepair(inC, bg, peer, lc, sep, sev) : null;
+  }
+  if (name === '--gamut-paint-unmix') {
+    const inC = parseStaticColor(map.get('--gamut-in'));
+    const defs = ['#1c3cbe', '#f5dc20', '#d62d84', '#f9f9f7'];
+    const ps = defs.map((d, i) => parseStaticColor(map.get(`--gamut-${i + 1}`) ?? d));
+    return inC && ps.every(Boolean) ? staticPaintUnmix(inC, ps) : null;
+  }
+  if (name === '--gamut-lut-filmic' || name === '--gamut-lut-cine' || name === '--gamut-lut-kodak') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    return col ? staticEvalLut(name.slice(12), col) : null;
   }
   if (name === '--gamut-kelvin') {
     const tS = map.get('--gamut-temp'), dS = map.get('--gamut-duv');
@@ -2018,16 +2931,59 @@ function tryStaticFold(name, got) {
   if (name === '--gamut-adapt') {
     const col = parseStaticColor(map.get('--gamut-in'));
     if (!col) return null;
-    const [fTag, tTag] = got.variants ?? ['from-d65', 'to-d50'];
-    return fmtColor('xyz-d65', evalAdaptJs(col.xyz65, fTag.slice(5), tTag.slice(3)), col.alpha);
+    const fromArg = got.meta?.from ?? (got.meta?.fromCss ? parseStaticColor(got.meta.fromCss)?.xyz65 : 'd65');
+    const toArg = got.meta?.to ?? (got.meta?.toCss ? parseStaticColor(got.meta.toCss)?.xyz65 : 'd50');
+    if (!fromArg || !toArg) return null;
+    return fmtColor('xyz-d65', evalAdaptJs(col.xyz65, fromArg, toArg), col.alpha);
   }
   if (name === '--gamut-cvd-sim') {
     const col = parseStaticColor(map.get('--gamut-in'));
-    if (!col) return null;
+    if (!col || !got.meta?.cvd) return null;
     const sevS = map.get('--gamut-severity');
     const sev = sevS === undefined ? 1 : NUMBER.test(sevS) ? parseFloat(sevS) : NaN;
     if (!Number.isFinite(sev)) return null;
-    return fmtColor('srgb-linear', evalCvdSimJs(mv3(M_XYZ65_SRGB, col.xyz65), got.variant ?? 'deutan', sev), col.alpha);
+    return fmtColor('srgb-linear', evalCvdSimJs(mv3(M_XYZ65_SRGB, col.xyz65), got.meta.cvd, sev), col.alpha);
+  }
+  if (name === '--gamut-delta-e') {
+    const a = parseStaticColor(map.get('--gamut-de-a')), b = parseStaticColor(map.get('--gamut-de-b'));
+    if (!a || !b) return null;
+    const out = got.out ?? '--gamut-de2000';
+    if (out === '--gamut-deok') {
+      const okA = xyz65ToOklab(a.xyz65), okB = xyz65ToOklab(b.xyz65);
+      return fmtNum(Math.hypot(okA[0] - okB[0], okA[1] - okB[1], okA[2] - okB[2]));
+    }
+    const labA = xyz65ToLab(a.xyz65), labB = xyz65ToLab(b.xyz65);
+    if (out === '--gamut-de76') return fmtNum(Math.hypot(labA[0] - labB[0], labA[1] - labB[1], labA[2] - labB[2]));
+    return fmtNum(ciede2000Js(labA, labB));
+  }
+  if (name === '--gamut-contrast-score') {
+    const fg = parseStaticColor(map.get('--gamut-fg')), bg = parseStaticColor(map.get('--gamut-bg'));
+    if (!fg || !bg) return null;
+    const res = evalContrastScoreJs(xyz65ToTarget(fg.xyz65, 'srgb').map(clamp01), xyz65ToTarget(bg.xyz65, 'srgb').map(clamp01));
+    return fmtNum((got.out ?? '--gamut-wcag') === '--gamut-apca' ? res.apca : res.wcag);
+  }
+  if (name === '--gamut-soft-proof') {
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const press = got.meta?.press ?? 'fogra39';
+    const gcr = parseStaticNum(map.get('--gamut-gcr'), 0.5);
+    const tacRaw = map.get('--gamut-tac');
+    const tac = tacRaw === undefined ? null : parseStaticNum(tacRaw, NaN);
+    const bpc = parseStaticNum(map.get('--gamut-bpc'), 0);
+    const paperSim = parseStaticNum(map.get('--gamut-paper-sim'), 0);
+    if (!col || ![gcr, bpc, paperSim].every(Number.isFinite) || (tac !== null && !Number.isFinite(tac))) return null;
+    const res = solveSoftProofJs(mv3(M_XYZ65_SRGB, col.xyz65), { press, gcr, tac, bpc, paperSim });
+    return fmtColor('srgb-linear', res.lin, col.alpha);
+  }
+  if (name === '--gamut-spectral-31') {
+    const illuminant = got.meta?.illuminant ?? 'd65';
+    if (illuminant === 'kelvin') return null; // reads ambient --gamut-kelvin
+    const col = parseStaticColor(map.get('--gamut-in'));
+    const m1 = parseStaticNum(map.get('--gamut-metamer-1'), 0);
+    const m2 = parseStaticNum(map.get('--gamut-metamer-2'), 0);
+    const m3 = parseStaticNum(map.get('--gamut-metamer-3'), 0);
+    if (!col || ![m1, m2, m3].every(Number.isFinite)) return null;
+    const R31 = upsampleSpectral31Js(mv3(M_XYZ65_SRGB, col.xyz65), { m1, m2, m3 });
+    return fmtColor('srgb-linear', evalSpectral31Js(R31, { illuminant }).lin, col.alpha);
   }
   if (name === '--gamut-alpha') {
     const col = parseStaticColor(map.get('--gamut-in'));
@@ -2042,7 +2998,7 @@ function tryStaticFold(name, got) {
   if (name === '--gamut-color-layers') {
     const layers = [];
     for (let i = 1; i <= 6; i++) {
-      const s = map.get(`--gamut-layer-${i}`);
+      const s = map.get(`--gamut-${i}`);
       if (s === undefined) continue;
       const c = parseStaticColor(s);
       if (!c) return null;
@@ -2075,7 +3031,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
     hoistPartMap: new Map(), hoistPartDecls: [], hoistPartAt: new Map(),
     hoistBodyDecls: [], hoistBodyAllDecls: [], hoistBodyAt: new Map(),
     hoistedOuts: new Set(), localFit: new Map(), localFitKeys: new Map(),
-    localPal: new Map(), localPalKeys: new Map(), localAt: new Map(),
+    localPal: new Map(), localPalKeys: new Map(), localAt: new Map(), localParent: new Map(),
   };
 
   root.walkDecls((d) => {
@@ -2086,7 +3042,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       value: d.value, sid: ctx.slotId, dCalls: 0, dFolded: 0, dDeduped: 0,
       add: [], props: [], count: {}, pendingOuts: new Set(), pendingIds: new Set(),
       pendingHoistFits: [], pendingHoistGrads: [], pendingHoistPals: [], pendingHoistParts: [],
-      pendingLocalFits: [], pendingLocalPals: [], pendingLocalAt: [],
+      pendingLocalFits: [], pendingLocalPals: [], pendingLocalAt: [], pendingLocalParent: [],
     };
     const spans = starts.map(([at]) => [at, callAt(st.value, at)?.end ?? at]);
     for (const [at, name] of starts.reverse()) {
@@ -2119,13 +3075,23 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
     }
   });
 
-  const { refused, head, by, calls, folded, hoisted, deduped, hoistFitList, hoistPalList, hoistPartDecls, hoistPartAt, hoistBodyDecls, hoistBodyAllDecls, hoistBodyAt, localFit, localPal, localAt } = ctx;
+  const { refused, head, by, calls, folded, hoisted, deduped, hoistFitList, hoistPalList, hoistPartDecls, hoistPartAt, hoistBodyDecls, hoistBodyAllDecls, hoistBodyAt, localFit, localPal, localAt, localParent } = ctx;
 
   const wrapChain = (chain, sel, decls) => chain.reduceRight((inner, [n, p]) => `@${n} ${p} { ${inner} }`, `${sel} { ${decls.join(' ')} }`);
   // Local follow-up blocks (in reverse insertion order via rule.after so source order matches)
   for (const [rule, am] of localAt) {
     const blocks = [...am.values()].map((a) => wrapChain(a.chain, rule.selector, a.decls));
     for (const b of blocks.reverse()) rule.after(postcss.parse(b));
+  }
+  for (const [rule, list] of localParent) {
+    let anchor = rule;
+    while (anchor.parent && anchor.parent.type === 'rule') anchor = anchor.parent;
+    const pBlocks = [];
+    for (const { parentSel, pDecls, pAt } of list) {
+      pBlocks.push(`${parentSel} { ${pDecls.join(' ')} }`);
+      for (const a of pAt) pBlocks.push(wrapChain(a.chain, parentSel, a.decls));
+    }
+    for (const b of pBlocks.reverse()) anchor.after(postcss.parse(b));
   }
   for (const [rule, list] of localPal) {
     const fullSel = resolveFullSelector(rule);

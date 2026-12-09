@@ -76,7 +76,7 @@ function sharedCuspSteps(pre = OPRE) {
   const lk2 = `1 + l * (${KA[2][0]} * a + ${KA[2][1]} * b)`.replace(/\+ -/g, '- ');
   const s1Cusp = stageColor(gCusp, [lk0, lk1, lk2], { space: 'oklab', alpha: 'l' });
   const qMaxExpr = `max(${RGB.map((w) => dot(w, ['64 * l * l * l', 'a * a * a', 'b * b * b'])).join(', ')}, 0) / 64`;
-  const mCol = `oklab(from ${s1Cusp} calc(0.25 * exp(-1 / 3 * log(max(1e-30, var(${pre}qmax))))) alpha none / none)`;
+  const mCol = `oklab(from ${s1Cusp} calc(exp(0 - log(max(1e-30, 64 * var(${pre}qmax))) / 3)) alpha none / none)`;
   const cuspExpr = `oklab(from ${mCol} l calc(l * a) none / none)`;
   const mtkExpr = `calc(0.5 + 0.25 * l * (${KA[0][0]} * a + ${KA[0][1]} * b)) calc(l * (${KA[1][0]} * a + ${KA[1][1]} * b)) calc(l * (${KA[2][0]} * a + ${KA[2][1]} * b)) / 1`.replace(/\+ -/g, '- ');
 
@@ -164,8 +164,8 @@ function buildOkhsvTail(okPre = OKPRE, ovPre = '--gamut--ov-', oPre = OPRE, qmax
   const lv = `oklab(from ${n('p')} calc(0.5 + 0.25 * b) b b / 1)`;
   const qLms = `oklab(from color-mix(in oklab, ${tk}, ${lv}) var(${oPre}ml))`;
   const scCol = qmaxFn
-    ? `oklab(from ${qmaxFn}(${qLms}) none none calc(0.25 * exp(-1 / 3 * log(max(1e-30, l)))) / none)`
-    : `oklab(from ${qLms} none none calc(0.25 * exp(-1 / 3 * log(max(1e-30, var(${oPre}qmax))))) / none)`;
+    ? `oklab(from ${qmaxFn}(${qLms}) none none calc(exp(0 - log(max(1e-30, 64 * l)) / 3)) / none)`
+    : `oklab(from ${qLms} none none calc(exp(0 - log(max(1e-30, 64 * var(${oPre}qmax))) / 3)) / none)`;
   const outMix = `color-mix(in oklab, oklab(from ${n('p')} l a none / 1), ${scCol})`;
   const qExpr = pipelineColor(
     outMix,
@@ -204,7 +204,12 @@ export function okhslPart() {
       ...parseProps(I.props),
       colorReg(`${OKPRE}hc`),
       colorReg(`${OPRE}cb`),
+      colorReg(`${OPRE}K`),
+      colorReg(`${OPRE}sr`),
       colorReg(`${OPRE}cusp`),
+      colorReg(`${OPRE}qa`),
+      colorReg(`${OPRE}qv`),
+      colorReg(`${OPRE}qb`),
       colorReg(`${OPRE}qm`),
     ],
     rules: [
@@ -298,6 +303,9 @@ export function okhslFromPart() {
    A color past sRGB extrapolates (past Okhsl's pole even ok_color.h's own s turns negative). */`,
     registers: [
       NH1_REG,
+      colorReg(`${OPRE}pa`),
+      colorReg(`${OPRE}pv`),
+      colorReg(`${OPRE}pb`),
       colorReg(`${OPRE}pm`),
       { name: `${OPRE}li`, syntax: '<number>', initial: '0' },
       { name: `${OPRE}si`, syntax: '<number>', initial: '0' },

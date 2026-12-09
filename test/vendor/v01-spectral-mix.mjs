@@ -1,7 +1,7 @@
 // Pure-CSS neural spectral-mix part adapter (unified PartIR class + @function, zero fonts).
-import { noneHueGuardCss } from './common.mjs';
-import { neuralSpectralIr, neuralSpectralPart } from './neural-color.mjs';
-import { compileHelperFunction, compilePartClass, compilePartFunction } from './part-ir.mjs';
+import { noneHueGuardCss } from '../../src/modules/common.mjs';
+import { neuralSpectralIr, neuralSpectralPart } from './v02-neural-color.mjs';
+import { compileHelperFunction, compilePartClass, compilePartFunction } from '../../src/modules/part-ir.mjs';
 
 const prefix = '--gamut--jh-';
 const prop = (key) => prefix + key;

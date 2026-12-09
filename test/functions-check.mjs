@@ -59,11 +59,10 @@ export const CASES = {
   'hdr-color': () => ({ args: trim([hdr(), n(0, 1, 2), hdr(), n(1.5, 4, 2), n(0, 5, 2)], 3) }),   // (color-1, h1, color-2, h2, headroom)
   'bt2390-pq': () => ({ args: trim([n(0.05, 0.95), rnd() < 0.3 ? 'none' : n(1000, 4000, 0), rnd() < 0.3 ? 'none' : n(100, 1000, 0), rnd() < 0.5 ? 'none' : n(0, 0.005, 4), rnd() < 0.5 ? 'none' : n(0, 0.01, 4)], 1) }),
   'hdr-tone': () => ({ args: trim([hdr(), pickOne(['none', 'agx', 'bt2390', 'pbr-neutral', 'aces', 'ictcp', 'inv-pbr']), rnd() < 0.3 ? 'none' : n(1, 4, 2), pickOne(['none', 'srgb', 'display-p3', 'rec2020'])], 1) }),
-  zcam: () => ({ args: trim([opaque(), rnd() < 0.4 ? 'none' : n(-10, 10, 1), rnd() < 0.4 ? 'none' : n(-10, 10, 1), rnd() < 0.4 ? 'none' : n(-30, 30, 1), pickOne(['none', 'average', 'dim', 'dark']), rnd() < 0.5 ? 'none' : n(20, 200, 1), pickOne(['none', 'd65', 'd50', 'a'])], 1) }),
-  surround: () => ({ args: trim([opaque(), pickOne(['none', 'average', 'dim', 'dark']), rnd() < 0.4 ? 'none' : n(20, 200, 1), pickOne(['none', 'd65', 'd50', 'a'])], 1) }),
+  zcam: () => ({ args: trim([opaque(), rnd() < 0.4 ? 'none' : n(-10, 10, 1), rnd() < 0.4 ? 'none' : n(-10, 10, 1), rnd() < 0.4 ? 'none' : n(-30, 30, 1), pickOne(['none', 'var(--gamut-surround-average)', 'var(--gamut-surround-dim)', 'var(--gamut-surround-dark)']), rnd() < 0.5 ? 'none' : n(20, 200, 1), pickOne(['none', 'd65', 'd50', 'a'])], 1) }),
   'hk-match': () => ({ args: trim([opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.4 ? 'none' : n(20, 85, 1), rnd() < 0.4 ? 'none' : n(0.3, 1.5, 2)], 1) }),
-  'cam16-vc': () => ({ args: trim([opaque(), pickOne(['none', 'average', 'dim', 'dark']), rnd() < 0.4 ? 'none' : n(20, 200, 1), pickOne(['none', 'd65', 'd50', 'a'])], 1) }),
-  'hct-vc': () => ({ args: trim([rnd() < 0.2 ? 'none' : n(0, 360, 2), rnd() < 0.2 ? 'none' : n(0, 90, 2), rnd() < 0.2 ? 'none' : n(5, 95, 1), pickOne(['none', 'average', 'dim', 'dark']), rnd() < 0.5 ? 'none' : n(5, 100, 1), pickOne(['none', 'd65', 'd50', 'a'])], 0) }),
+  'cam16-vc': () => ({ args: trim([opaque(), pickOne(['none', 'var(--gamut-surround-average)', 'var(--gamut-surround-dim)', 'var(--gamut-surround-dark)']), rnd() < 0.4 ? 'none' : n(20, 200, 1), pickOne(['none', 'd65', 'd50', 'a'])], 1) }),
+  'hct-vc': () => ({ args: trim([rnd() < 0.2 ? 'none' : n(0, 360, 2), rnd() < 0.2 ? 'none' : n(0, 90, 2), rnd() < 0.2 ? 'none' : n(5, 95, 1), pickOne(['none', 'var(--gamut-surround-average)', 'var(--gamut-surround-dim)', 'var(--gamut-surround-dark)']), rnd() < 0.5 ? 'none' : n(5, 100, 1), pickOne(['none', 'd65', 'd50', 'a'])], 0) }),
   'soft-proof': () => ({ args: trim([opaque(), rnd() < 0.4 ? 'none' : n(0, 1, 2), rnd() < 0.4 ? 'none' : n(2.2, 3.4, 2), rnd() < 0.5 ? 'none' : pickOne(['0', '1']), rnd() < 0.5 ? 'none' : pickOne(['0', '1']), pickOne(['fogra39', 'uncoated', 'newsprint'])], 1) }),
   'minde-3d': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : n(0.5, 2, 2)], 1), target: okTarget() }),
   'ciede2000-fit': () => ({ args: [opaque()], target: okTarget() }),
@@ -82,10 +81,9 @@ export const CASES = {
   'lut-cine': () => ({ args: [opaque()] }),
   'lut-kodak': () => ({ args: [opaque()] }),
   'icc-cmyk': () => ({ args: trim([n(0, 1), n(0, 1), n(0, 1), n(0, 1), n(0, 1, 2)], 0) }),
-  relight: () => ({ args: trim([color(), pickOne(['none', 'a', 'd50', 'd65', 'fl2', 'fl11', 'ledb1'])], 1) }),
   kelvin: () => ({ args: trim([rnd() < 0.2 ? 'none' : n(1000, 25000, 0), rnd() < 0.3 ? 'none' : n(-0.04, 0.04, 4)], 0) }),
-  'cvd-sim': () => ({ args: trim([color(), pickOne(['none', 'deutan', 'protan', 'tritan']), rnd() < 0.3 ? 'none' : n(0, 1, 2)], 1) }),
-  adapt: () => ({ args: trim([color(), pickOne(['none', 'd65', 'd50', 'a', 'fl2', 'e', 'd75']), pickOne(['none', 'd65', 'd50', 'a', 'fl2', 'e', 'd75'])], 1) }),
+  'cvd-sim': () => ({ args: trim([color(), pickOne(['none', 'var(--gamut-deutan)', 'var(--gamut-protan)', 'var(--gamut-tritan)']), rnd() < 0.3 ? 'none' : n(0, 1, 2)], 1) }),
+  adapt: () => ({ args: trim([color(), pickOne(['none', 'var(--gamut-d65)', 'var(--gamut-d50)', 'var(--gamut-a)', 'var(--gamut-fl2)', 'var(--gamut-e)', 'var(--gamut-d75)']), pickOne(['none', 'var(--gamut-d65)', 'var(--gamut-d50)', 'var(--gamut-a)', 'var(--gamut-fl2)', 'var(--gamut-e)', 'var(--gamut-d75)'])], 1) }),
   hct: () => ({ args: trim([rnd() < 0.2 ? 'none' : n(0, 360, 2), rnd() < 0.2 ? 'none' : n(0, 110, 2), rnd() < 0.2 ? 'none' : n(1, 99, 1)], 0) }),
   'delta-e': () => {
     const m = pickOne([undefined, 'de2000', 'ok', '76']);
@@ -98,7 +96,6 @@ export const CASES = {
     return { args: m === undefined ? [opaque(), opaque()] : [opaque(), opaque(), m], out, target: okTarget() };
   },
   'paint-unmix': () => ({ args: trim([opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque(), rnd() < 0.5 ? 'none' : opaque()], 1) }),
-  'spectral-mix': () => ({ args: trim([opaque(), rnd() < 0.3 ? 'none' : opaque(), rnd() < 0.4 ? 'none' : n(0.1, 4, 2), rnd() < 0.4 ? 'none' : n(0.1, 4, 2)], 1) }),
   'spectral-31': () => ({ args: trim([opaque(), pickOne(['d65', 'a', 'd50', 'fl2', 'fl11', 'led-b1', 'sodium-hps']), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2), rnd() < 0.5 ? 'none' : n(-0.25, 0.25, 2)], 1) }),
 };
 
@@ -109,7 +106,7 @@ export function classStyle(f, { args, target }) {
   // an argument standing for an ancestor's property of another name (--gamut for --gamut-target) is the case's target;
   // one named as the property (--gamut-space) is set here, on the class's parent, which a style query reads
   args.forEach((v, i) => { if (v !== undefined && v !== 'none' && names[i] !== '--gamut-metric' && !Object.entries(f.container ?? {}).some(([k, a]) => a === names[i] && k !== a)) set.push(`${names[i]}: ${v}`); });
-  if (f.cls === 'color-mix') set.push(`--gamut-mix-count: ${(args.length) >> 1}`);
+  if (f.cls === 'color-mix') set.push(`--gamut-count: ${(args.length) >> 1}`);
   if (f.cls === 'color-interpolate') set.push(`--gamut-stops: ${(args.length - 2) >> 1}`);
   return set.join('; ');
 }
@@ -138,11 +135,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (unknown.length) { console.log(`FAIL no function for ${unknown.join(' ')}`); process.exit(1); }
   const cases = Object.fromEntries(fns.map((f) => [f.cls, Array.from({ length: 200 }, CASES[f.cls])]));
   // each argument the type its input takes, so a fixture in the wrong order can't pass as both forms' fallback
-  const COLOR = /^--gamut-(in|bg|fg|peer|brand|hk-ref|de-[ab]|p\d|pigment-\d|readable-(from|to)|try-\d|mix-\d|stop-\d|layer-\d|equal-[ab]|hdr-\d)$/, NUM = /^(none|-?[\d.]+(e[-+]?\d+)?(%|deg|rad|grad|turn)?|calc\(.*\))$/;
-  const KEYWORD = new Set(['--gamut', '--gamut-space', '--gamut-illuminant', '--gamut-cvd', '--gamut-from', '--gamut-to', '--gamut-metric', '--gamut-method', '--gamut-target', '--gamut-surround', '--gamut-to-surround', '--gamut-white', '--gamut-to-white', '--gamut-zcam-mode', '--gamut-press']);
+  const COLOR = /^--gamut-(in|bg|fg|peer|brand|hk-ref|de-[ab]|p\d|pigment-\d|readable-(from|to)|try-\d|\d|equal-[ab]|from|to|cvd)$/, NUM = /^(none|-?[\d.]+(e[-+]?\d+)?(%|deg|rad|grad|turn)?|calc\(.*\)|var\(--gamut-surround-(average|dim|dark)\))$/;
+  const KEYWORD = new Set(['--gamut', '--gamut-space', '--gamut-illuminant', '--gamut-metric', '--gamut-method', '--gamut-target', '--gamut-white', '--gamut-to-white', '--gamut-zcam-mode', '--gamut-press']);
   const misfit = fns.flatMap((f) => cases[f.cls].flatMap((c) => c.args.map((v, i) => [f.args[i].split(/[ :]/)[0], v]).filter(([n, v]) => v !== undefined && v !== 'none' && !KEYWORD.has(n) && (COLOR.test(n) ? NUM.test(v) && !/^calc/.test(v) : !NUM.test(v))).map(([n, v]) => `${f.cls} ${n}: ${v}`)));
   if (misfit.length) { console.log(`FAIL: ${misfit.length} arguments of another type than their input takes: ${misfit.slice(0, 6).join(' | ')}`); process.exit(1); }
-  const fallbacks = fns.map((f) => `<b data-f="${f.cls}" style="background: rgb(1 2 3); background: ${paint(f, call(f, cases[f.cls][0]))}"></b>`).join('');
+  const fallbacks = fns.map((f) => {
+    const c0 = cases[f.cls].find((c) => !c.args.some((a) => /var\(/.test(a))) ?? { args: cases[f.cls][0].args.slice(0, 1) };
+    return `<b data-f="${f.cls}" style="background: rgb(1 2 3); background: ${paint(f, call(f, c0))}"></b>`;
+  }).join('');
   let fail = 0;
   for (const e of pick()) {
     const { browser, page } = await open(e);

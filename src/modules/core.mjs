@@ -221,7 +221,7 @@ export function coreParts({ pool = null } = {}) {
       ...SHARED_CURRENT_REGISTERS,
     ],
     rules: [
-      { selector: ':where(:has(> .palette-step)), .palette-step, .cam16-fit', decls: [mt.adStep] },
+      { selector: ':where(:has(> .palette-step)), .palette-step', decls: [mt.adStep] },
       { selector: '.palette-step', decls: [{ name: '--gamut--sd', expr: SEED }, { name: '--gamut-out', expr: SEED }] },
       { selector: '.palette-step', wrap: NOT_ALPHA_SUPPORTS, decls: [{ name: '--gamut--in0', expr: IN0 }] },
       { selector: '.palette-step', wrap: ALPHA_SUPPORTS, decls: [{ name: '--gamut--in0', expr: IN0_ONE }] },
@@ -269,7 +269,7 @@ export function coreParts({ pool = null } = {}) {
     ],
   }));
 
-  const spacesSmallCss = [alphaPart({ sharedGuardSelectors: '.alpha, .adapt, .target-fit' }), lightDarkPart(), equalPart()];
+  const spacesSmallCss = [alphaPart({ sharedGuardSelectors: '.alpha, .adapt' }), lightDarkPart(), equalPart()];
   const fnCss = hwCoreMapperFunctions(pool).fitScreenFn;
   return {
     coreCss,

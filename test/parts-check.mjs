@@ -68,17 +68,17 @@ if (!want || want === 'text') {
 const CASES = {
   'fit-screen': '--gamut-in: oklch(0.75 0.4 60); background: var(--gamut-out)',
   'screen-edge': '--gamut-in: oklch(0.6 0.1 250); --gamut-rel: 0.8; background: var(--gamut-out)',
-  pipe: '--gamut-in: oklch(0.75 0.35 145); background: var(--gamut-pipe-out); color: var(--gamut-text)',
+  pipe: '--gamut-in: color(display-p3 1 0.2 0.1); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb); background: var(--gamut-out)',
   'palette-step': '--gamut-in: oklch(0.6 0.2 150); --gamut-step: 300; background: var(--gamut-out)',
   'fit-gradient': '--gamut-gradient-from: oklch(0.7 0.35 30); --gamut-gradient-to: oklch(0.6 0.3 260); background: linear-gradient(var(--gamut-gradient-stops))',
   'readable-text': '--gamut-bg: wheat; --gamut-readable-from: tan; color: var(--gamut-text)',
   'contrast-color': '--gamut-bg: #fdf6e3; --gamut-try-1: #cb4b16; --gamut-try-2: #268bd2; color: var(--gamut-text)',
-  'color-layers': '--gamut-layer-1: rgb(0 0 0 / 0.3); --gamut-layer-2: tomato; background: var(--gamut-out)',
-  'color-interpolate': '--gamut-stop-1: red; --gamut-stop-2: blue; --gamut-at-1: 0; --gamut-at-2: 1; --gamut-t: 0.3; background: var(--gamut-out)',
-  'color-mix': '--gamut-mix-1: red; --gamut-mix-2: blue; --gamut-mix-3: lime; background: var(--gamut-out)',
+  'color-layers': '--gamut-1: rgb(0 0 0 / 0.3); --gamut-2: tomato; background: var(--gamut-out)',
+  'color-interpolate': '--gamut-1: red; --gamut-2: blue; --gamut-at-1: 0; --gamut-at-2: 1; --gamut-t: 0.3; background: var(--gamut-out)',
+  'color-mix': '--gamut-1: red; --gamut-2: blue; --gamut-3: lime; background: var(--gamut-out)',
   alpha: '--gamut-in: red; --gamut-alpha-value: 0.5; background: var(--gamut-out)',
   'device-cmyk': '--gamut-cmyk-c: 0.1; --gamut-cmyk-m: 0.5; --gamut-cmyk-y: 0.9; --gamut-cmyk-k: 0.1; background: var(--gamut-out)',
-  'light-dark': '--gamut-light: yellow; --gamut-dark: blue; background: var(--gamut-out)',
+  'light-dark': '--gamut-light: yellow; --gamut-surround-dark: blue; background: var(--gamut-out)',
   'color-equal': '--gamut-equal-a: red; --gamut-equal-b: color(srgb-linear 0 0 1)',
   okhsl: '--gamut-okhsl-h: 145; --gamut-okhsl-s: 0.9; --gamut-okhsl-l: 0.7; background: var(--gamut-out)',
   'okhsl-from': '--gamut-in: oklch(0.6 0.15 30); --gamut-okhsl-l: 0.8; background: var(--gamut-out)',
@@ -89,18 +89,15 @@ const CASES = {
   'rec2100-pq': '--gamut-rec2100-r: 0.5; --gamut-rec2100-g: 0.4; --gamut-rec2100-b: 0.3; background: var(--gamut-out)',
   'rec2100-hlg': '--gamut-rec2100-r: 0.5; --gamut-rec2100-g: 0.4; --gamut-rec2100-b: 0.3; background: var(--gamut-out)',
   'rec2100-linear': '--gamut-rec2100-r: 0.5; --gamut-rec2100-g: 0.4; --gamut-rec2100-b: 0.3; background: var(--gamut-out)',
-  'hdr-color': '--gamut-hdr-1: color(display-p3 1 1 0.33); --gamut-hdr-2: color(xyz-d65 18.6 21.5 7.8); --gamut-hdr-h1: 0.5; --gamut-hdr-h2: 4; --gamut-headroom: 2; background: var(--gamut-out)',
+  'hdr-color': '--gamut-1: color(display-p3 1 1 0.33); --gamut-2: color(xyz-d65 18.6 21.5 7.8); --gamut-h1: 0.5; --gamut-h2: 4; --gamut-headroom: 2; background: var(--gamut-out)',
   'bt2390-pq': '--gamut-pq-signal: 0.75; --gamut-pq-master: 1000; --gamut-pq-display: 203',
   'color-extract': '--gamut-in: oklch(0.7 0.1 250)',
   'minde-3d': '--gamut-in: oklch(0.75 0.4 60); --gamut-wl: 1; background: var(--gamut-out)',
   'ciede2000-fit': '--gamut-c2k-l: 55; --gamut-c2k-c: 110; --gamut-c2k-h: 40; background: var(--gamut-out)',
   'cam16-fit': '--gamut-in: color(display-p3 1 0 0); background: var(--gamut-out)',
-  'extract-24': '--gamut-in: rgb(210 90 45)',
   'apca-text': '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-lc: 75; color: var(--gamut-text)',
   'wcag-cvd': '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-ratio: 4.5; color: var(--gamut-text)',
-  'spectral-mix': '--gamut-pigment-1: #002185; --gamut-pigment-2: #fcd200; --gamut-weight-1: 1; --gamut-weight-2: 1; background: var(--gamut-out)',
   'icc-cmyk': '--gamut-cmyk-c: 0.2; --gamut-cmyk-m: 0.6; --gamut-cmyk-y: 0.85; --gamut-cmyk-k: 0.1; background: var(--gamut-out)',
-  relight: '--gamut-in: #c86432; background: var(--gamut-out)',
   kelvin: '--gamut-temp: 3200; --gamut-duv: 0.005; background: var(--gamut-out)',
   'cvd-sim': '--gamut-in: #dc2626; --gamut-severity: 1; background: var(--gamut-out)',
   daltonize: '--gamut-in: #dc2626; --gamut-severity: 1; --gamut-strength: 0.7; background: var(--gamut-out)',
@@ -113,21 +110,17 @@ const CASES = {
   'brand-repair': '--gamut-bg: #ffffff; --gamut-in: #22c55e; --gamut-peer: #eab308; --gamut-lc: 60; --gamut-sep: 0.16; background: var(--gamut-out)',
   'theme-solve': '--gamut-fg: rgb(235 88 68); --gamut-bg: rgb(142 54 58); --gamut-lc: 75; color: var(--gamut-fg-out); background: var(--gamut-bg-out)',
   'paint-unmix': '--gamut-in: rgb(126 62 128); background: var(--gamut-out)',
-  'lut-filmic': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
-  'lut-cine': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
-  'lut-kodak': '--gamut-lut-r: 0.75; --gamut-lut-g: 0.4; --gamut-lut-b: 0.2',
-  'pipe-v2': '--gamut-in: color(display-p3 1 0.2 0.1); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb); background: var(--gamut-pipe-out)',
-  'target-fit': '--gamut-in: oklch(0.75 0.35 145); --gamut-target: srgb; background: var(--gamut-out)',
+  'lut-filmic': '--gamut-in: color(srgb 0.75 0.4 0.2)',
+  'lut-cine': '--gamut-in: color(srgb 0.75 0.4 0.2)',
+  'lut-kodak': '--gamut-in: color(srgb 0.75 0.4 0.2)',
   'hdr-tone': '--gamut-in: color(srgb-linear 2.5 0.8 0.2); --gamut-headroom: 1; background: var(--gamut-out)',
   zcam: '--gamut-in: #3b82f6; --gamut-zcam-dj: 5; background: var(--gamut-out)',
-  surround: '--gamut-in: #3b82f6; --gamut-to-surround: dark; background: var(--gamut-out)',
   'dark-adapt': '--gamut-in: #3b82f6; background: var(--gamut-out)',
   'hk-match': '--gamut-in: #ef4444; --gamut-hk-ref: #94a3b8; background: var(--gamut-out)',
-  'cam16-vc': '--gamut-in: #3b82f6; --gamut-to-surround: dim; background: var(--gamut-out)',
+  'cam16-vc': '--gamut-in: #3b82f6; --gamut-to-surround: var(--gamut-surround-dim); background: var(--gamut-out)',
   'hct-vc': '--gamut-hct-h: 260; --gamut-hct-c: 55; --gamut-hct-t: 45; background: var(--gamut-out)',
   'soft-proof': '--gamut-in: #ff2040; --gamut-gcr: 0.5; --gamut-tac: 3; background: var(--gamut-out)',
   check: '--gamut-in: color(display-p3 1 0 0); --gamut-target: srgb; background: var(--gamut-in-gamut)',
-  'chroma-boost': '--gamut-in: oklch(0.6 0.14 145); --gamut-boost: 1.35; background: var(--gamut-out)',
   system: '--gamut-brand: #3b82f6; background: var(--gamut-sys-primary); color: var(--gamut-sys-on-primary)',
   'palette-solve': '--gamut-bg: #ffffff; --gamut-c1: #3b82f6; --gamut-c2: #ef4444; background: var(--gamut-out-1)',
   'spectral-31': '--gamut-in: #c86432; background: var(--gamut-out)',
@@ -137,14 +130,12 @@ if (missingCase.length) say(false, `order: no case for ${missingCase.join(', ')}
 const lutEl = (name, st) => `<div class="gamut-lut-${name}" style="${st};display:block;background:var(--gamut-out)"></div>`;
 const element = (p) => p === 'bt2390-pq' ? `<div class="gamut-bt2390-pq" style="${CASES[p]};opacity:var(--gamut-pq-out)"></div>`
   : p === 'color-equal' ? `<div class="gamut-color-equal" style="${CASES[p]}"><i style="display:block;opacity:calc(0.2 + 0.8 * var(--gamut-equal))"></i></div>`
-  : p === 'extract-24' ? `<div class="gamut-extract-24" style="${CASES[p]}"><i style="display:block;background:rgb(var(--gamut-r) var(--gamut-g) var(--gamut-b))"></i></div>`
   : p === 'delta-e' ? `<div class="gamut-delta-e" style="${CASES[p]}"><i style="display:block;opacity:calc(0.2 + var(--gamut-de2000) / 200)"></i></div>`
   : p === 'contrast-score' ? `<div class="gamut-contrast-score" style="${CASES[p]}"><i style="display:block;opacity:calc(0.2 + var(--gamut-wcag) / 30)"></i></div>`
   : p === 'color-extract' ? `<div class="gamut-color-extract" style="${CASES[p]}"><i class="gamut-color-extract-read gamut-extract-lch" style="display:block;background:lch(from red var(--gamut-lch-l) c h)"></i></div>`
   : p === 'lut-filmic' ? lutEl('filmic', CASES[p])
   : p === 'lut-cine' ? lutEl('cine', CASES[p])
   : p === 'lut-kodak' ? lutEl('kodak', CASES[p])
-  : p === 'pipe' ? `<i class="gamut-pipe gamut-s1-fit-srgb gamut-s2-readable-text" style="display:block;${CASES[p]}"></i>`
   : `<i class="gamut-${p}" style="display:block;${CASES[p]}"></i>`;
 const settle = (p) => p.evaluate(async () => {
   await document.fonts.ready;

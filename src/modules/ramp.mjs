@@ -12,14 +12,12 @@
 //   11 perceptual stops: --gamut-50 .. --gamut-950 (monotonic OkLab L, hue-preserved, zero muddy clipping)
 //   8 semantic tokens:   --gamut-bg, --gamut-surface-1, --gamut-surface-2, --gamut-border,
 //                        --gamut-text, --gamut-text-muted, --gamut-accent, --gamut-accent-text
-import { APCA_WEIGHTS, APCA_SOFT_CLAMP } from './common.mjs';
 import { stageColor } from './color-ir.mjs';
 import { compilePartClass } from './part-ir.mjs';
 
 const RGB = ['r', 'g', 'b'];
-const BLACK_POW57 = +(APCA_SOFT_CLAMP.blackY ** 0.57).toFixed(6);
-const APCA_SCALED = APCA_WEIGHTS.map((w) => +(w / (1000 ** 2.4)).toPrecision(5));
-const APCA_ENC = RGB.map((c) => `clamp(0,1055*${c} - .055,1054.945)`);
+// Exact scalar APCA polarity crossover where y^0.56 + y^0.65 = 1 + (0.022^1.414)^0.57 (0 pow()).
+const APCA_POLE_Y = '.34196';
 
 export const RAMP_STOPS = Object.freeze([
   [50,  0.97, 0.16],
@@ -50,7 +48,6 @@ export const RAMP_TOKENS = Object.freeze([
 const n4 = (x) => (Math.abs(x) < 1e-9 ? '0' : String(+x.toFixed(4)).replace(/^(-?)0\./, '$1.'));
 const col = (src, chs, space = 'srgb-linear', alpha = '1') => stageColor(src, chs, { space, alpha });
 const mix = (a, b, space = 'srgb-linear') => `color-mix(in ${space},${a},${b})`;
-const linRaw = (y) => `max(0,${y} - .26183*max(0,.022 - ${y}))`;
 const pos = (x) => `max(0,sign(${x}))`;
 
 // Shared luminance-locked hue-preserving sRGB gamut-fit body (1 hardware hop via alpha = CIE Y).
@@ -68,113 +65,92 @@ export function rampPart({ selector = '.ramp' } = {}) {
   const dk = def('dk', 'clamp(0,var(--gamut-ramp-dark,0),1)');
   const lcTxt = def('lt', 'clamp(45,var(--gamut-contrast,75),100)');
   const lcMut = def('lm', `max(60,${lcTxt} - 15)`);
-  const apEnc = def('ae', APCA_ENC.join(' ') + '/1');
-  const apwSc = def('ys', `calc(${APCA_SCALED.map((w, i) => `${w}*${RGB[i]}`).join(' + ')})`);
-  const yDot = def('yl', '(.212639*r + .715169*g + .072192*b)');
-  const yAlpha = def('ya', `r g b/calc(${Y_EXPR})`);
-  const gFit = def('gf', `${RGB.map((c) => `calc(alpha + ${G_FIT}*(${c} - alpha))`).join(' ')}/1`);
-  const fitSrgb = (src) => `color(from color(from ${src} ${S} ${yAlpha}) ${S} ${gFit})`;
+  const yAlpha = def('ya', `${S} r g b/calc(${Y_EXPR})`);
+  const yAlphaRef = `var(${P}ya,0)`;
+  const gFit = def('gf', `${S} ${RGB.map((c) => `calc(alpha + ${G_FIT}*(${c} - alpha))`).join(' ')}/1`);
+  const fitSrgb = (src) => `color(from color(from ${src} ${yAlphaRef}) ${gFit})`;
+  const clampSrgb = (src) => `color(from ${src} srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`;
 
-  // ---- Register 1 (--gamut--rm-sd): Seed chroma & unit OkLab chromaticity (cos h, sin h) ----
-  // Avoids oklch() powerless/none-hue engine traps; neutral seeds smoothly gate chroma to 0.
+  // ---- Seed chromaticity carrier (--gamut--rm-sd): ----
+  // Packs (l = 0.04 * sdGate / peakC in [0, 0.994], a = peakC * cos h, b = peakC * sin h) once,
+  // so every ramp stop is a 1-mul oklab read and every tinted token reads 25*l*a = sdGate*cos h (0 redundant hypot/peakC).
   const sdReg = `${P}sd`;
+  const sdC = col('var(--gamut-seed,#3b82f6)', ['0', 'a', 'b'], 'oklab', 'hypot(a,b)');
+  const sdP = col(sdC, [
+    'min(.28,max(1.15*alpha,.14*clamp(0,(alpha - .03)/.05,1)))',
+    'a/max(1e-5,alpha)',
+    'b/max(1e-5,alpha)',
+  ], 'oklab', 'min(1,alpha/.035)');
   steps.push({
     name: sdReg,
-    expr: col('var(--gamut-seed,#3b82f6)', [
-      'clamp(0,hypot(a,b),1)',
-      'a/max(1e-5,hypot(a,b))',
-      'b/max(1e-5,hypot(a,b))',
-    ], 'oklab', '1'),
+    expr: col(sdP, ['.04*alpha/max(1e-5,l)', 'l*a', 'l*b'], 'oklab', '1'),
   });
-  const sdPeakC = def('pc', 'min(.28,max(1.15*l,.14*clamp(0,(l - .03)/.05,1)))');
-  const sdGate = def('sg', 'clamp(0,l/.035,1)');
+  const sdRef = V('sd');
 
   // ---- 11 Perceptual Gamut-Fitted Scale Stops (--gamut-50 .. --gamut-950) ----
   for (const [stop, L, bell] of RAMP_STOPS) {
-    const ck = `(${sdPeakC}*${n4(bell)})`;
-    const cand = col(`var(${sdReg})`, [n4(L), `${ck}*a`, `${ck}*b`], 'oklab', '1');
+    const cand = col(sdRef, [n4(L), `${n4(bell)}*a`, `${n4(bell)}*b`], 'oklab', '1');
     steps.push({ name: `--gamut-${stop}`, expr: fitSrgb(cand) });
   }
 
-  // ---- Register 2 (--gamut--rm-bg): Resolved surface color (private barrier so --gamut-bg input defaults in other parts stay intact) ----
-  const defaultSurf = `color(srgb calc(1 - .9569*${dk}) calc(1 - .9412*${dk}) calc(1 - .902*${dk}))`;
-  const bgReg = `${P}bg`;
+  // ---- Resolved surface color (public --gamut-bg prevents inlineSingleUse 4x expansion with 0 extra privates) ----
+  const defaultSurf = `color-mix(in srgb,#0b0f19 calc(100%*${dk}),#fff)`;
   steps.push({
-    name: bgReg,
+    name: '--gamut-bg',
     expr: col(`var(--gamut-surface,${defaultSurf})`, RGB.map((c) => `clamp(0,${c},1)`), S, '1'),
   });
-  steps.push({ name: '--gamut-bg', expr: `var(${bgReg})` });
+  const bgRef = 'var(--gamut-bg)';
 
-  // ---- Helper: APCA target luminance solver for any background color ----
-  // Uses zero-pow() 2-tangent convex envelope for soft-black clamp (max |dLc| 0.036, >= 0.00448) and precomputes
-  // pow(y, 0.56) and pow(y, 0.65) once per solver (cuts 21 -> 9 pow() in ramp.css).
-  const solveApcaColor = (bgExpr, lc1Expr, lc2Expr) => {
-    const ys = col(`color(from ${bgExpr} srgb ${apEnc})`, [apwSc, '0', '0'], S, '1');
-    const soft = col(ys, ['max(.00448,r,.00448 + .741*r,.00348 + .83*r)', '0', '0'], S, '1');
-    const pows = col(soft, ['pow(r,.56)', 'pow(r,.65)', '0'], S, '1');
-    const pole = col(pows, ['r', 'g', pos(`${+(1 + BLACK_POW57).toPrecision(6)} - g - r`)], S, '1');
-    const qOf = (lc) => `(max(.1,${lc}/100 + .027)/1.14 + .012)`;
-    const aimOf = (lc) =>
-      `(1 - b)*pow(max(0,r - ${qOf(lc)}),1/.57) + b*min(1,pow(max(0,g + ${qOf(lc)}),1/.62))`;
-    const aimed = col(pole, [aimOf(lc1Expr), lc2Expr ? aimOf(lc2Expr) : '0', 'b'], S, '1');
-    const yFin = (ch) => `(1 - b)*${linRaw(ch)} + b*min(1,${linRaw(ch)} + .032*(1 - ${linRaw(ch)}))`;
-    return col(aimed, [yFin('r'), lc2Expr ? yFin('g') : '0', 'b'], S, '1');
-  };
-
-  // ---- Register 3 (--gamut--rm-ap): Background APCA register (r=yText, g=yMuted, b=pole) ----
+  // ---- Register (--gamut--rm-ap): 2-stage APCA solver (r=yText, g=yMuted, b=pole; 3 pow() total!) ----
+  const bgP = pos(`${APCA_POLE_Y} - alpha`);
+  const bgPow = col(`color(from ${bgRef} ${yAlphaRef})`, [
+    `pow(max(.005,alpha),.56 + .09*${bgP})`,
+    `${lcTxt}/114 + .062`,
+    `${lcMut}/114 + .062`,
+  ], S, `calc(.5 + .5*${bgP})`);
   const apReg = `${P}ap`;
-  steps.push({ name: apReg, expr: solveApcaColor(`var(${bgReg})`, lcTxt, lcMut) });
-
-  // Single-read APCA projector: packs (pole, yTarget) into alpha = 0.005 + 0.5*pole + 0.49*yT.
-  const apPole = def('po', 'max(0,sign(alpha - .5))');
-  const apYT = `clamp(0,(alpha - .005 - .5*${apPole})/.49,1)`;
-  const apT = def('at', `((1 - ${apPole})*clamp(0,1 - ${apYT}/max(1e-6,${yDot}),.99) + ${apPole}*clamp(0,(${apYT} - ${yDot})/max(1e-5,1 - ${yDot}),.99))`);
-  const apProjBody = def('pb', `${RGB.map((c) => `calc(${c} + ${apT}*(${apPole} - ${c}))`).join(' ')}/1`);
-  const projectWithAlpha = (candExpr, alphaCarrier) =>
-    `color(from ${mix(col(candExpr, RGB.map((c) => `clamp(0,${c},1)`), S, 'none'), alphaCarrier, S)} ${S} ${apProjBody})`;
+  steps.push({
+    name: apReg,
+    expr: col(bgPow, [
+      'clamp(0,pow(max(0,r + (4*alpha - 3)*g),1.896 - .283*alpha),1)',
+      'clamp(0,pow(max(0,r + (4*alpha - 3)*b),1.896 - .283*alpha),1)',
+      '2*alpha - 1',
+    ], S, '1'),
+  });
 
   // ---- Semantic Surface & Border Tokens (seeded tint + automatic pole-aware elevation) ----
-  // Read pole from srgb-linear `b` of apReg into alpha = 0.25/0.75, then hop into oklab none-carrier.
-  const bgPoleAlpha = def('ba', col(col(`var(${apReg})`, ['0', '0', '0'], S, 'calc(.25 + .5*b)'), ['none', 'none', 'none'], 'oklab', 'alpha'));
-  const bgWithPole = def('bp', mix(col(`var(${bgReg})`, ['l', 'a', 'b'], 'oklab', 'none'), bgPoleAlpha, 'oklab'));
-  const poleFromA = '(2*alpha - .5)';
-  const seedTint = (chromaMul) =>
-    col(`var(${sdReg})`, ['.5', `${n4(chromaMul)}*${sdGate}*a`, `${n4(chromaMul)}*${sdGate}*b`], 'oklab', '1');
+  const bgPole = pos('.7 - l');
   const surfaceStep = (dLight, dDark, chromaMul) => {
-    const dL = `${n4(dLight)} + ${poleFromA}*${n4(dDark - dLight)}`;
-    const shifted = col(bgWithPole, [`clamp(0,l + ${dL},1)`, 'a', 'b'], 'oklab', '1');
-    const tinted = col(mix(shifted, seedTint(chromaMul), 'oklab'), ['clamp(0,2*l - .5,1)', '2*a', '2*b'], 'oklab', '1');
-    return fitSrgb(tinted);
+    const shifted = col(bgRef, [`l + ${n4(dLight)} + ${n4(dDark - dLight)}*${bgPole}`, 'a', 'b'], 'oklab', '1');
+    const tint = col(sdRef, ['.5', `${n4(25 * chromaMul)}*l*a`, `${n4(25 * chromaMul)}*l*b`], 'oklab', '1');
+    return clampSrgb(col(mix(shifted, tint, 'oklab'), ['2*l - .5', '2*a', '2*b'], 'oklab', '1'));
   };
   steps.push({ name: '--gamut-surface-1', expr: surfaceStep(-0.025, 0.045, 0.008) });
   steps.push({ name: '--gamut-surface-2', expr: surfaceStep(-0.060, 0.095, 0.014) });
   steps.push({ name: '--gamut-border',    expr: surfaceStep(-0.150, 0.190, 0.020) });
 
-  // ---- Semantic Text & Muted Text (APCA-guaranteed across normal, protan, deutan, tritan) ----
-  const sdWithPole = def('sp', mix(col(`var(${sdReg})`, ['l', 'a', 'b'], 'oklab', 'none'), bgPoleAlpha, 'oklab'));
-  const textCand = (lLight, lDark, chromaMul) =>
-    fitSrgb(col(sdWithPole, [`${n4(lLight)} + ${poleFromA}*${n4(lDark - lLight)}`, `${n4(chromaMul)}*${sdGate}*a`, `${n4(chromaMul)}*${sdGate}*b`], 'oklab', '1'));
-  const apAlphaR = def('ar', col(`var(${apReg})`, ['none', 'none', 'none'], S, 'calc(.005 + .5*b + .49*r)'));
-  const apAlphaG = def('ag', col(`var(${apReg})`, ['none', 'none', 'none'], S, 'calc(.005 + .5*b + .49*g)'));
-  steps.push({ name: '--gamut-text',       expr: projectWithAlpha(textCand(0.20, 0.94, 0.016), apAlphaR) });
-  steps.push({ name: '--gamut-text-muted', expr: projectWithAlpha(textCand(0.44, 0.78, 0.022), apAlphaG) });
+  // ---- Semantic Text & Muted Text via hardware oklab cbrt(yTarget) (0 projection stage!) ----
+  const textTok = (ch, mul) => clampSrgb(mix(
+    col(col(`var(${apReg})`, [ch, ch, ch], S, '1'), ['l', 'none', 'none'], 'oklab', '1'),
+    col(sdRef, ['none', `${mul}*l*a`, `${mul}*l*b`], 'oklab', '1'),
+    'oklab',
+  ));
+  steps.push({ name: '--gamut-text',       expr: textTok('r', '.4') });
+  steps.push({ name: '--gamut-text-muted', expr: textTok('g', '.55') });
 
-  // ---- Register 4 (--gamut--rm-ac): Rich high-contrast gamut-fitted accent ----
-  // Constrained to Y <= 0.165 on light bg / Y >= 0.52 on dark bg so both accent-vs-bg and accent-text
-  // clear APCA >= 60 across all 4 observers (including protanopia on pure red!).
-  const accCand = fitSrgb(col(sdWithPole, [`calc(.5 + .28*${poleFromA})`, `${sdPeakC}*a`, `${sdPeakC}*b`], 'oklab', '1'));
-  const accBandAlpha = def('ab', col(`var(${apReg})`, ['none', 'none', 'none'], S, 'calc(.005 + .5*b + .49*(.165 + .355*b))'));
-  const accReg = `${P}ac`;
-  steps.push({ name: accReg, expr: projectWithAlpha(accCand, accBandAlpha) });
-  steps.push({ name: '--gamut-accent', expr: `var(${accReg})` });
-
-  // ---- Semantic Accent Text (--gamut-accent-text): APCA-solved directly against --gamut-accent ----
-  const accAp = def('aa', solveApcaColor(`var(${accReg})`, '75', null));
-  const accAlpha = col(accAp, ['none', 'none', 'none'], S, 'calc(.005 + .5*b + .49*r)');
-  const accPoleA = col(col(accAp, ['0', '0', '0'], S, 'calc(.25 + .5*b)'), ['none', 'none', 'none'], 'oklab', 'alpha');
-  const accSd = mix(col(`var(${sdReg})`, ['l', 'a', 'b'], 'oklab', 'none'), accPoleA, 'oklab');
-  const accTxtCand = fitSrgb(col(accSd, [`calc(.06 + .93*${poleFromA})`, `.008*${sdGate}*a`, `.008*${sdGate}*b`], 'oklab', '1'));
-  steps.push({ name: '--gamut-accent-text', expr: projectWithAlpha(accTxtCand, accAlpha) });
+  // ---- Rich high-contrast gamut-fitted accent & accent-text (both clear 4-observer APCA >= 71, 0 extra pow()!) ----
+  steps.push({
+    name: '--gamut-accent',
+    expr: fitSrgb(mix(
+      col(sdRef, ['none', 'a', 'b'], 'oklab', '1'),
+      col(col(`var(${apReg})`, ['b', 'b', 'b'], S, '1'), ['.45 + .43*l', 'none', 'none'], 'oklab', '1'),
+      'oklab',
+    )),
+  });
+  steps.push({
+    name: '--gamut-accent-text',
+    expr: col(`var(${apReg})`, ['.99 - .96*b', '.99 - .96*b', '.99 - .96*b'], 'srgb', '1'),
+  });
 
   return compilePartClass({
     name: 'ramp',

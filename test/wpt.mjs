@@ -22,7 +22,6 @@ import { equivalent } from './ref/equal.mjs';
 import { spectral } from './vendor/spectral.mjs';
 const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
-import { evalRelightJs } from '../src/modules/relight.mjs';
 import { evalKelvinJs } from '../src/modules/kelvin.mjs';
 import { evalCvdSimJs } from '../src/modules/cvd-sim.mjs';
 import { evalAdaptJs } from '../src/modules/adapt.mjs';
@@ -109,7 +108,7 @@ const TS = [0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1];
 [['oklab', ['#e11d48', '#f59e0b', '#16a34a']], ['oklch', ['#2563eb', '#db2777']], ['srgb-linear', ['#000000', '#7c3aed', '#facc15', '#ffffff']]].forEach(([space, stops], i) =>
   tests.push({ id: `color-interpolate-${n3(i + 1)}`, name: `${stops.join(' → ')} in ${space}`, help: 'https://drafts.csswg.org/css-values-5/#interpolate',
     assert: `A color picked between ${stops.join(', ')} in ${space}, at 9 values of t, is within 1 of 255 of Color.js's mix.`,
-    html: () => `<div class="sq strips s9" style="--gamut-space: ${space}; --gamut-stops: ${stops.length}; ${stops.map((c, k) => `--gamut-stop-${k + 1}: ${c}; --gamut-at-${k + 1}: ${+(k / (stops.length - 1)).toFixed(6)}`).join('; ')}">${TS.map((t) =>
+    html: () => `<div class="sq strips s9" style="--gamut-space: ${space}; --gamut-stops: ${stops.length}; ${stops.map((c, k) => `--gamut-${k + 1}: ${c}; --gamut-at-${k + 1}: ${+(k / (stops.length - 1)).toFixed(6)}`).join('; ')}">${TS.map((t) =>
       `<i class="gamut-color-interpolate" style="--gamut-t: ${t}; --ok: ${near('var(--gamut-out)', 'srgb', scaleOf(stops, space, t), ONE)}"></i>`).join('')}</div>` }));
 
 // contrast-color(): CSS Color 6's own examples (§2.1, §2.2.1), white or black alone, translucent colors; the winner by
@@ -136,7 +135,7 @@ const SIX = ['bisque', 'darkgoldenrod', 'olive', 'sienna', 'darkgreen', 'maroon'
   tests.push({ id: `color-layers-${n3(i + 1)}`, name: `color-layers(${mode === 'normal' ? '' : `${mode}, `}${ls.join(', ')})`,
     help: 'https://drafts.csswg.org/css-color-6/#color-layers',
     assert: `The layers composited source-over${mode === 'normal' ? '' : ` with ${mode}`} (Compositing 1), the first on top, within 1 of 255.`,
-    html: () => `<div class="sq gamut-color-layers${mode === 'normal' ? '' : ` gamut-blend-${mode}`}" style="${ls.map((c, k) => `--gamut-layer-${k + 1}: ${c}; `).join('')}--ok: ${near4('var(--gamut-out)', exp, ONE)}"></div>` });
+    html: () => `<div class="sq gamut-color-layers${mode === 'normal' ? '' : ` gamut-blend-${mode}`}" style="${ls.map((c, k) => `--gamut-${k + 1}: ${c}; `).join('')}--ok: ${near4('var(--gamut-out)', exp, ONE)}"></div>` });
 });
 
 // okhsl: ok_color.h's own corners (pure red, green and blue at s = 1) and points between, against okhsl.mjs. At the blue
@@ -208,14 +207,14 @@ const SIX = ['bisque', 'darkgoldenrod', 'olive', 'sienna', 'darkgreen', 'maroon'
   [['red', 'blue', 'lime', 'black'], [10, 20, 30, 20], 'srgb', [0.125, 0.375, 0.25, 0.8]], [['red'], [40], 'srgb', [1, 0, 0, 0.4]]].forEach(([cs, ps, sp, exp], i) => {
   tests.push({ id: `color-mix-${n3(i + 1)}`, name: `color-mix(in ${sp}, ${cs.map((c, k) => `${c}${ps[k] != null ? ` ${ps[k]}%` : ''}`).join(', ')})`, help: 'https://drafts.csswg.org/css-color-5/#color-mix-result',
     assert: `The mix of ${cs.join(', ')} is ${exp.join(' ')}, as CSS Color 5 §3.3 normalizes and mixes them.`,
-    html: () => `<div class="sq gamut-color-mix" style="--gamut-mix-count: ${cs.length}; --gamut-space: ${sp}; ${cs.map((c, k) => `--gamut-mix-${k + 1}: ${c};${ps[k] != null ? ` --gamut-mix-pct-${k + 1}: ${ps[k]};` : ''}`).join(' ')} --ok: ${near4('var(--gamut-out)', exp, ONE)}"></div>` });
+    html: () => `<div class="sq gamut-color-mix" style="--gamut-count: ${cs.length}; --gamut-space: ${sp}; ${cs.map((c, k) => `--gamut-${k + 1}: ${c};${ps[k] != null ? ` --gamut-pct-${k + 1}: ${ps[k]};` : ''}`).join(' ')} --ok: ${near4('var(--gamut-out)', exp, ONE)}"></div>` });
 });
 // paint: csswg-drafts #8715's colors mixed as paints, .gamut-mix-paint beside .gamut-color-mix, against spectral.js 3.0.0's mix()
 [['#002185', '#fcd200', 50], ['#0000ff', '#ffff00', 50], ['#ff0000', '#ffffff', 25], ['#ff2702', '#0000ff', 60], ['#000000', '#fcd200', 80]].forEach(([a, b, p], i) => {
   const exp = spectral.mix([new spectral.Color(a), 100 - p], [new spectral.Color(b), p]).lRGB.map((x) => clip01(gam(x)));
   tests.push({ id: `color-mix-paint-${n3(i + 1)}`, name: `${a} and ${b} ${p}% mixed as paint`, help: 'https://github.com/w3c/csswg-drafts/issues/8715',
     assert: `${a} and ${b} at ${p}% mixed as paint are within 1 of 255 of spectral.js 3.0.0's mix(), ${exp.map((v) => +(v * 255).toFixed(2)).join(' ')}.`,
-    html: () => `<div class="sq gamut-color-mix gamut-mix-paint" style="--gamut-mix-1: ${a}; --gamut-mix-2: ${b}; --gamut-mix-pct-2: ${p}; --ok: ${near('var(--gamut-out)', 'srgb', exp, ONE)}"></div>` });
+    html: () => `<div class="sq gamut-color-mix gamut-mix-paint" style="--gamut-1: ${a}; --gamut-2: ${b}; --gamut-pct-2: ${p}; --ok: ${near('var(--gamut-out)', 'srgb', exp, ONE)}"></div>` });
 });
 [[0, 0, 0, 0], [1, 0, 0, 0], [0, 0.5, 1, 0], [0.2, 0.4, 0.6, 0.5]].forEach(([c, m, y, k], i) => {
   const exp = [c, m, y].map((v) => 1 - Math.min(1, v * (1 - k) + k));
@@ -265,13 +264,6 @@ tests.push({id:'grade-live-001', name:'Live SVG grading of a dark sRGB field',he
   sheets:['../../dist/filters/filters.css'],
   html:()=>'<section style="--gamut-grade-row-r:blue;--gamut-grade-row-b:red">'+filterSvg('grade-live')+'<div class="gamut-grade-live" style="'+box40+';background:#073eae"></div></section>',
   reference:'<div style="'+box40+';background:#ae3e07"></div>'});
-for(const [part,input,target,value] of [
-  ['spectral-mix','--gamut-pigment-1:#808080;--gamut-pigment-2:#808080','.gamut-spectral-mix',near('var(--gamut-out)','srgb',[128/255,128/255,128/255],.004)]
-]) {
-  const html=`<div class="gamut-${part}"><i class="sq"></i></div>`;
-  const selector=target+' .sq';
-  swatch(part,selector+'{--ok:'+value+'}', '<section style="'+input+'">'+html+'</section>',selector+'{--ok:black!important}');
-}
 tests.push({ id: 'bt2390-pq-001', name: 'bt2390-pq tone-maps 1000-nit mastering PQ to 203-nit display', help: 'https://www.itu.int/pub/R-REP-BT.2390',
   assert: 'PQ signal 0.75 from 1000 to 203 cd/m^2 maps to 0.58068888 within 1e-4.',
   html: () => `<div class="sq gamut-bt2390-pq" style="--gamut-pq-signal: 0.75; --gamut-pq-master: 1000; --gamut-pq-display: 203; --ok: color(srgb 0 0 0 / calc(1 + 1000000 * (0.0001 - abs(var(--gamut-pq-out) - 0.58068888))))"></div>` });
@@ -280,13 +272,6 @@ tests.push({ id: 'bt2390-pq-001', name: 'bt2390-pq tone-maps 1000-nit mastering 
   tests.push({ id: `icc-cmyk-${n3(i + 1)}`, name: `icc-cmyk(${c} ${m} ${y} ${k})`, help: 'https://www.color.org/registry/FOGRA39.xalter',
     assert: `ISO Coated v2 (FOGRA39) Demichel/Yule-Nielsen CMYK (${c}, ${m}, ${y}, ${k}) matches reference sRGB within 1/255.`,
     html: () => `<div class="sq gamut-icc-cmyk" style="--gamut-cmyk-c: ${c}; --gamut-cmyk-m: ${m}; --gamut-cmyk-y: ${y}; --gamut-cmyk-k: ${k}; --ok: ${near('var(--gamut-out)', 'srgb', exp, ONE)}"></div>` });
-});
-[['#c86432', 'a', false], ['#3c78be', 'fl11', false], ['#46a050', 'ledb1', false], ['#c86432', 'a', true]].forEach(([hex, ill, cam], i) => {
-  const lin = hex.slice(1).match(/../g).map((x) => decode(parseInt(x, 16) / 255));
-  const exp = evalRelightJs(lin, ill, cam);
-  tests.push({ id: `relight-${n3(i + 1)}`, name: `relight ${hex} under ${ill}${cam ? ' (camera)' : ''}`, help: 'https://drafts.csswg.org/css-color-4/',
-    assert: `Mallett-Yuksel spectral relighting of ${hex} under ${ill}${cam ? ' camera' : ' eye'} matches CIE XYZ-D65 within 0.002.`,
-    html: () => `<div class="sq gamut-relight gamut-relight-${ill}${cam ? ' gamut-relight-camera' : ''}" style="--gamut-in: ${hex}; --ok: ${nearXyz('var(--gamut-out)', exp, 0.002)}"></div>` });
 });
 [[2700, 0], [6500, 0], [5000, 0.015], [12000, -0.015]].forEach(([temp, duv], i) => {
   const exp = evalKelvinJs(temp, duv).xyz;
@@ -299,14 +284,14 @@ tests.push({ id: 'bt2390-pq-001', name: 'bt2390-pq tone-maps 1000-nit mastering 
   const exp = evalCvdSimJs(lin, type, sev);
   tests.push({ id: `cvd-sim-${n3(i + 1)}`, name: `cvd-sim ${hex} ${type} ${sev}`, help: 'https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html',
     assert: `Machado 2009 ${type} simulation at severity ${sev} matches linear sRGB within 0.002.`,
-    html: () => `<div class="sq gamut-cvd-sim gamut-cvd-sim-${type}" style="--gamut-in: ${hex}; --gamut-severity: ${sev}; --ok: ${near('var(--gamut-out)', 'srgb-linear', exp, 0.002)}"></div>` });
+    html: () => `<div class="sq gamut-cvd-sim" style="--gamut-in: ${hex}; --gamut-cvd: var(--gamut-${type}); --gamut-severity: ${sev}; --ok: ${near('var(--gamut-out)', 'srgb-linear', exp, 0.002)}"></div>` });
 });
 [['#dc2626', 'd65', 'd50'], ['#cc6633', 'd65', 'a'], ['#16a34a', 'a', 'd65'], ['#ec4899', 'fl2', 'd75']].forEach(([hex, from, to], i) => {
   const xyz = new Color(hex).to('xyz-d65').coords;
   const exp = evalAdaptJs(xyz, from, to);
   tests.push({ id: `adapt-${n3(i + 1)}`, name: `adapt ${hex} ${from} to ${to}`, help: 'https://drafts.csswg.org/css-color-4/#color-conversion-code',
     assert: `Bradford chromatic adaptation of ${hex} from ${from} to ${to} matches CIE XYZ-D65 within 0.002.`,
-    html: () => `<div class="sq gamut-adapt gamut-adapt-from-${from} gamut-adapt-to-${to}" style="--gamut-in: ${hex}; --ok: ${nearXyz('var(--gamut-out)', exp, 0.002)}"></div>` });
+    html: () => `<div class="sq gamut-adapt" style="--gamut-in: ${hex}; --gamut-from: var(--gamut-${from}); --gamut-to: var(--gamut-${to}); --ok: ${nearXyz('var(--gamut-out)', exp, 0.002)}"></div>` });
 });
 [[260, 55, 45], [25, 84, 50], [112, 70, 99], [180, 30, 90]].forEach(([h, c, t], i) => {
   const exp = hctTone(h, c, t).map((v) => v / 255);

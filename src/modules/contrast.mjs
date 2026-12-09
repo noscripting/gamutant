@@ -24,10 +24,10 @@ function contrastColorSpec() {
   const zero = (x) => `color(from ${x} srgb var(--gamut--cc-z))`;
   const ly = 'calc(max(0, y) + 0.05)';
   const over = (top) => `color-mix(in srgb, ${top}, color-mix(in srgb, ${v('b')}, color(from ${top} srgb var(--gamut--cc-i))))`;
-  // Share bank-'t' <number> validator (--gamut--rt-ratio, initial -1) with .readable-text:
+  // Share bank-'t' <number> validator (--gamut--rt-ratio, initial 0) with .readable-text:
   // frees the 4th <color> slot for pinned `p` (0 extra @property, 0 log(), 7x fewer winner evaluations).
-  const tm = 'max(0, sign(var(--gamut--rt-ratio) + 0.5))';
-  const crT = 'max(1, var(--gamut--rt-ratio))';
+  const tm = 'max(0, sign(var(--gamut--rt-ratio)))';
+  const crT = 'max(1, var(--gamut--rt-ratio) - 1)';
   const ge = (a, b) => `clamp(0, sign(${a} - (${b})) + 1, 1)`;
   const W = ge('max(1.05, y) / max(0.05, min(1.05, y))', `min(20 * y, ${crT} + 9999 * (1 - ${tm}))`);
   const regs = ['b', 'd1', 'd2', 'p'];
@@ -70,7 +70,7 @@ function contrastColorSpec() {
     { name: '--gamut--cc-n', expr: 'r g b / calc(2 * alpha)' },
     { name: '--gamut--cc-fb', expr: fbExpr },
     { name: '--gamut--cc-bk', expr: 'var(--gamut--cc-fb, black)' },
-    { name: '--gamut--rt-ratio', expr: 'var(--gamut-ratio, -1)' },
+    { name: '--gamut--rt-ratio', expr: 'calc(max(0, var(--gamut-ratio)) + 1)' },
     { name: '--gamut--cc-b', expr: `color(from color-mix(in srgb, ${zero('var(--gamut-bg, Canvas)')}, color-mix(in srgb, color(from Canvas srgb r g b / none), color(from var(--gamut-bg, Canvas) srgb var(--gamut--cc-i)))) srgb r g b / none)` },
     { name: '--gamut--cc-lb', expr: `color(from ${v('b')} xyz-d65 none ${ly} none / none)` },
     { name: '--gamut--cc-wb', expr: wbExpr },
@@ -94,7 +94,7 @@ function contrastColorSpec() {
     args: ['--gamut-bg', '--gamut-ratio none', ...Array.from({ length: CC }, (_, i) => `--gamut-try-${i + 1}`)],
     outProp: '--gamut-text',
     registers: [
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1', pin: true },
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0', pin: true },
       ...regs.map((n) => ({ name: `--gamut--cc-${n}`, syntax: '<color>', initial: 'transparent', pin: true })),
     ],
     steps,
@@ -152,7 +152,7 @@ function readableTextSpec() {
   const baseOut = `color(from color(from color-mix(in srgb-linear, color(from ${linOut} srgb-linear r g b / none), ${ah}) xyz-d65 x y z / alpha) srgb var(--gamut--pm-vu))`;
 
   const baseSteps = [
-    { name: '--gamut--rt-k', expr: '(max(1, var(--gamut--rt-ratio)) + 3.5 * max(0, sign(-0.5 - var(--gamut--rt-ratio))))' },
+    { name: '--gamut--rt-k', expr: '(var(--gamut--rt-ratio) + 4.5 * (1 - sign(var(--gamut--rt-ratio))))' },
     { name: '--gamut--rt-km', expr: 'max(1, var(--gamut--rt-k) * var(--gamut--rt-m))' },
     { name: '--gamut--rt-md', expr: pos(`${MID_Y} - b`) },
     { name: '--gamut--rt-up0', expr: pos('g - r') },
@@ -162,7 +162,7 @@ function readableTextSpec() {
     { name: '--gamut--rt-eq', expr: endQ },
     { name: '--gamut--rt-sq', expr: seedQ },
     { name: '--gamut--rt-bq', expr: quantBg('srgb') },
-    { name: '--gamut--rt-ratio', expr: 'var(--gamut-ratio, 4.5)' },
+    { name: '--gamut--rt-ratio', expr: 'max(1, var(--gamut-ratio, 4.5))' },
     { name: '--gamut--rt-t', expr: rtT },
     { name: '--gamut--rt-df', expr: diff },
     { name: '--gamut--rt-ub', expr: uB },
@@ -189,7 +189,7 @@ export function readableTextPart() {
   return compileFamilyClass({
     registers: [
       { name: '--gamut-text', syntax: '<color>', inherits: true, initial: 'black' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1' },
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0' },
       { name: '--gamut--rt-t', syntax: '<color>', initial: 'transparent' },
     ],
     rules: [
@@ -248,7 +248,7 @@ export function readableTextDirectFunctions(pool) {
     args: ['--gamut-bg', '--gamut-ratio', '--gamut-readable-from none', '--gamut-readable-to none'],
     registers: [
       { name: '--gamut--rt-bg', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '-1' },
+      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0' },
     ],
     steps: [
       ...pmSteps,

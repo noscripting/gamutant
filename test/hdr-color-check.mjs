@@ -31,7 +31,7 @@ const cases = Array.from({ length: N }, () => {
 // a headroom not a number reads as 0, with the first color's headroom above the second's too (a review,
 // 2026-10-29: the weight took its initial 0 there, the first color, for the second)
 cases.push(...['none', '1px', 'foo'].flatMap((h) => [{ c1: 'black', c2: 'white', h1: 1, h2: 0, h }, { c1: 'black', c2: 'white', h1: 0, h2: 1, h }]));
-const style = (c) => `--gamut-hdr-1: ${c.c1}; --gamut-hdr-2: ${c.c2};${c.h1 !== undefined ? ` --gamut-hdr-h1: ${c.h1};` : ''}${c.h2 !== undefined ? ` --gamut-hdr-h2: ${c.h2};` : ''}${c.h !== undefined ? ` --gamut-headroom: ${c.h};` : ''}`;
+const style = (c) => `--gamut-1: ${c.c1}; --gamut-2: ${c.c2};${c.h1 !== undefined ? ` --gamut-h1: ${c.h1};` : ''}${c.h2 !== undefined ? ` --gamut-h2: ${c.h2};` : ''}${c.h !== undefined ? ` --gamut-headroom: ${c.h};` : ''}`;
 const html = `<!doctype html><style>${css}</style>${EXAMPLES.map(([a, b, h1, h2, h]) => `<i class="gamut-hdr-color ex" style="${style({ c1: a, c2: b, h1, h2, h })}"></i>`).join('')}${cases.map((c) => `<i class="gamut-hdr-color" style="${style(c)}"></i>`).join('')}<b></b>`;
 const parse = (s) => { const m = s.match(/color\(xyz(?:-d65)? ([^ ]+) ([^ ]+) ([^ )/]+)(?: \/ ([^)]+))?\)/); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
 let failed = false;

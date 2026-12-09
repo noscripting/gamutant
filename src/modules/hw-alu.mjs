@@ -709,7 +709,7 @@ const linStr = (row, v, p = 5) => `(${row.map((k, i) => `${fmtN(k, p)} * ${v[i]}
 // ---------------------------------------------------------------------------
 // 4. Heavy 3D Solver Collapse A: Zero-exp(), Zero-log(), Zero-pow(), Zero-@container
 //    Hardware-ALU OKLab CNL 3D MINDE Solver (.gamut-minde-3d / --gamut-minde-3d())
-//    - Typed keyword-union `@property --gamut--gma-tgt` dispatches all 5 predefined RGB gamuts
+//    - Typed keyword-union `@property --gamut--tgt` dispatches all 5 predefined RGB gamuts
 //      (`srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb`) on same-element or inherited (0 @container!).
 //    - Native `oklab(from ...)` evaluation with L shifted by `0.5 + 0.25*l` (HDR safe, 0 exp/log/pow/sqrt!)
 //      and `--gamut-wl`-weighted Law-of-Cosines projection `-(D.W0)/||D||^2` directly into space-invariant alpha.

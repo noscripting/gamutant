@@ -405,7 +405,7 @@ function coalesceUnionRegisters(model, color, bits, reach, isCoreNode) {
     if (!declList.length) return false;
     const uncondSites = [];
     for (const { decl, where } of declList) {
-      if (/--gamut-layer-/.test(decl.value)) return false;
+      if (/--gamut-[1-6]\b/.test(decl.value)) return false;
       if (!where.chain.at.every((a) => a.name === 'supports' || a.name === 'layer')) continue;
       for (const s of model.siteFor(where.rule.selector)) uncondSites.push(s);
     }
@@ -1208,7 +1208,7 @@ const FREE_CHANNEL_RE = /(?:^|[^a-zA-Z0-9_-])(?:r|g|b|l|a|c|h|s|w|x|y|z|alpha)(?
 function isStandaloneOpaqueColorExpr(rhs) {
   const t = rhs.trim();
   if (!STANDALONE_COLOR_RE.test(t) || closeAt(t, t.indexOf('(')) !== t.length - 1) return false;
-  if (/\bcurrentcolor\b|\bif\s*\(|--gamut-layer-|\/\s*(?:alpha|calc\()|\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i.test(t)) return false;
+  if (/\bcurrentcolor\b|\bif\s*\(|--gamut-[1-6]\b|\/\s*(?:alpha|calc\()|\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i.test(t)) return false;
   // Walk text, skipping inside `fn(from ...)` relative-color scopes where channel keywords are bound locally.
   let out = '';
   for (let i = 0; i < t.length; i++) {

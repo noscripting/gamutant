@@ -168,16 +168,16 @@ On `#00C248`, `.l-out` computes `--l` to `0.709` (OkLab lightness); changing `--
 
 ## 7. Compose stages on one element, call `@function`s, or grade an image
 
-`gamutant.css` also includes `.gamut-pipe`, which chains up to four stages on one element across all three engines using `@layer` slots (`.gamut-s1-*` through `.gamut-s4-*`) with zero wrapper markup and zero `@function` calls:
+`gamutant.css` also includes `.gamut-pipe`, a 2-stage runtime mux (`--gamut-op-1`, `--gamut-op-2` across 8 built-in operations, 64 combinations, `--gamut-in` to `--gamut-out`) that composes on one element with any Bank `t` text or contrast part such as `.gamut-readable-text` with zero wrapper markup and zero `@function` calls:
 
 ```html
-<button class="gamut-pipe gamut-s1-adapt-d50 gamut-s2-fit-srgb gamut-s3-readable-text"
-        style="--gamut-in: oklch(0.75 0.35 145); background: var(--gamut-pipe-out); color: var(--gamut-text)">
+<button class="gamut-pipe gamut-readable-text"
+        style="--gamut-in: oklch(0.75 0.35 145); --gamut-op-1: adapt-d50; --gamut-op-2: fit-srgb; --gamut-bg: var(--gamut-out); background: var(--gamut-out); color: var(--gamut-text)">
   Adapted, fitted, readable
 </button>
 ```
 
-Where native CSS `@function` parses, link `dist/fn.css` (`import "gamutant.css/fn"`) to call any of the 41 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
+Where native CSS `@function` parses, link `dist/fn.css` (`import "gamutant.css/fn"`) to call any of the 47 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
 
 ## Next
 

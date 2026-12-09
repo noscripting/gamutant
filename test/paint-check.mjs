@@ -55,7 +55,7 @@ function want(c) {
   const m = spectral.mix(...c.cs.map(([rgb], k) => [new spectral.Color(hex(rgb)), ps[k] / T]));
   return { lrgb: m.lRGB, srgb: m.sRGB, alpha: Math.min(1, T / 100) };
 }
-const vars = (c) => `--gamut-mix-count: ${c.cs.length}; ${c.cs.map(([, w], k) => `--gamut-mix-${k + 1}: ${w};${c.ps[k] != null ? ` --gamut-mix-pct-${k + 1}: ${c.ps[k]};` : ''}`).join(' ')}`;
+const vars = (c) => `--gamut-count: ${c.cs.length}; ${c.cs.map(([, w], k) => `--gamut-${k + 1}: ${w};${c.ps[k] != null ? ` --gamut-pct-${k + 1}: ${c.ps[k]};` : ''}`).join(' ')}`;
 const call = (c) => `--gamut-color-mix(paint, ${c.cs.map(([, w], k) => `${w}, ${c.ps[k] ?? 'none'}`).join(', ')})`;
 const compand = (x) => (x > 0.0031308 ? 1.055 * x ** (1 / 2.4) - 0.055 : x * 12.92);
 const page = `<!doctype html><style>${css}\n@property --fn { syntax: '<color>'; inherits: false; initial-value: black; }</style>

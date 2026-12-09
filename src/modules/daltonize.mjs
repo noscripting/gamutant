@@ -1,9 +1,10 @@
 // Perceptual CVD Daltonization (.daltonize -> .gamut-daltonize)
 // and Wide-Gamut Helmholtz-Kohlrausch + Simultaneous-Contrast Crispness Compensation (.crisp -> .gamut-crisp).
-// Both run on ONE CSS element with 0 JS, 0 @container, 0 @font-face, 0 animations, 0 if(),
+// Both run on ONE CSS element with 0 JS, 0 @container, 0 modifier classes, 0 @font-face, 0 animations, 0 if(),
 // and 1 <color> @property (--gamut-out) across Chrome 158, WebKit 26.4, and Firefox 161.
 import { MACHADO_MATRICES as MACHADO, mul3x3, matVec3 } from './common.mjs';
-import { compilePartClass } from './part-ir.mjs';
+import { CVD_TOKENS } from './cvd-sim.mjs';
+import { compileFamilyClass, compilePartClass } from './part-ir.mjs';
 
 const RGB = ['r', 'g', 'b'];
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -51,34 +52,40 @@ function deltaRowExpr(row, kVar, ch) {
 }
 
 function daltonizeMacro(type, kVar) {
-  return DALTONIZE_DELTA[type].map((row, i) => deltaRowExpr(row, kVar, RGB[i])).join(' ') + '/alpha';
+  return DALTONIZE_DELTA[type].map((row, i) => deltaRowExpr(row, kVar, RGB[i])).join(' ') + '/1';
 }
 
 /**
  * Pure-CSS Machado/LMS opponent-channel Daltonization (.daltonize -> .gamut-daltonize).
- * Inputs:  --gamut-in (<color>, default #dc2626), --gamut-severity (0..1, default 1), --gamut-strength (0..1, default 0.7)
- * Modes:   default protan; modifiers .daltonize-protan / .daltonize-deutan / .daltonize-tritan (0 @container)
+ * Inputs:  --gamut-in (<color>, default #dc2626), --gamut-cvd (<color>, default var(--gamut-protan)),
+ *          --gamut-severity (0..1, default 1), --gamut-strength (0..1, default 0.7)
  * Output:  --gamut-out (<color>)
  */
 export function daltonizePart({ selector = '.daltonize' } = {}) {
   const P = '--gamut--dz-';
-  const kVar = `var(${P}k)`;
-  const steps = [
-    { name: `${P}k`, expr: 'clamp(0,var(--gamut-severity,1),1)*clamp(0,var(--gamut-strength,.7),1)' },
-    { name: `${P}m`, expr: daltonizeMacro('protan', kVar) },
-  ];
-  const modifiers = [
-    { selector: `${selector}-protan, ${selector}.daltonize-protan`, decls: [{ name: `${P}m`, expr: daltonizeMacro('protan', kVar) }] },
-    { selector: `${selector}-deutan, ${selector}.daltonize-deutan`, decls: [{ name: `${P}m`, expr: daltonizeMacro('deutan', kVar) }] },
-    { selector: `${selector}-tritan, ${selector}.daltonize-tritan`, decls: [{ name: `${P}m`, expr: daltonizeMacro('tritan', kVar) }] },
-  ];
-  return compilePartClass({
-    name: 'daltonize',
-    selector,
-    publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
-    steps,
-    outExpr: `color(from color(from var(--gamut-in,#dc2626) srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha) srgb-linear var(${P}m))`,
-    modifiers,
+  const kVar = `var(${P}k, 0)`;
+  const wVar = `var(${P}w, 0)`;
+  const src = `var(${P}in, 0)`;
+  const gate = (type, ch) => `color-mix(in srgb-linear, color(from color(from ${src} srgb-linear ${daltonizeMacro(type, kVar)}) srgb-linear r g b / none), color(from ${wVar} srgb-linear none none none / ${ch}))`;
+  const mux = `color-mix(in srgb-linear, color-mix(in srgb-linear, ${gate('protan', 'r')}, ${gate('deutan', 'g')}), ${gate('tritan', 'b')})`;
+  const outExpr = `color(from color-mix(in srgb-linear, color(from ${mux} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear r g b / calc(2 * alpha - 1))`;
+  return compileFamilyClass({
+    registers: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+    rules: [
+      {
+        selector: ':root',
+        decls: Object.entries(CVD_TOKENS).map(([name, expr]) => ({ name, expr })),
+      },
+      {
+        selector,
+        decls: [
+          { name: `${P}k`, expr: 'clamp(0,var(--gamut-severity,1),1)*clamp(0,var(--gamut-strength,.7),1)' },
+          { name: `${P}w`, expr: `color(from var(--gamut-cvd, ${CVD_TOKENS['--gamut-protan']}) srgb-linear r g b / 1)` },
+          { name: `${P}in`, expr: 'color(from var(--gamut-in,#dc2626) srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha)' },
+          { name: '--gamut-out', expr: outExpr },
+        ],
+      },
+    ],
   });
 }
 

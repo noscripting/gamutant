@@ -134,9 +134,7 @@ if (pubNonInh.length) bad.push(`${ALL}: ${pubNonInh.length} public inherits:fals
   for (let i = 0; i < partList.length; i++) for (let j = i + 1; j < partList.length; j++) {
     const a = partList[i], b = partList[j];
     const oa = pubOut.get(a), ob = pubOut.get(b);
-    let sharePub = false;
-    for (const p of oa) if (ob.has(p)) sharePub = true;
-    if (sharePub) continue;
+    if (oa.has('--gamut-out') === ob.has('--gamut-out')) continue;
     for (const [prop, va] of privWrites.get(a)) {
       const vb = privWrites.get(b).get(prop);
       if (!vb) continue;
@@ -157,7 +155,7 @@ const coreRegs = (core.match(/@property\s/g) ?? []).length;
 const coreBr = brotliCompressSync(core, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
 if (coreBr > SIZE_LIMITS.coreBrotli || coreRegs > SIZE_LIMITS.coreRegisters) bad.push('core budget: ' + coreBr + ' B br11, ' + coreRegs + ' registrations');
 if (allProps.length > SIZE_LIMITS.allRegisters) bad.push('whole-sheet register budget: ' + allProps.length + ' registrations (limit ' + SIZE_LIMITS.allRegisters + ')');
-if (/@font-face|data:font/i.test(files['spectral-mix'])) bad.push('spectral-mix contains a font');
+if (/@font-face|data:font/i.test(files['spectral-31'])) bad.push('spectral-31 contains a font');
 const extractRegs = (files['color-extract'].match(/@property\s/g) ?? []).length;
 if (extractRegs > 25) bad.push('color-extract registers ' + extractRegs + ' properties');
 const extra = readdirSync(at('dist/parts')).filter((f) => f.endsWith('.css') && !names.includes(f.slice(0, -4)));

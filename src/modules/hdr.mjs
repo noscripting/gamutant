@@ -330,15 +330,15 @@ export const NH1_REG = NH1.reg;
 
 const HDR_COLOR_IR = {
   name: 'hdr-color',
-  args: ['--gamut-hdr-1', '--gamut-hdr-h1', '--gamut-hdr-2', '--gamut-hdr-h2', '--gamut-headroom'],
+  args: ['--gamut-1', '--gamut-h1', '--gamut-2', '--gamut-h2', '--gamut-headroom'],
   registers: [numReg('--gamut--hh'), numReg('--gamut--hw'), colorReg('--gamut--hd-f1'), colorReg('--gamut--hd-f2')],
   steps: [
-    { name: '--gamut--hd-c1', expr: 'var(--gamut-hdr-1, var(--gamut-hdr-2))' },
-    { name: '--gamut--hd-c2', expr: 'var(--gamut-hdr-2, var(--gamut-hdr-1))' },
+    { name: '--gamut--hd-c1', expr: 'var(--gamut-1, var(--gamut-2))' },
+    { name: '--gamut--hd-c2', expr: 'var(--gamut-2, var(--gamut-1))' },
     { name: '--gamut--hd-s', expr: HDR_SCALE_MACRO },
     { name: '--gamut--hd-p', expr: HDR_POW_MACRO },
     { name: '--gamut--hh', expr: 'var(--gamut-headroom, 0)' },
-    { name: '--gamut--hw', expr: 'progress(var(--gamut--hh), var(--gamut-hdr-h1, 0), var(--gamut-hdr-h2, 1))' },
+    { name: '--gamut--hw', expr: 'progress(var(--gamut--hh), var(--gamut-h1, 0), var(--gamut-h2, 1))' },
     { name: '--gamut--hd-f1', expr: HDR_C(1), when: 'alpha' },
     { name: '--gamut--hd-f2', expr: HDR_C(2), when: 'alpha' },
   ],
@@ -349,8 +349,8 @@ const HDR_COLOR_IR = {
 export function hdrColorPart() {
   const nh2 = compactNoneHue(HDR_C(2), '--gamut--hn2-');
   return compileFamilyClass({
-    doc: `/* CSS Color HDR's hdr-color(). .hdr-color: In: --gamut-hdr-1 and --gamut-hdr-2, two colors (either alone is used
-   at every headroom); --gamut-hdr-h1 (default 0) and --gamut-hdr-h2 (default 1), their headrooms, which differ (the
+    doc: `/* CSS Color HDR's hdr-color(). .hdr-color: In: --gamut-1 and --gamut-2, two colors (either alone is used
+   at every headroom); --gamut-h1 (default 0) and --gamut-h2 (default 1), their headrooms, which differ (the
    draft gives no default); --gamut-headroom, the screen's (default 0, an SDR screen: CSS reads no headroom; a value
    not a number reads as 0). Out: --gamut-out in xyz-d65, the colors interpolated in absolute XYZ as CSS Color HDR §5.1
    writes it (where a channel is below 0, its eps grows by the most negative), alpha by the same weights. */`,
@@ -365,12 +365,12 @@ export function hdrColorPart() {
       {
         selector: '.hdr-color',
         decls: [
-          { name: '--gamut--hd-c1', expr: 'var(--gamut-hdr-1, var(--gamut-hdr-2))' },
-          { name: '--gamut--hd-c2', expr: 'var(--gamut-hdr-2, var(--gamut-hdr-1))' },
+          { name: '--gamut--hd-c1', expr: 'var(--gamut-1, var(--gamut-2))' },
+          { name: '--gamut--hd-c2', expr: 'var(--gamut-2, var(--gamut-1))' },
           { name: '--gamut--hd-s', expr: HDR_SCALE_MACRO },
           { name: '--gamut--hd-p', expr: HDR_POW_MACRO },
           { name: '--gamut--hh', expr: 'var(--gamut-headroom, 0)' },
-          { name: '--gamut--hw', expr: 'progress(var(--gamut--hh), var(--gamut-hdr-h1, 0), var(--gamut-hdr-h2, 1))' },
+          { name: '--gamut--hw', expr: 'progress(var(--gamut--hh), var(--gamut-h1, 0), var(--gamut-h2, 1))' },
           { name: '--gamut-out', expr: HDR_OUT_EXPR },
         ],
       },
@@ -416,7 +416,7 @@ const PQ_B = 0.172842;
 const PQ_OFF = 1.46723;
 const PQ_P = '--gamut--pq-';
 const pqV = (k) => `var(${PQ_P}${k})`;
-const pqEncodeExpr = (lumExpr) => `exp(${PQ_M2} * log(${PQ_A} - ${PQ_B} / (1 + ${PQ_C3} * exp(${PQ_M1} * log(max(1e-30, ${lumExpr})) - ${PQ_OFF}))))`;
+const pqEncodeExpr = (lumExpr) => `pow(${PQ_A} - ${PQ_B} / (1 + ${PQ_C3} * pow(max(1e-30, ${lumExpr}) / 10000, ${PQ_M1})), ${PQ_M2})`;
 const PQ_SIG = pqV('sig');
 const BT2390_STEPS = [
   { name: `${PQ_P}sig`, expr: 'var(--gamut-pq-signal, .58069)' },
@@ -425,10 +425,10 @@ const BT2390_STEPS = [
   { name: `${PQ_P}B`, expr: pqEncodeExpr('var(--gamut-pq-master-black, 0)') },
   { name: `${PQ_P}F`, expr: pqEncodeExpr('var(--gamut-pq-display-black, 0)') },
   { name: `${PQ_P}K`, expr: `calc(1.5 * ${pqV('D')} - .5 * ${pqV('M')})` },
-  { name: `${PQ_P}base`, expr: `calc(min(${PQ_SIG}, ${pqV('K')}) + (${pqV('D')} - ${pqV('K')}) * (1 - exp(3 * log(max(1e-30, 1 - progress(${PQ_SIG}, ${pqV('K')}, ${pqV('M')}))))))` },
+  { name: `${PQ_P}base`, expr: `calc(min(${PQ_SIG}, ${pqV('K')}) + (${pqV('D')} - ${pqV('K')}) * (1 - pow(max(0, 1 - progress(${PQ_SIG}, ${pqV('K')}, ${pqV('M')})), 3)))` },
   { name: `${PQ_P}u`, expr: `max(0, (${pqV('M')} - ${pqV('base')}) / max(1e-8, ${pqV('M')} - ${pqV('B')}))` },
 ];
-const BT2390_OUT = `calc(${pqV('base')} + (${pqV('F')} - ${pqV('B')}) * exp(4 * log(max(1e-30, ${pqV('u')}))))`;
+const BT2390_OUT = `calc(${pqV('base')} + (${pqV('F')} - ${pqV('B')}) * pow(max(0, ${pqV('u')}), 4))`;
 
 const BT2390_IR = schedulePartIr({
   name: 'bt2390-pq',

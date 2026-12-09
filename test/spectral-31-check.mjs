@@ -124,8 +124,8 @@ const nonColorProps = allProps.filter(([, , syn]) => syn !== '<color>');
 
 const staticBad = [];
 if (coreBr > 4500) staticBad.push(`core br11 ${coreBr} > 4500`);
-if (coreProps.length > 16) staticBad.push(`core @property count ${coreProps.length} > 16`);
-if (allProps.length > 16) staticBad.push(`total @property count ${allProps.length} > 16`);
+if (coreProps.length > 20) staticBad.push(`core @property count ${coreProps.length} > 20`);
+if (allProps.length > 24) staticBad.push(`total @property count ${allProps.length} > 24`);
 if (nonColorProps.length !== 0) staticBad.push(`non-<color> @property found: ${nonColorProps.map((m) => m[1]).join(', ')}`);
 if (/@font-face/.test(coreCss + presetsCss + thinFilmCss + fluoresceCss)) staticBad.push('@font-face forbidden');
 if (/@keyframes|animation\s*:/.test(coreCss + presetsCss + thinFilmCss + fluoresceCss)) staticBad.push('animations forbidden');

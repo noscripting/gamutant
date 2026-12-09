@@ -7,11 +7,11 @@ import { xyzMatrixRows } from './rcs-macros.mjs';
 import { compilePartClass } from './part-ir.mjs';
 
 const NOT = (a) => `contrast-color(${a})`;
-const NOR2 = (a, b) => `contrast-color(color-mix(in srgb-linear, ${a} 50%, ${b} 50%))`;
+const NOR2 = (a, b) => `contrast-color(color-mix(in srgb-linear, ${a}, ${b}))`;
 const NOR3 = (a, b, c) =>
-  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a} 50%, ${b} 50%) 66.67%, ${c} 33.33%))`;
+  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a}, ${b}) 66.67%, ${c}))`;
 const NOR4 = (a, b, c, d) =>
-  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a} 50%, ${b} 50%) 50%, color-mix(in srgb-linear, ${c} 50%, ${d} 50%) 50%))`;
+  `contrast-color(color-mix(in srgb-linear, color-mix(in srgb-linear, ${a}, ${b}), color-mix(in srgb-linear, ${c}, ${d})))`;
 
 export const gateRgb = (cExpr, wVar) =>
   `color-mix(in srgb-linear, color(from ${cExpr} srgb-linear r g b / none), color(from ${wVar} srgb-linear none none none / r))`;
@@ -35,7 +35,7 @@ function reduceTreeSteps(vars, prefix) {
     for (let i = 0; i < cur.length; i += 2) {
       if (i + 1 < cur.length) {
         const name = `--gamut--${prefix}l${lvl}i${i >> 1}`;
-        steps.push({ name, expr: `color-mix(in srgb-linear, ${cur[i]} 50%, ${cur[i + 1]} 50%)` });
+        steps.push({ name, expr: `color-mix(in srgb-linear, ${cur[i]}, ${cur[i + 1]})` });
         next.push(`var(${name})`);
       } else {
         next.push(cur[i]);
@@ -48,39 +48,70 @@ function reduceTreeSteps(vars, prefix) {
 }
 
 // Generic zero-if(), zero-@container N-way live color mux (N = 4, 8, or 16) preserving wide-gamut RGB and alpha.
-export function buildStageMuxSteps({ prefix, bits, opVar, defaultOp = opToken(0), stageExprs, outProp, withAlpha = true }) {
+// When `alphaChangingIndices` is provided (e.g. [6] for .gamut-pipe where only tint alters alpha), skips the
+// redundant N-way alpha tree and blends only the alpha-changing ops against `srcExpr`'s alpha (~2x faster & smaller!).
+export function buildStageMuxSteps({
+  prefix,
+  bits,
+  opVar,
+  defaultOp = opToken(0),
+  stageExprs,
+  outProp,
+  withAlpha = true,
+  srcExpr = null,
+  alphaChangingIdx = -1,
+}) {
   const n = 1 << bits;
   if (stageExprs.length !== n) throw new Error(`buildStageMuxSteps: expected ${n} stages, got ${stageExprs.length}`);
   const steps = [];
   const chMap = ['r', 'g', 'b', 'alpha'];
   const opSrc = `var(${opVar}, ${defaultOp})`;
+  const vKeep = (name) => `var(${name},0)`;
   for (let j = 0; j < bits; j++) {
     const ch = chMap[j];
     steps.push({ name: `--gamut--${prefix}nb${j}`, expr: `contrast-color(color(from ${opSrc} srgb-linear ${ch} ${ch} ${ch} / 1))` });
-    steps.push({ name: `--gamut--${prefix}b${j}`, expr: NOT(`var(--gamut--${prefix}nb${j})`) });
+    steps.push({ name: `--gamut--${prefix}b${j}`, expr: NOT(vKeep(`--gamut--${prefix}nb${j}`)) });
   }
+  const fastAlpha = withAlpha && srcExpr && alphaChangingIdx >= 0;
   const rgbLeaves = [];
   const aLeaves = [];
+  let alphaOpVar = null;
+  let alphaWVar = null;
   for (let i = 0; i < n; i++) {
     const args = [];
     for (let j = 0; j < bits; j++) {
-      args.push(((i >> j) & 1) ? `var(--gamut--${prefix}nb${j})` : `var(--gamut--${prefix}b${j})`);
+      args.push(((i >> j) & 1) ? vKeep(`--gamut--${prefix}nb${j}`) : vKeep(`--gamut--${prefix}b${j}`));
     }
     const nor = bits === 2 ? NOR2(...args) : bits === 3 ? NOR3(...args) : NOR4(...args);
     const wName = `--gamut--${prefix}w${i}`;
+    const eName = `--gamut--${prefix}e${i}`;
     const gName = `--gamut--${prefix}g${i}`;
     steps.push({ name: wName, expr: nor });
-    steps.push({ name: gName, expr: gateRgb(stageExprs[i], `var(${wName})`) });
+    const needReuse = (withAlpha && !fastAlpha) || i === alphaChangingIdx;
+    const exprRef = needReuse && stageExprs[i].length > 32
+      ? (steps.push({ name: eName, expr: stageExprs[i] }), vKeep(eName))
+      : stageExprs[i];
+    const wRef = needReuse ? vKeep(wName) : `var(${wName})`;
+    steps.push({ name: gName, expr: gateRgb(exprRef, wRef) });
     rgbLeaves.push(`var(${gName})`);
-    if (withAlpha) {
+    if (i === alphaChangingIdx) {
+      alphaOpVar = exprRef;
+      alphaWVar = wRef;
+    } else if (withAlpha && !fastAlpha) {
       const aName = `--gamut--${prefix}a${i}`;
-      steps.push({ name: aName, expr: gateAlpha(stageExprs[i], `var(${wName})`) });
+      steps.push({ name: aName, expr: gateAlpha(exprRef, wRef) });
       aLeaves.push(`var(${aName})`);
     }
   }
   const rgbTree = reduceTreeSteps(rgbLeaves, `${prefix}r`);
   steps.push(...rgbTree.steps);
-  if (withAlpha) {
+  if (fastAlpha) {
+    const aMux = `color-mix(in srgb-linear, ${gateAlpha(srcExpr, NOT(alphaWVar))}, ${gateAlpha(alphaOpVar, alphaWVar)})`;
+    steps.push({
+      name: outProp,
+      expr: `color-mix(in srgb-linear, color(from ${rgbTree.root} srgb-linear r g b / none), color(from ${aMux} srgb-linear none none none / r))`,
+    });
+  } else if (withAlpha) {
     const aTree = reduceTreeSteps(aLeaves, `${prefix}a`);
     steps.push(...aTree.steps);
     steps.push({
@@ -160,7 +191,7 @@ export function sameElementTargetFitPart() {
 
 // Real gamutant color operations for .pipe-v2 (runtime-programmable 2-stage 64-combo pipeline on ONE element!)
 const CH_RGB = ['r', 'g', 'b'];
-const cvdExpr = (src, kind) => `color(from ${src} srgb-linear ${MACHADO[kind].map((row, i) => {
+const cvdBody = (kind) => `${MACHADO[kind].map((row, i) => {
   const ci = CH_RGB[i];
   const terms = row.map((v, j) => [j, +v.toPrecision(4)]).filter(([j]) => j !== i).map(([j, v], idx) => {
     const abs = String(Math.abs(v));
@@ -168,7 +199,27 @@ const cvdExpr = (src, kind) => `color(from ${src} srgb-linear ${MACHADO[kind].ma
     return idx === 0 ? `${v < 0 ? '-' : ''}${abs} * ${diff}` : `${v < 0 ? ' - ' : ' + '}${abs} * ${diff}`;
   }).join('');
   return `clamp(0, ${ci} + clamp(0, var(--gamut-severity, 1), 1) * (${terms}), 1)`;
-}).join(' ')} / alpha)`;
+}).join(' ')} / alpha`;
+
+const PIPE_V2_TPLS = [
+  { name: '--gamut--pv-cl', expr: 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha' },
+  { name: '--gamut--pv-rh', expr: 'calc(r / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) calc(g / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) calc(b / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) / alpha' },
+  { name: '--gamut--pv-cv', expr: cvdBody('deutan') },
+  { name: '--gamut--pv-ra', expr: `${xyzMatrixRows(RELIGHT_MATRICES.a.eye, { prec: 5 })} / alpha` },
+];
+
+function pipeV2StageExprs(src) {
+  return [
+    src,
+    `color(from ${src} srgb var(--gamut--pv-cl))`,
+    `color(from ${src} display-p3 var(--gamut--pv-cl))`,
+    `color(from ${src} srgb-linear var(--gamut--pv-rh))`,
+    `color(from ${src} srgb-linear var(--gamut--pv-cv))`,
+    `color(from ${src} xyz-d65 var(--gamut--pv-ra))`,
+    `color-mix(in oklab, white var(--gamut-pipe-amount, 25%), ${src})`,
+    `contrast-color(${src})`,
+  ];
+}
 
 // 8 real gamutant operations available in EVERY slot of .pipe-v2 (8 x 8 = 64 live runtime combinations on ONE element!)
 export const PIPE_V2_OPS = [
@@ -182,25 +233,9 @@ export const PIPE_V2_OPS = [
   'contrast-text',  // 7: WCAG contrast-color() text repair (preserves alpha)
 ];
 
-function pipeV2StageExprs(src) {
-  const relightA = `color(from ${src} xyz-d65 ${xyzMatrixRows(RELIGHT_MATRICES.a.eye, { prec: 5 })} / alpha)`;
-  const hdrReinhard = `color(from ${src} srgb-linear calc(r / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) calc(g / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) calc(b / (1 + max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))) / alpha)`;
-  const contrastRepair = `color-mix(in srgb-linear, color(from contrast-color(${src}) srgb-linear r g b / none), color(from ${src} srgb-linear none none none / alpha))`;
-  return [
-    src,
-    `color(from ${src} srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha)`,
-    `color(from ${src} display-p3 clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / alpha)`,
-    hdrReinhard,
-    cvdExpr(src, 'deutan'),
-    relightA,
-    `color-mix(in oklab, white var(--gamut-pipe-amount, 25%), ${src})`,
-    contrastRepair,
-  ];
-}
-
-// .pipe-v2: Zero-wrapper, zero-@container, zero-if(), runtime-programmable 2-stage (8x8 = 64 combos) color pipeline!
+// .pipe: Zero-wrapper, zero-@container, zero-if(), runtime-programmable 2-stage (8x8 = 64 combos) color pipeline!
 // Usage:
-//   <div class="gamut-pipe-v2" style="--gamut-in: color(display-p3 1 0.2 0.1); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb)">
+//   <div class="gamut-pipe" style="--gamut-in: color(display-p3 1 0.2 0.1); --gamut-op-1: var(--gamut-op-cvd-deutan); --gamut-op-2: var(--gamut-op-fit-srgb)">
 export function pipeV2Part() {
   const tokenDecls = PIPE_V2_OPS.map((name, i) => ({
     name: `--gamut-op-${name}`,
@@ -210,30 +245,35 @@ export function pipeV2Part() {
     prefix: 'pv1',
     bits: 3,
     opVar: '--gamut-op-1',
-    stageExprs: pipeV2StageExprs('var(--gamut--pv0)'),
+    stageExprs: pipeV2StageExprs('var(--gamut--pv0,0)'),
     outProp: '--gamut--pv1',
     withAlpha: true,
+    srcExpr: 'var(--gamut--pv0,0)',
+    alphaChangingIdx: 6,
   });
   const stage2 = buildStageMuxSteps({
     prefix: 'pv2',
     bits: 3,
     opVar: '--gamut-op-2',
     stageExprs: pipeV2StageExprs('var(--gamut--pv1)'),
-    outProp: '--gamut-pipe-out',
+    outProp: '--gamut-out',
     withAlpha: true,
+    srcExpr: 'var(--gamut--pv1)',
+    alphaChangingIdx: 6,
   });
   return compilePartClass({
-    name: 'pipe-v2',
+    name: 'pipe',
     publicRegisters: [
-      { name: '--gamut-pipe-out', syntax: '<color>', inherits: true, initial: 'transparent' },
+      { name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' },
     ],
     registers: [
       { name: '--gamut--pv1', syntax: '<color>', initial: 'transparent', pin: true },
     ],
-    outProp: '--gamut-pipe-out',
+    outProp: '--gamut-out',
     steps: [
       ...tokenDecls,
-      { name: '--gamut--pv0', expr: 'var(--gamut-pipe-in, var(--gamut-in, var(--gamut-out)))' },
+      ...PIPE_V2_TPLS,
+      { name: '--gamut--pv0', expr: 'var(--gamut-in, transparent)' },
       ...stage1,
       ...stage2,
     ],

@@ -112,23 +112,16 @@ await runEngines(pick(), async (engine) => {
         const root = document.querySelector(`#lut-${name}`);
         const read = root.querySelector('.read');
         return points.map((rgb) => {
-          ['r', 'g', 'b'].forEach((c, i) => root.style.setProperty(`--gamut-lut-${c}`, rgb[i]));
-          const style = getComputedStyle(root);
-          return {
-            color: getComputedStyle(read).backgroundColor,
-            numbers: ['r', 'g', 'b'].map((c) => style.getPropertyValue(`--gamut-lut-out-${c}`)),
-          };
+          root.style.setProperty('--gamut-in', `color(srgb ${rgb[0]} ${rgb[1]} ${rgb[2]})`);
+          return getComputedStyle(read).backgroundColor;
         });
       }, { name, points });
       let max = 0, at = '';
-      got.forEach(({ color, numbers }, i) => {
+      got.forEach((color, i) => {
         const channels = /^color\(srgb ([^)/]+)/.exec(color)?.[1].trim().split(/\s+/).map(Number);
-        const values = [channels, numbers.map(Number)];
-        for (const value of values) {
-          const error = value?.length === 3 && value.every(Number.isFinite)
-            ? 255 * Math.max(...value.map((x, c) => Math.abs(x - want[i][c]))) : Infinity;
-          if (error > max) { max = error; at = `${points[i].map((x) => +x.toFixed(6))} got ${color}, want ${want[i].map((x) => +x.toFixed(6))}`; }
-        }
+        const error = channels?.length === 3 && channels.every(Number.isFinite)
+          ? 255 * Math.max(...channels.map((x, c) => Math.abs(x - want[i][c]))) : Infinity;
+        if (error > max) { max = error; at = `${points[i].map((x) => +x.toFixed(6))} got ${color}, want ${want[i].map((x) => +x.toFixed(6))}`; }
       });
       worst.push(`${name} ${max.toFixed(4)}`);
       if (!(max <= TOLERANCE)) failures.push(`${name}: ${max.toFixed(4)}/255 at ${at}`);

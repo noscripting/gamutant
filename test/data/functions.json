@@ -63,18 +63,18 @@
   "cls": "color-mix",
   "args": [
    "--gamut-space",
-   "--gamut-mix-1",
-   "--gamut-mix-pct-1 none",
-   "--gamut-mix-2",
-   "--gamut-mix-pct-2 none",
-   "--gamut-mix-3",
-   "--gamut-mix-pct-3 none",
-   "--gamut-mix-4",
-   "--gamut-mix-pct-4 none",
-   "--gamut-mix-5",
-   "--gamut-mix-pct-5 none",
-   "--gamut-mix-6",
-   "--gamut-mix-pct-6 none"
+   "--gamut-1",
+   "--gamut-pct-1 none",
+   "--gamut-2",
+   "--gamut-pct-2 none",
+   "--gamut-3",
+   "--gamut-pct-3 none",
+   "--gamut-4",
+   "--gamut-pct-4 none",
+   "--gamut-5",
+   "--gamut-pct-5 none",
+   "--gamut-6",
+   "--gamut-pct-6 none"
   ],
   "container": {
    "--gamut-space": "--gamut-space"
@@ -85,33 +85,33 @@
   "args": [
    "--gamut-space",
    "--gamut-t",
-   "--gamut-stop-1",
+   "--gamut-1",
    "--gamut-at-1 none",
-   "--gamut-stop-2",
+   "--gamut-2",
    "--gamut-at-2 none",
-   "--gamut-stop-3",
+   "--gamut-3",
    "--gamut-at-3 none",
-   "--gamut-stop-4",
+   "--gamut-4",
    "--gamut-at-4 none",
-   "--gamut-stop-5",
+   "--gamut-5",
    "--gamut-at-5 none",
-   "--gamut-stop-6",
+   "--gamut-6",
    "--gamut-at-6 none",
-   "--gamut-stop-7",
+   "--gamut-7",
    "--gamut-at-7 none",
-   "--gamut-stop-8",
+   "--gamut-8",
    "--gamut-at-8 none"
   ]
  },
  {
   "cls": "color-layers",
   "args": [
-   "--gamut-layer-1",
-   "--gamut-layer-2",
-   "--gamut-layer-3",
-   "--gamut-layer-4",
-   "--gamut-layer-5",
-   "--gamut-layer-6"
+   "--gamut-1",
+   "--gamut-2",
+   "--gamut-3",
+   "--gamut-4",
+   "--gamut-5",
+   "--gamut-6"
   ]
  },
  {
@@ -205,10 +205,10 @@
  {
   "cls": "hdr-color",
   "args": [
-   "--gamut-hdr-1",
-   "--gamut-hdr-h1",
-   "--gamut-hdr-2",
-   "--gamut-hdr-h2",
+   "--gamut-1",
+   "--gamut-h1",
+   "--gamut-2",
+   "--gamut-h2",
    "--gamut-headroom"
   ]
  },
@@ -244,19 +244,6 @@
    "--gamut-zcam-dj none",
    "--gamut-zcam-dc none",
    "--gamut-zcam-dh none",
-   "--gamut-surround none",
-   "--gamut-hdr-la none",
-   "--gamut-white none"
-  ]
- },
- {
-  "cls": "surround",
-  "args": [
-   "--gamut-in",
-   "--gamut-to-surround none",
-   "--gamut-to-la none",
-   "--gamut-to-white none",
-   "--gamut-zcam-mode none",
    "--gamut-surround none",
    "--gamut-hdr-la none",
    "--gamut-white none"
@@ -348,10 +335,10 @@
   "cls": "paint-unmix",
   "args": [
    "--gamut-in",
-   "--gamut-p1 none",
-   "--gamut-p2 none",
-   "--gamut-p3 none",
-   "--gamut-p4 none"
+   "--gamut-1 none",
+   "--gamut-2 none",
+   "--gamut-3 none",
+   "--gamut-4 none"
   ]
  },
  {
@@ -373,15 +360,6 @@
   ]
  },
  {
-  "cls": "spectral-mix",
-  "args": [
-   "--gamut-pigment-1",
-   "--gamut-pigment-2 none",
-   "--gamut-weight-1 none",
-   "--gamut-weight-2 none"
-  ]
- },
- {
   "cls": "icc-cmyk",
   "args": [
    "--gamut-cmyk-c",
@@ -390,16 +368,6 @@
    "--gamut-cmyk-k",
    "--gamut-cmyk-alpha"
   ]
- },
- {
-  "cls": "relight",
-  "args": [
-   "--gamut-in",
-   "--gamut-illuminant none"
-  ],
-  "container": {
-   "--gamut-illuminant": "--gamut-illuminant"
-  }
  },
  {
   "cls": "kelvin",
@@ -414,10 +382,7 @@
    "--gamut-in",
    "--gamut-cvd none",
    "--gamut-severity none"
-  ],
-  "container": {
-   "--gamut-cvd": "--gamut-cvd"
-  }
+  ]
  },
  {
   "cls": "adapt",
@@ -425,11 +390,7 @@
    "--gamut-in",
    "--gamut-from none",
    "--gamut-to none"
-  ],
-  "container": {
-   "--gamut-from": "--gamut-from",
-   "--gamut-to": "--gamut-to"
-  }
+  ]
  },
  {
   "cls": "hct",

@@ -102,7 +102,7 @@ const cases = [
 ];
 while (cases.length < N) { const n = 1 + Math.floor(rnd() * 6); cases.push({ cs: Array.from({ length: n }, color), ps: Array.from({ length: n }, () => (rnd() < 0.4 ? null : Math.round(rnd() * 100))), sp: SPACES[Math.floor(rnd() * SPACES.length)], unset: rnd() < 0.1 }); }
 for (const c of cases) if (c.unset) c.sp = 'oklab'; // left unset: the default
-const vars = (c) => `--gamut-mix-count: ${c.cs.length};${c.unset ? '' : ` --gamut-space: ${c.sp};`} ${c.cs.map((x, k) => `--gamut-mix-${k + 1}: ${x};${c.ps[k] != null ? ` --gamut-mix-pct-${k + 1}: ${c.ps[k]};` : ''}`).join(' ')}`;
+const vars = (c) => `--gamut-count: ${c.cs.length};${c.unset ? '' : ` --gamut-space: ${c.sp};`} ${c.cs.map((x, k) => `--gamut-${k + 1}: ${x};${c.ps[k] != null ? ` --gamut-pct-${k + 1}: ${c.ps[k]};` : ''}`).join(' ')}`;
 const native = (c) => `color-mix(in ${c.sp}, ${c.cs.map((x, k) => `${x}${c.ps[k] != null ? ` ${c.ps[k]}%` : ''}`).join(', ')})`;
 const cmyk = Array.from({ length: 64 }, () => [rnd(), rnd(), rnd(), rnd(), rnd() < 0.2 ? rnd() : 1].map((x) => +x.toFixed(4)));
 const naive = ([c, m, y, k, a]) => [1 - Math.min(1, c * (1 - k) + k), 1 - Math.min(1, m * (1 - k) + k), 1 - Math.min(1, y * (1 - k) + k), a];

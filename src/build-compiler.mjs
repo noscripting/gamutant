@@ -14,7 +14,7 @@ const syntaxEntry = existsSync(resolve(srcDir, 'scripts/syntax.mjs')) ? './scrip
 
 export const COMPILER_EXPORTS = {
   syntax: ['compileSyntax', 'SYNTAX_FUNCTIONS'],
-  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers'],
+  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers', 'FUNCTION_PARTS', 'CLASS_PARTS'],
   icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra'],
   spectral: ['compileSpectral', 'compileSpectral1nm'],
   shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'liveShaderDaltonizeMarkup', 'filtersSvg', 'filtersCss'],
@@ -27,7 +27,7 @@ const ENTRIES = {
     `export { compile as compileSyntax, FUNCTIONS as SYNTAX_FUNCTIONS } from '${syntaxEntry}';`,
   ].join('\n'),
   sheet: [
-    `export { compileSheet, trimSheet } from './modules/sheet-compiler.mjs';`,
+    `export { compileSheet, trimSheet, FUNCTION_PARTS, CLASS_PARTS } from './modules/sheet-compiler.mjs';`,
     `export { linkSheet, demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';`,
   ].join('\n'),
   icc: [

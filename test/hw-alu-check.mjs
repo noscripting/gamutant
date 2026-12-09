@@ -46,9 +46,7 @@ const readDist = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
 const baseCore = readDist('../gamutant.css');
 const baseFit = readDist('../dist/parts/fit-screen.css');
 const baseEdge = readDist('../dist/parts/screen-edge.css');
-const baseTgt = readDist('../dist/parts/target-fit.css');
 const basePipe = readDist('../dist/parts/pipe.css');
-const basePipeV2 = readDist('../dist/parts/pipe-v2.css');
 const baseM3 = readDist('../dist/parts/minde-3d.css');
 const baseC2 = readDist('../dist/parts/ciede2000-fit.css');
 
@@ -70,8 +68,8 @@ const dedupAtProps = (chunks) => {
   });
 };
 const ship = (s, groups = []) => shipSheet(s, { banner: '', exclusiveGroupsFor: () => groups });
-const newCoreShip = ship(dedupAtProps([hwFitCss, hwEdgeCss, basePipe, basePipeV2]), [
-  ['.gamut-fit-screen', '.gamut-screen-edge', '.gamut-pipe', '.gamut-pipe-v2'],
+const newCoreShip = ship(dedupAtProps([hwFitCss, hwEdgeCss, basePipe]), [
+  ['.gamut-fit-screen', '.gamut-screen-edge', '.gamut-pipe'],
 ]);
 
 const staticBad = [];
@@ -94,7 +92,7 @@ console.log('=== Size & Register Collapse Summary ===');
 console.log(`  gamutant.css core : ${baseCore.length} B raw (${br11(baseCore)} B br11, ${propSet(baseCore).size} @prop) -> ${newCoreShip.length} B raw (${br11(newCoreShip)} B br11, ${propSet(newCoreShip).size} @prop)`);
 console.log(`  fit-screen        : ${baseFit.length} B raw (${br11(baseFit)} B br11, ${propSet(baseFit).size} @prop) -> ${hwFitCss.length} B raw (${br11(hwFitCss)} B br11, ${propSet(hwFitCss).size} @prop) [${(100 * (1 - hwFitCss.length / baseFit.length)).toFixed(1)}% raw cut]`);
 console.log(`  screen-edge       : ${baseEdge.length} B raw (${br11(baseEdge)} B br11, ${propSet(baseEdge).size} @prop) -> ${hwEdgeCss.length} B raw (${br11(hwEdgeCss)} B br11, 0 new @prop)`);
-console.log(`  target-fit        : ${baseTgt.length} B raw (${br11(baseTgt)} B br11) -> RETIRED (or hwTargetFit ${hwTgtCss.length} B raw / ${br11(hwTgtCss)} B br11)`);
+console.log(`  target-fit        : RETIRED (hwTargetFit ${hwTgtCss.length} B raw / ${br11(hwTgtCss)} B br11)`);
 console.log(`  minde-3d          : ${baseM3.length} B raw (${br11(baseM3)} B br11, ${(baseM3.match(/exp\(/g) || []).length} exp, ${(baseM3.match(/log\(/g) || []).length} log) -> ${hwM3Css.length} B raw (${br11(hwM3Css)} B br11, ${(hwM3Css.match(/exp\(/g) || []).length} exp, ${(hwM3Css.match(/log\(/g) || []).length} log)`);
 console.log(`  ciede2000-fit     : ${baseC2.length} B raw (${br11(baseC2)} B br11, ${(baseC2.match(/color-mix\(/g) || []).length} mix) -> ${hwC2Css.length} B raw (${br11(hwC2Css)} B br11, ${(hwC2Css.match(/color-mix\(/g) || []).length} mix)`);
 console.log(`  hwGamutCheck      : ${hwGcCss.length} B raw (${br11(hwGcCss)} B br11, 0 calc/clamp/@container/if)`);

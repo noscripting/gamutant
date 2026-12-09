@@ -5,7 +5,6 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { nest, across, share } from './lib/fold.mjs';
-import { spectralMixPart } from './modules/spectral-mix.mjs';
 import { ALL, BUNDLES, FN_SHEET, REGISTRY } from './registry.mjs';
 import { contrastColor, readableTextBgPart, readableTextPart } from './modules/contrast.mjs';
 import { SHARED_CURRENT_CSS, coreParts } from './modules/core.mjs';
@@ -16,7 +15,7 @@ import { hdrTonePart } from './modules/hdr-tone.mjs';
 import { zcamPart, cam16VcPart } from './modules/zcam.mjs';
 import { softProofPart, softProofAlarmPart, softProofEcgPart } from './modules/soft-proof.mjs';
 import { pipeV2Part } from './modules/stage-mux.mjs';
-import { hwTargetFitPart, hwGamutCheckPart, hwChromaBoostPart } from './modules/hw-alu.mjs';
+import { hwGamutCheckPart } from './modules/hw-alu.mjs';
 import { designSystemPart } from './modules/design-system.mjs';
 import { paletteSolvePart } from './modules/palette-solve.mjs';
 import { rampPart } from './modules/ramp.mjs';
@@ -26,15 +25,13 @@ import { minde } from './modules/mapping.mjs';
 import { colorInterpolatePart, layersPart, mixPart, paintPart, stopsPart } from './modules/mix.mjs';
 import { cmykPart, okhslFromPart, okhslPart, okhsvPart } from './modules/spaces.mjs';
 import { iccCmykPart } from './modules/icc-cmyk.mjs';
-import { relightPart } from './modules/relight.mjs';
 import { kelvinPart } from './modules/kelvin.mjs';
 import { cvdSimPart } from './modules/cvd-sim.mjs';
 import { adaptPart } from './modules/adapt.mjs';
 import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
 import { hctGamutTransformPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
-import { extract24Part, apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
+import { apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
-import { pipePart } from './modules/pipe.mjs';
 import { demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
 import { compileFunctionsBundle } from './modules/fn-wiring.mjs';
@@ -50,9 +47,9 @@ const postcss = createRequire(import.meta.url)('postcss');
 // The function forms, in the sheet's order: registry.mjs's fn, one a part
 export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ cls: part, ...fn }));
 
-const DISJOINT_OUTPUT_PARTS = new Set(['pipe', 'pipe-v2', 'check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'extract-24', 'color-equal']);
+const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'color-equal']);
 
-const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt']);
+const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt']);
 const PINNED_BARRIER_EXACT = new Set([
   '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
   '--gamut--mt-yt',
@@ -84,11 +81,9 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   for (const { part, more } of REGISTRY) {
     const cls = prefix + part;
     const outs = outputs.get(cls);
-    const bankKey = part === 'pipe' ? 'u_pipe'
-      : css
-        ? (outs?.has('--gamut-text') ? 't' : outs?.has('--gamut-out') ? 'o' : `u_${part}`)
-        : (part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't'
-          : DISJOINT_OUTPUT_PARTS.has(part) ? `u_${part}` : 'o');
+    const bankKey = css
+      ? (outs?.has('--gamut-out') ? 'o' : 't')
+      : (DISJOINT_OUTPUT_PARTS.has(part) || part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't' : 'o');
     const unit = part === 'palette-step' || part === 'hct' ? 'palette'
       : part.startsWith('rec2100-') ? 'rec2100'
         : part === 'jzazbz' || part === 'jzczhz' ? 'jz'
@@ -113,11 +108,8 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
     return {
       entries: [
         ['k', core.coreCss],
-        pipePart(),
-        pipeV2Part(),
-        hwTargetFitPart({ cls: '.target-fit', sharedGuard: true }),
+        ['pv', pipeV2Part()],
         hwGamutCheckPart({ cls: '.check' }),
-        hwChromaBoostPart({ cls: '.chroma-boost' }),
         adaptPart({ sharedGuard: true }),
         ['kv', kelvinPart()],
         ['sm', core.spacesSmallCss.join('\n')],
@@ -128,19 +120,18 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'spaces') {
     return {
       entries: [
-        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, .relight, 3D LUTs, HDR and ZCAM'),
+        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, live 3D LUTs, HDR and ZCAM'),
         `${PROP_OUT}\n${SHARED_CURRENT_CSS}`,
         ['of', `${okhslPart()}\n${okhsvPart()}\n${okhslFromPart()}`],
         ['cm', cmykPart()],
         ['ic', iccCmykPart()],
-        ['rl', relightPart({ sharedGuard: true })],
         ['lt', `${lutFilmicPart({ sharedGuard: true })}\n${lutCinePart()}\n${lutKodakPart()}`],
         ['rc', rec2100Part({ sharedPq: true })],
         ['hs', hdrSpacesPart()],
         ['hc', hdrColorPart()],
         ['bt', bt2390PqPart()],
         ['ht', hdrTonePart({ sharedGuard: true })],
-        ['zc', `${zcamPart({ sharedGuardSelectors: '.zcam, .surround, .dark-adapt, .hk-match, .cam16-vc, .hdr-tone, .relight, .lut-filmic, .lut-cine, .lut-cine-65, .lut-kodak' })}\n${cam16VcPart({ emitModifiers: false })}`],
+        ['zc', `${zcamPart({ sharedGuardSelectors: '.zcam, .dark-adapt, .hk-match, .cam16-vc, .hdr-tone, .lut-filmic, .lut-cine, .lut-cine-65, .lut-kodak' })}\n${cam16VcPart({ emitModifiers: false })}`],
       ],
       afterBank: null,
     };
@@ -148,7 +139,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'mix') {
     return {
       entries: [
-        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step, .hct and .cam16-fit'),
+        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step and .hct'),
         ['mx', mixPart()],
         ['pt', paintPart()],
         ['sc', colorInterpolatePart()],
@@ -156,7 +147,6 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
         ['fg', stopsPart(core.m, gradientMapper)],
         ['pl', core.paletteCss],
         ['hg', hctGamutTransformPart()],
-        ['uc', cam16FitPart()],
       ],
       afterBank: null,
     };
@@ -164,13 +154,13 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'analysis') {
     return {
       entries: [
-        head('analysis', '.minde-3d, .ciede2000-fit, .color-extract, .extract-24 and .delta-e'),
+        head('analysis', '.minde-3d, .ciede2000-fit, .cam16-fit, .paint-unmix, .color-extract and .delta-e'),
         PROP_OUT,
         ['m3', minde3dPart({ sharedGuard: true })],
-        ['c2', ciede2000FitPart({ sharedGuardSelectors: '.minde-3d, .ciede2000-fit' })],
+        ['c2', ciede2000FitPart({ sharedGuardSelectors: '.minde-3d, .ciede2000-fit, .cam16-fit' })],
+        ['uc', cam16FitPart({ sharedGuard: true })],
         ['pu', paintUnmixPart()],
         ['de', deltaEPart()],
-        extract24Part(),
         ['ex', extractPart()],
       ],
       afterBank: null,
@@ -201,9 +191,8 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
   if (name === 'spectral') {
     return {
       entries: [
-        head('spectral', '.spectral-mix, .spectral-31 and .soft-proof'),
+        head('spectral', '.spectral-31 and .soft-proof'),
         PROP_OUT,
-        spectralMixPart(),
         ['s3', [spectral31Part(), spectral31PresetsPart(), spectralThinFilmPart(), spectralFluorescePart()].join('\n')],
         ['sp', `${softProofPart({ includeProfiles: true, demote: false })}\n${softProofAlarmPart()}\n${softProofEcgPart()}`],
       ],
@@ -232,17 +221,17 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
       || /^--gamut--lk-s0[rgb]$/.test(n)
       || n === '--gamut--jh-sh'
       || /^--gamut--ov-[pq]$/.test(n) || /^--gamut--ic-[cmy]$/.test(n)
-      || /^--gamut--o-(cb|cusp|pm|qm)$/.test(n) || n === '--gamut--ok-hc'
+      || /^--gamut--o-(cb|K|sr|cusp|pa|pv|pb|pm|qa|qv|qb|qm)$/.test(n) || n === '--gamut--ok-hc'
       || /^--gamut--cc-(b|t|s0)$/.test(n)
       || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
       || /^--gamut--wc-(b[01]|off)$/.test(n)
       || /^--gamut--br-pole$/.test(n)
       || /^--gamut--th-pole$/.test(n)
-      || /^--gamut--(c|uc-)(p1|ut|e\d|t\d|w[1-4]|wt3|f\d)$/.test(n)
-      || /^--gamut--p(?:i|y|rt|W[12]|k0|y[24]|c0k|c1m|cn|d1[0my]|d2[0cmy])$/.test(n)
+      || /^--gamut--(c|uc-)(p1|ut|e\d|t\d|w[0-4]|wt[0-4]|f\d|ft\d|pr[012]\d|[rgb][1-4])$/.test(n)
+      || /^--gamut--p(?:i|y|l|a[12]|b[12]|W[12]|k0|y[1-4]|d0[0k]|c0k|q[12]|c1m|cn|d[12][0cmy])$/.test(n)
       || /^--gamut--(c16-v[12]|hv-s[012])$/.test(n)
-      || /^--gamut--pt-(csum|n\d)$/.test(n)
-      || /^--gamut--(s31-k[ab]|fl-el)$/.test(n);
+      || /^--gamut--pt-([1-6]|csum|n\d)$/.test(n)
+      || /^--gamut--(s31-k[ab]|s31-p\d+|fl-el)$/.test(n);
     if (barriers) {
       const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
       const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });

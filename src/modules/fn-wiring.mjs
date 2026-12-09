@@ -1,6 +1,6 @@
-// Synthesizes the standalone @function bundle (fn/gamutant-fn.css) directly from PartIR descriptors
-// across all 39 FUNCTIONS (+ fit-screen and fit-gradient = 41 public @functions): zero PostCSS
-// asFunction() decompilation, zero monolithic `all` scraping, zero applyBank() register coupling.
+// Synthesizes the standalone @function bundle (dist/fn.css) directly from PartIR descriptors
+// across all FUNCTIONS (+ fit-screen and fit-gradient): zero PostCSS asFunction() decompilation,
+// zero monolithic `all` scraping, zero applyBank() register coupling.
 import { coreSmallDirectFunctions } from './core.mjs';
 import { contrastColorDirectFunction, readableTextDirectFunctions } from './contrast.mjs';
 import { hdrDirectFunctions } from './hdr.mjs';
@@ -9,7 +9,6 @@ import { zcamDirectFunctions } from './zcam.mjs';
 import { softProofDirectFunctions } from './soft-proof.mjs';
 import { cmykDirectFunction, okhslDirectFunctions } from './spaces.mjs';
 import { kelvinDirectFunction } from './kelvin.mjs';
-import { relightDirectFunction } from './relight.mjs';
 import { cvdSimDirectFunction } from './cvd-sim.mjs';
 import { adaptDirectFunction } from './adapt.mjs';
 import { iccCmykDirectFunction } from './icc-cmyk.mjs';
@@ -19,7 +18,6 @@ import { paletteDirectFunctions } from './palette.mjs';
 import { readbackFunctions, metricsDirectFunctions } from './metrics.mjs';
 import { solveDirectFunctions } from './solve.mjs';
 import { gmaDirectFunctions } from './gma.mjs';
-import { spectralMixDirectFunctions } from './spectral-mix.mjs';
 import { spectral31DirectFunctions } from './spectral-31.mjs';
 
 export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTIONS }) {
@@ -30,7 +28,6 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
   const hdrDirect = hdrDirectFunctions(pool);
   const gmaDirect = gmaDirectFunctions(pool);
   const solveDirect = solveDirectFunctions(pool);
-  const spectralDirect = spectralMixDirectFunctions(pool);
   const spectral31Direct = spectral31DirectFunctions(pool);
   const zcamDirect = zcamDirectFunctions(pool);
   const softProofDirect = softProofDirectFunctions(pool);
@@ -48,7 +45,6 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...zcamDirect,
     ['device-cmyk', cmykDirectFunction(pool)],
     ['kelvin', kelvinDirectFunction(pool)],
-    ['relight', relightDirectFunction(pool)],
     ['cvd-sim', cvdSimDirectFunction(pool)],
     ['adapt', adaptDirectFunction(pool)],
     ['icc-cmyk', iccCmykDirectFunction(pool)],
@@ -56,7 +52,6 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...metricsDirectFunctions(pool),
     ...gmaDirect.byPart,
     ...solveDirect.byPart,
-    ...spectralDirect.byPart,
     ['spectral-31', spectral31Direct.spectral31Fn],
     ['soft-proof', softProofDirect.softProofFn],
   ]);
@@ -69,7 +64,6 @@ export function compileFunctionsBundle({ coreFnCss, gradientMapper, pool, FUNCTI
     ...hdrDirect.helpersBefore,
     ...gmaDirect.helpersBefore,
     ...solveDirect.helpersBefore,
-    ...spectralDirect.helpersBefore,
     'delta-e': [readbackFunctions()],
   };
 

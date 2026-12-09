@@ -23,7 +23,7 @@ const selfRbCss = [
   `@property --gamut-r { syntax: '<integer>'; inherits: true; initial-value: 0; }`,
   `@property --gamut-g { syntax: '<integer>'; inherits: true; initial-value: 0; }`,
   `@property --gamut-b { syntax: '<integer>'; inherits: true; initial-value: 0; }`,
-  `.loop-el { position: relative; --gamut--loop-c: color(from var(--gamut-pipe-out) srgb round(clamp(0, r, 1) * 255, 1) round(clamp(0, g, 1) * 255, 1) round(clamp(0, b, 1) * 255, 1) / 1); }`,
+  `.loop-el { position: relative; --gamut--loop-c: color(from var(--gamut-out) srgb round(clamp(0, r, 1) * 255, 1) round(clamp(0, g, 1) * 255, 1) round(clamp(0, b, 1) * 255, 1) / 1); }`,
   emitZeroChildSelfReadbackCss({
     cls: '.loop-el',
     resProp: '--gamut--loop-c',
@@ -125,7 +125,7 @@ ${targetCss}
 ${pipeV2Css}
 ${selfRbCss}
 .read-out { color: color(from var(--gamut-out) srgb-linear r g b / alpha); }
-.read-pipe { color: color(from var(--gamut-pipe-out) srgb-linear r g b / alpha); }
+.read-pipe { color: color(from var(--gamut-out) srgb-linear r g b / alpha); }
 </style><body>
   <!-- 1. Same-element --gamut-target tests -->
   ${TARGETS.map((t, k) => `<i id="tf-${k}" class="target-fit read-out" style="--gamut-in:${WIDE_IN}; --gamut-target:${t}"></i>`).join('')}
@@ -134,19 +134,19 @@ ${selfRbCss}
   <div style="--gamut-target: srgb"><i id="tf-ovr" class="target-fit read-out" style="--gamut-in:${WIDE_IN}; --gamut-target: display-p3"></i></div>
   <i id="tf-live" class="target-fit read-out" style="--gamut-in:${WIDE_IN}; --gamut-target: srgb"></i>
 
-  <!-- 2. Runtime-programmable .pipe-v2 tests (8 single + 12 chained = 20 live pipelines) -->
+  <!-- 2. Runtime-programmable .pipe tests (8 single + 12 chained = 20 live pipelines) -->
   ${PIPE_PAIRS.map(([o1, o2, inp], i) =>
-    `<i id="pv-${i}" class="pipe-v2 read-pipe" style="--gamut-in:${inp}; --gamut-op-1:var(--gamut-op-${o1}); --gamut-op-2:var(--gamut-op-${o2})"></i>`
+    `<i id="pv-${i}" class="pipe read-pipe" style="--gamut-in:${inp}; --gamut-op-1:var(--gamut-op-${o1}); --gamut-op-2:var(--gamut-op-${o2})"></i>`
   ).join('')}
   ${PIPE_PAIRS.map(([o1, o2, inp], i) => {
     const s1 = refStage(o1, inp);
     const s2 = refStage(o2, s1);
     return `<i id="rpv-${i}" style="color: color(from ${s2} srgb-linear r g b / alpha)"></i>`;
   }).join('')}
-  <i id="pv-live" class="pipe-v2 read-pipe" style="--gamut-in:${WIDE_IN}; --gamut-op-1:var(--gamut-op-pass); --gamut-op-2:var(--gamut-op-pass)"></i>
+  <i id="pv-live" class="pipe read-pipe" style="--gamut-in:${WIDE_IN}; --gamut-op-1:var(--gamut-op-pass); --gamut-op-2:var(--gamut-op-pass)"></i>
 
-  <!-- 3. Closed-loop zero-child .pipe-v2 + ::before 24-bit self-readback -->
-  <div id="loop" class="pipe-v2 loop-el read-pipe" style="--gamut-in:${LOOP_CASES[0][2]}; --gamut-op-1:var(--gamut-op-${LOOP_CASES[0][0]}); --gamut-op-2:var(--gamut-op-${LOOP_CASES[0][1]})"></div>
+  <!-- 3. Closed-loop zero-child .pipe + ::before 24-bit self-readback -->
+  <div id="loop" class="pipe loop-el read-pipe" style="--gamut-in:${LOOP_CASES[0][2]}; --gamut-op-1:var(--gamut-op-${LOOP_CASES[0][0]}); --gamut-op-2:var(--gamut-op-${LOOP_CASES[0][1]})"></div>
 </body>`;
 
 let failures = 0;
@@ -227,7 +227,7 @@ await runEngines(pick(), async (eng) => {
         loopEl.style.setProperty('--gamut-in', inp);
         loopEl.style.setProperty('--gamut-op-1', `var(--gamut-op-${o1})`);
         loopEl.style.setProperty('--gamut-op-2', `var(--gamut-op-${o2})`);
-        const pipeColor = getComputedStyle(loopEl).getPropertyValue('--gamut-pipe-out').trim();
+        const pipeColor = getComputedStyle(loopEl).getPropertyValue('--gamut-out').trim();
         const probe = document.createElement('i');
         probe.style.color = `color(from ${pipeColor} srgb round(clamp(0, r, 1) * 255, 1) round(clamp(0, g, 1) * 255, 1) round(clamp(0, b, 1) * 255, 1) / 1)`;
         document.body.appendChild(probe);

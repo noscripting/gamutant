@@ -95,7 +95,7 @@ function declarations(set, t) {
     t === undefined ? '' : `--gamut-t:${t}`,
     set.omitCount ? '' : `--gamut-stops:${set.count ?? set.stops.length}`,
     set.space ? `--gamut-space:${set.space}` : '',
-    ...set.stops.map((c, k) => c ? `--gamut-stop-${k + 1}:${c}` : ''),
+    ...set.stops.map((c, k) => c ? `--gamut-${k + 1}:${c}` : ''),
     // every stop within the count gets its position (k / (count - 1) unless the set gives one); a set marked missing
     // writes only the positions it lists
     ...(set.missing ? set.at ?? [] : resolved(set).at.slice(0, set.count ?? set.stops.length)).map((p, k) => p == null ? '' : `--gamut-at-${k + 1}:${p}`),

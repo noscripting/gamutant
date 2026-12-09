@@ -1,14 +1,19 @@
 // Direct color-to-color CVD simulation using Machado, Oliveira & Fernandes (2009) severity-1.0 linear-sRGB matrices.
-//   .cvd-sim                  default: deuteranomaly (deutan) at --gamut-severity (0..1, default 1)
-//   .cvd-sim-deutan / -protan / -tritan   or @container style(--gamut-cvd: deutan | protan | tritan)
-//   Inputs: --gamut-in (<color>, default black), --gamut-severity (0..1, default 1). Output: --gamut-out.
-// 0 @property, 0 fonts, 0 animations, 1 element, zero external runtime dependencies.
+//   :root CVD tokens: --gamut-protan, --gamut-deutan, --gamut-tritan (one-hot srgb-linear weights; also blendable)
+//   .cvd-sim  Inputs: --gamut-in (<color>, default black), --gamut-cvd (<color>, default var(--gamut-deutan)),
+//             --gamut-severity (0..1, default 1). Output: --gamut-out.
+// 0 @property (beyond --gamut-out), 0 @container, 0 modifier classes, 0 if(), 0 fonts, 0 animations, 1 element.
 
 import { MACHADO_MATRICES, noneHueGuardCss } from './common.mjs';
-import { cvdExpr, cvdRows } from './rcs-macros.mjs';
-import { compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
+import { cvdRows } from './rcs-macros.mjs';
+import { compileFamilyClass, compilePartFunction } from './part-ir.mjs';
 
 export const CVD_TYPES = Object.freeze(['deutan', 'protan', 'tritan']);
+export const CVD_TOKENS = Object.freeze({
+  '--gamut-protan': 'color(srgb-linear 1 0 0)',
+  '--gamut-deutan': 'color(srgb-linear 0 1 0)',
+  '--gamut-tritan': 'color(srgb-linear 0 0 1)',
+});
 export { MACHADO_MATRICES };
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -22,50 +27,50 @@ export function evalCvdSimJs(linRgb, type = 'deutan', severity = 1) {
   });
 }
 
-const matFor = (type, shared = false) => (shared
-  ? `var(--gamut--sv-obs${type === 'protan' ? 1 : type === 'deutan' ? 2 : 3})`
-  : `var(--gamut--pm-c${type[0]})`);
-
-export function cvdSimPart({ shared = false } = {}) {
+function cvdMuxSteps(inVar, { noInline = true } = {}) {
   const sev = 'clamp(0, var(--gamut-severity, 1), 1)';
-  const mDecl = (t) => [{ name: '--gamut--cvd-m', expr: matFor(t, shared) }];
-  return `${noneHueGuardCss('.cvd-sim', { prop: '--gamut--cvd-in', prefix: '--gamut--cvq-' })}\n${compilePartClass({
-    name: 'cvd-sim',
-    publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+  const v = (k) => (noInline ? `var(--gamut--cvd-${k}, 0)` : `var(--gamut--cvd-${k})`);
+  const wVar = v('w');
+  const gate = (sim, ch) => `color-mix(in srgb-linear, color(from ${sim} srgb-linear r g b / none), color(from ${wVar} srgb-linear none none none / ${ch}))`;
+  const sim = (t) => `color(from ${inVar} srgb-linear ${cvdRows(t).replaceAll(sev, v('s'))} / 1)`;
+  const mux = `color-mix(in srgb-linear, color-mix(in srgb-linear, ${gate(sim('protan'), 'r')}, ${gate(sim('deutan'), 'g')}), ${gate(sim('tritan'), 'b')})`;
+  const out = `color(from color-mix(in srgb-linear, color(from ${mux} srgb-linear r g b / none), color(from ${inVar} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear r g b / calc(2 * alpha - 1))`;
+  return {
     steps: [
-      ...(shared ? [] : [
-        { name: '--gamut--cvd-s', expr: sev },
-        ...CVD_TYPES.map((t) => ({ name: `--gamut--pm-c${t[0]}`, expr: cvdRows(t).replaceAll(sev, 'var(--gamut--cvd-s)') })),
-      ]),
-      ...mDecl('deutan'),
+      { name: '--gamut--cvd-s', expr: sev },
+      { name: '--gamut--cvd-w', expr: `color(from var(--gamut-cvd, ${CVD_TOKENS['--gamut-deutan']}) srgb-linear r g b / 1)` },
     ],
-    outExpr: shared
-      ? 'color(from var(--gamut--cvd-in) srgb-linear var(--gamut--cvd-m))'
-      : 'color(from var(--gamut--cvd-in) srgb-linear var(--gamut--cvd-m) / alpha)',
-    blocks: [
-      ...CVD_TYPES.map((t) => ({
-        at: `@container style(--gamut-cvd: ${t})`,
-        rules: [{ selector: '.cvd-sim', decls: mDecl(t) }],
-      })),
-      ...CVD_TYPES.filter((t) => t !== 'deutan').map((t) => ({
-        selector: `.cvd-sim-${t}`,
-        decls: mDecl(t),
-      })),
-      { selector: '.cvd-sim-deutan', decls: mDecl('deutan') },
+    out,
+  };
+}
+
+export function cvdSimPart() {
+  const { steps, out } = cvdMuxSteps('var(--gamut--cvd-in)', { noInline: true });
+  return `${noneHueGuardCss('.cvd-sim', { prop: '--gamut--cvd-in', prefix: '--gamut--cvq-' })}\n${compileFamilyClass({
+    registers: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
+    rules: [
+      {
+        selector: ':root',
+        decls: Object.entries(CVD_TOKENS).map(([name, expr]) => ({ name, expr })),
+      },
+      {
+        selector: '.cvd-sim',
+        decls: [
+          ...steps,
+          { name: '--gamut-out', expr: out },
+        ],
+      },
     ],
   })}`;
 }
 
 export function cvdSimDirectFunction(pool) {
-  const out = selectIf(
-    '--gamut-cvd',
-    CVD_TYPES.map((t) => [t, cvdExpr('var(--gamut-in, black)', t)]),
-    'deutan',
-  );
+  const { steps, out } = cvdMuxSteps('var(--gamut-in, black)', { noInline: false });
   return compilePartFunction({
     name: 'cvd-sim',
     fallback: 'var(--gamut-in)',
     args: ['--gamut-in', '--gamut-cvd none', '--gamut-severity none'],
+    steps,
     outExpr: out,
   }, pool);
 }

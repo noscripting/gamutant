@@ -5,9 +5,8 @@
 // inherits:false <color> registers, and publish numbers synchronously:
 //   - directly on the element itself (and inside @function) where CSS if() parses
 //   - on ::before (with WebKit 0-frame anchor resume) and child elements via @container style() across all 3 engines.
-import { NOT_IF_SUPPORTS, WCAG_WEIGHTS, APCA_WEIGHTS, APCA_SOFT_CLAMP, evalApcaLc } from './common.mjs';
-import { LINEAR_TO_XYZ } from './active-set-gma.mjs';
-import { dot3 } from './color-ir.mjs';
+import { NOT_IF_SUPPORTS, WCAG_WEIGHTS, evalApcaLc } from './common.mjs';
+import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
 import { compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -94,10 +93,13 @@ export function readbackFunctions() {
 // Helper: emit 0-frame synchronous self-masked binary bit decode for one or more channels of a registered <color> register
 // (alpha = 1 on both live values and initial-value). Putting resProp on both LHS and RHS of style() eliminates any separate
 // sentinel @property, cuts 2-hop space conversions, and guarantees live invalidation in WebKit 26.4 (StyleScopeRuleSets.cpp:402).
-// Uses sign(mod(ch, 2W) - (W - 0.5)) (and MSB sign(ch - (W - 0.5)) when unshared) to avoid round(down, ch / W, 1), and
+// Uses mod(ch, 2W) - (W - 1) (and MSB ch - (W - 1) when unshared) to avoid round(down, ch / W, 1), and
 // radix-4 @functions (--gamut--rb-d2/r4/r8/r12) where if()/@function parse (Chrome).
-export function emitBitReadback({ cls, resProp, resVar, specs, space = 'srgb-linear', targets = null, emitIf = true, useFn = false, bitPrefix = null, extraChildDecls = [] }) {
+export function emitBitReadback({ cls, resProp, resVar, specs, space = 'srgb-linear', targets = null, emitIf = true, useFn = false, bitPrefix = null, probePrefix = null, extraChildDecls = [] }) {
   const prop = resProp ?? resVar.replace(/^var\((--[^,)]+)\)$/, '$1');
+  const chs = space.startsWith('xyz') ? 'x y z' : 'r g b';
+  const hostDecls = probePrefix && !useFn ? [{ name: probePrefix, expr: `${resVar} ${space} ${chs}` }] : [];
+  const probeHead = probePrefix && !useFn ? `var(${probePrefix})` : `${resVar} ${space} ${chs}`;
   const ifDecls = [];
   const containerBlocks = [];
   const childTargets = targets ?? `${cls} > :not(${cls})`;
@@ -116,8 +118,7 @@ export function emitBitReadback({ cls, resProp, resVar, specs, space = 'srgb-lin
       const bit = k === 0 ? `mod(${qExpr}, 2)`
         : (k === bits - 1 && !bitPrefix) ? `calc(${qExpr} - ${w - 1})`
           : `calc(mod(${qExpr}, ${w * 2}) - ${w - 1})`;
-      const chs = space.startsWith('xyz') ? 'x y z' : 'r g b';
-      const probe = `color(from ${resVar} ${space} ${chs} / ${bit})`;
+      const probe = `color(from ${probeHead} / ${bit})`;
       const cond = `style(${prop}: ${probe})`;
       const bitVar = bitPrefix ? `${bitPrefix}-${chExpr}${k}` : `--gamut--${bitTag}-b${slot++}`;
       containerBlocks.push({ at: `@container ${cond}`, decls: [{ name: bitVar, expr: String(w) }] });
@@ -150,71 +151,63 @@ export function emitBitReadback({ cls, resProp, resVar, specs, space = 'srgb-lin
     blocks: containerBlocks,
   };
   const fallbackBlocks = emitIf ? [{ at: NOT_IF_SUPPORTS, rules: [childRule] }] : [childRule];
-  return { ifDecls, childRule, containerBlocks, fallbackBlocks };
+  return { hostDecls, ifDecls, childRule, containerBlocks, fallbackBlocks };
 }
 
+// Collapsed Sharma (2005) CIEDE2000 + OkLab ΔE + CIE76 (0 extra @property registers, 6.4e-14 max error):
+//   - Direct `lab(from A/B ...)` without p1/p2/gl hops, scaling a', b' by 1000 inside `q1`/`q2` (kept past Chrome's
+//     powerless-hue threshold) so `color-mix(in lch shorter hue, q1, q2)` computes exact `(1000*Cbp, Hbp)` in hardware.
+//   - Single `tSH` lch hop fuses `SH`, `sin(dhp/2)/SH` (via `4*l - h = h2' - Hbp`), and `RT`, with `h = 0` so
+//     reading `tSH` in `lab` yields `(50 + 25*RT, 10 + sH, 0)` directly with zero trig unpack.
 function deltaEIr({ useFn = false } = {}) {
   const pre = '--gamut--de-';
-  const v = (k) => `var(${pre}${k})`;
+  const vk = (k) => (useFn ? `var(${pre}${k})` : `var(${pre}${k},0)`);
   const A = 'var(--gamut-de-a, black)', B = 'var(--gamut-de-b, white)';
-  const p1 = `lab(from ${A} l a b / 1)`;
-  const p2 = `lab(from ${B} l a b / 1)`;
-  const cm = `color-mix(in lab, lab(from ${v('p1')} l hypot(a, b) 0 / 1), lab(from ${v('p2')} l hypot(a, b) 0 / 1))`;
-  const gExpr = `lab(from ${cm} calc(1.5 - .5 / sqrt(1 + exp(7 * log(25 / max(.002, a))))) 0 calc(1 + .015 * (l - 50) * (l - 50) / sqrt(20 + (l - 50) * (l - 50))) / 1)`;
-  const gRef = `var(${pre}g, black)`;
-  const glExpr = `lab(from ${gRef} l none none / 1)`;
-  const primeOf = (pv) => {
-    const m = `color-mix(in lab, lab(from ${pv} none a b / 1), ${v('gl')})`;
-    return `lch(from lab(from ${m} 50 calc(1000 * l * a) calc(1000 * b) / 1) 50 calc(c / 1000) h / 1)`;
-  };
-  const diffLab = `color-mix(in lab, lab(from ${v('p2')} calc(l / 2) a b / 1), lab(from ${v('p1')} calc(50 - l / 2) calc(-1 * a) calc(-1 * b) / 1))`;
+  const cm = `color-mix(in lab, lab(from ${A} l hypot(a, b) 0 / 1), lab(from ${B} l hypot(a, b) 0 / 1))`;
+  const gExpr = `lab(from ${cm} calc(1.5 - .5 / sqrt(1 + pow(25 / max(.002, a), 7))) 0 calc(1 + .015 * (l - 50) * (l - 50) / sqrt(20 + (l - 50) * (l - 50))) / 1)`;
+  const primeOf = (src) =>
+    `lab(from color-mix(in lab, lab(from ${src} none a b / 1), lab(from ${vk('g')} l none none / 1)) 50 calc(1000 * l * a) calc(1000 * b) / 1)`;
+  const diffLab = `color-mix(in lab, lab(from ${B} calc(l / 2) a b / 1), lab(from ${A} calc(50 - l / 2) calc(-1 * a) calc(-1 * b) / 1))`;
   const dlExpr = `lab(from ${diffLab} 0 calc(4 * (l - 25)) hypot(2 * (l - 25), a, b) / 1)`;
-  const tlExpr = `lab(from color-mix(in lab, lab(from ${v('dl')} none a none / 1), lab(from ${gRef} b none none / 1)) 0 calc(a / l) none / 1)`;
-  const ccMix = `color-mix(in lch, lch(from ${v('q1')} calc(c / 4) none 0 / 1), lch(from ${v('q2')} none c 0 / 1))`;
-  const c1 = '(4 * l)';
-  const sc = '(1 + .09 * l + .0225 * a)';
-  const hm = `color-mix(in lch shorter hue, ${v('q1')}, ${v('q2')})`;
-  const hhMix = `color-mix(in lch, lch(from ${hm} 0 calc(h + 10) none / 1), lch(from ${v('q2')} 0 none h / 1))`;
-  const T = `(1 - .17 * cos((c - 40) * ${RAD}) + .24 * cos((2 * c - 20) * ${RAD}) + .32 * cos((3 * c - 24) * ${RAD}) - .2 * cos((4 * c - 103) * ${RAD}))`;
-  const trExpr = `lch(from ${hhMix} calc(50 + 50 * sin(pi / 3 * exp(-1 * (c - 285) * (c - 285) / 625))) calc(${T}) calc(h - c + 10) / 1)`;
-  const csExpr = `lab(from ${ccMix} calc(l + a / 4) calc((a - ${c1}) / ${sc}) calc(2 * sqrt(max(0, ${c1} * a))) / 1)`;
-  const th0 = `lab(from color-mix(in lab, lab(from ${v('cs')} 0 none b / 1), lab(from ${v('tr')} 0 calc(b / hypot(a, b)) none / 1)) none calc(a * b) none / 1)`;
-  const sh1 = `lab(from color-mix(in lab, lab(from ${v('cs')} l none none / 1), lab(from ${v('tr')} none l hypot(a, b) / 1)) calc(50 - .8 * (a - 50) / sqrt(1 + exp(7 * log(12.5 / max(.001, l))))) none calc(1 + .03 * l * b) / 1)`;
-  const thMix = `color-mix(in lab, ${th0}, ${sh1})`;
-  const rth = `lab(from ${thMix} calc(a * a / (200 * b * b)) calc((l - 50) / 20 * a / b) none / 1)`;
-  const ch2 = `lab(from color-mix(in lab, ${rth}, lab(from ${v('cs')} none none a / 1)) 0 none calc(max(0, b * b + 200 * l + a * b)) / 1)`;
+  const tlExpr = `lab(from color-mix(in lab, lab(from ${vk('dl')} none a none / 1), lab(from ${vk('g')} b none none / 1)) 0 calc(a / l) none / 1)`;
+  const cPair = `color-mix(in lab, lab(from ${vk('q1')} 50 calc(hypot(a, b) / 1000) none / 1), lab(from ${vk('q2')} 50 none calc(hypot(a, b) / 1000) / 1))`;
+  const ciExpr = `lab(from ${cPair} 50 calc((b - a) / (1 + .0225 * (a + b))) calc(2 * sqrt(max(0, a * b))) / 1)`;
+  const hm = `color-mix(in lch shorter hue, ${vk('q1')}, ${vk('q2')})`;
+  const lchMix = `color-mix(in lch, lch(from ${vk('q2')} calc(h / 4) none none / 1), lch(from ${hm} none c h / 1))`;
+  const T = `(1 - .17 * cos((h - 30) * ${RAD}) + .24 * cos(2 * h * ${RAD}) + .32 * cos((3 * h + 6) * ${RAD}) - .2 * cos((4 * h - 63) * ${RAD}))`;
+  const RT = '(-1 * sin(pi / 3 * exp(-1 * (h - 275) * (h - 275) / 625)) * 2 / sqrt(1 + pow(25000 / max(1, c), 7)))';
+  const tSH = `lch(from ${lchMix} calc(50 + 25 * ${RT}) calc(10 + sin((4 * l - h) * ${RAD}) / (1 + 1.5e-5 * c * ${T})) 0 / 1)`;
+  const thPack = `lab(from color-mix(in lab, lab(from ${tSH} l a none / 1), lab(from ${vk('ci')} none none b / 1)) 50 calc((l - 50) / 25 * (a - 10) * b) calc((a - 10) * (a - 10) * b * b) / 1)`;
+  const ch2 = `lab(from color-mix(in lab, lab(from ${thPack} none a b / 1), lab(from ${vk('ci')} calc(50 + .5 * a) none none / 1)) 0 none calc(max(0, 4 * (l - 50) * (l - 50) + b + 2 * a * (l - 50))) / 1)`;
   const de00Alpha = `lab(from color-mix(in lab, ${tlExpr}, ${ch2}) 0 0 0 / calc(sqrt(max(0, a * a + b)) / 128))`;
   const okDiff = `color-mix(in oklab, oklab(from ${A} l a b / 1), oklab(from ${B} calc(1 - l) calc(-1 * a) calc(-1 * b) / 1))`;
   const deOkAlpha = `oklab(from ${okDiff} 0 0 0 / calc(hypot(l - .5, a, b) / .7))`;
-  const resSpace = 'srgb-linear';
-  const resName = `${pre}res`;
-  const [l0, l1, l2] = ['r', 'g', 'b'];
+  const resSpace = 'xyz';
+  const resName = '--gamut--rb-t';
   const rLane = `color(from ${de00Alpha} ${resSpace} round(alpha * 2047, 1) none 0 / 1)`;
   const gLane = `color(from ${deOkAlpha} ${resSpace} none round(alpha * 255, 1) 0 / 1)`;
-  const bLane = `color(from lab(from ${v('dl')} 0 0 0 / calc(b / 80)) ${resSpace} none none calc(2 * round(alpha * 255, 1)) / 1)`;
+  const bLane = `color(from lab(from ${vk('dl')} 0 0 0 / calc(b / 80)) ${resSpace} none none calc(2 * round(alpha * 255, 1)) / 1)`;
   const resExpr = `color-mix(in ${resSpace}, color-mix(in ${resSpace}, ${rLane}, ${gLane}), ${bLane})`;
   const rb = emitBitReadback({
     cls: '.delta-e',
     resVar: `var(${resName})`,
     space: resSpace,
     useFn,
+    probePrefix: `${pre}p`,
     specs: [
-      { outProp: '--gamut-de2000', bits: 11, min: 0, max: 128, chExpr: l0, rawInt: true },
-      { outProp: '--gamut-deok', bits: 8, min: 0, max: 1.4, chExpr: l1, rawInt: true },
-      { outProp: '--gamut-de76', bits: 8, min: 0, max: 160, chExpr: l2, rawInt: true },
+      { outProp: '--gamut-de2000', bits: 11, min: 0, max: 128, chExpr: 'x', rawInt: true },
+      { outProp: '--gamut-deok', bits: 8, min: 0, max: 1.4, chExpr: 'y', rawInt: true },
+      { outProp: '--gamut-de76', bits: 8, min: 0, max: 160, chExpr: 'z', rawInt: true },
     ],
   });
   const baseSteps = [
-    { name: `${pre}p1`, expr: p1 },
-    { name: `${pre}p2`, expr: p2 },
     { name: `${pre}g`, expr: gExpr },
-    { name: `${pre}gl`, expr: glExpr },
-    { name: `${pre}q1`, expr: primeOf(v('p1')) },
-    { name: `${pre}q2`, expr: primeOf(v('p2')) },
+    { name: `${pre}q1`, expr: primeOf(A) },
+    { name: `${pre}q2`, expr: primeOf(B) },
     { name: `${pre}dl`, expr: dlExpr },
-    { name: `${pre}cs`, expr: csExpr },
-    { name: `${pre}tr`, expr: trExpr },
+    { name: `${pre}ci`, expr: ciExpr },
     { name: resName, expr: resExpr },
+    ...rb.hostDecls,
   ];
   return { pre, resName, resSpace, baseSteps, rb };
 }
@@ -240,81 +233,65 @@ export function deltaEPart({ useFn = false } = {}) {
   }));
 }
 
-const mul3M = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
-const inv3M = (m) => {
-  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
-  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
-  const det = a * A + b * B + c * C;
-  return [[A / det, (c * h - b * i) / det, (b * f - c * e) / det], [B / det, (a * i - c * g) / det, (c * d - a * f) / det], [C / det, (b * g - a * h) / det, (a * e - b * d) / det]];
-};
-const CS_X2S = inv3M(LINEAR_TO_XYZ.srgb);
-const r6M = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(6));
-function contrastTargetDecls(dest, pre) {
-  const isSrgb = dest === 'srgb';
-  const D2X = LINEAR_TO_XYZ[dest];
-  const IN = isSrgb ? null : inv3M(mul3M(CS_X2S, D2X));
-  const Y = isSrgb ? WCAG_WEIGHTS : D2X[1].map(r6M);
-  const YAP = isSrgb ? APCA_WEIGHTS : D2X[1];
-  const apSc = YAP.map((w) => +(w / (1000 ** 2.4)).toPrecision(6));
-  return {
-    [`${pre}in`]: isSrgb ? 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1' : `${IN.map((row) => `clamp(0, ${dot3(row.map(r6M), ['r', 'g', 'b'])}, 1)`).join(' ')} / 1`,
-    [`${pre}yw0`]: `calc(${dot3(Y, ['r', 'g', 'b'])})`,
-    [`${pre}ya0`]: `calc(${dot3(apSc, ['r', 'g', 'b'])})`,
-  };
-}
+// Collapsed WCAG 2.2 + APCA W3 0.0.98G-4g across all 5 --gamut-target RGB gamuts:
+//   - Zero 3x3 target matrices and zero @container style(--gamut-target: ...): typed `@property --gamut--gma-tgt`
+//     clamps fg/bg in the target gamut directly, then hardware `xyz-d65.y` gives exact CIE luminance Y for WCAG
+//     across all 5 gamuts (`<= 0.0006` error) and exact `r^2.4` APCA luminance via `1055*r - .055` (`<= 0.034` Lc).
+const APCA_DIV = +(1 / (1000 ** 2.4)).toPrecision(6);
 
 function contrastScoreIr({ useFn = false } = {}) {
   const pre = '--gamut--cs-';
-  const v = (k) => `var(${pre}${k})`;
+  const vk = (k) => (useFn ? `var(${pre}${k})` : `var(${pre}${k},0)`);
+  const tgtProp = GMA_TARGET_PROP;
+  const gt = `var(${tgtProp})`;
   const FG = 'var(--gamut-fg, black)', BG = 'var(--gamut-bg, white)';
-  const tSrgb = contrastTargetDecls('srgb', pre);
-  const tP3 = contrastTargetDecls('display-p3', pre);
-  const tRec = contrastTargetDecls('rec2020', pre);
   const targetSteps = useFn
-    ? Object.keys(tSrgb).map((name) => ({ name, expr: selectIf('--gamut-target', [['srgb', tSrgb[name]], ['display-p3', tP3[name]], ['rec2020', tRec[name]]], 'srgb') }))
-    : Object.entries(tSrgb).map(([name, expr]) => ({ name, expr }));
-  const targetBlocks = useFn ? [] : [
-    { at: '@container style(--gamut-target: display-p3)', rules: [{ selector: '.contrast-score', decls: Object.entries(tP3).map(([name, expr]) => ({ name, expr })) }] },
-    { at: '@container style(--gamut-target: rec2020)', rules: [{ selector: '.contrast-score', decls: Object.entries(tRec).map(([name, expr]) => ({ name, expr })) }] },
-  ];
-  const fgLin = `color(from ${FG} srgb-linear ${v('in')})`;
-  const bgLin = `color(from ${BG} srgb-linear ${v('in')})`;
-  const ywExpr = `color-mix(in srgb-linear, color(from ${v('fg')} srgb-linear ${v('yw0')} none 0 / 1), color(from ${v('bg')} srgb-linear none ${v('yw0')} 0 / 1))`;
-  const softCh = (ch) => `max(0.00448, ${ch}, 0.00448 + 0.741 * ${ch}, 0.00348 + 0.83 * ${ch})`;
-  const scaledSrgb = (src) => `color(from ${src} srgb clamp(0, 1055 * r - 0.055, 1054.945) clamp(0, 1055 * g - 0.055, 1054.945) clamp(0, 1055 * b - 0.055, 1054.945) / 1)`;
-  const yaFg = `color(from ${scaledSrgb(v('fg'))} srgb-linear ${v('ya0')} none 0 / 1)`;
-  const yaBg = `color(from ${scaledSrgb(v('bg'))} srgb-linear none ${v('ya0')} 0 / 1)`;
-  const yaExpr = `color(from color-mix(in srgb-linear, ${yaFg}, ${yaBg}) srgb-linear calc(${softCh('r')}) calc(${softCh('g')}) 0 / 1)`;
-  const wcagNorm = `progress((max(r, g) + 0.05) / (min(r, g) + 0.05), 1, 21)`;
-  const isBow = 'clamp(0, sign(g - r), 1)';
-  const sapc = `((exp((0.65 - 0.09 * ${isBow}) * log(g)) - exp((0.62 - 0.05 * ${isBow}) * log(r))) * 1.14)`;
-  const yaS = `color(from ${v('ya')} srgb-linear calc(${sapc}) calc(abs(g - r)) 0 / 1)`;
-  const active = `clamp(0, sign(g - 0.0005), 1) * clamp(0, sign(abs(r) - 0.1), 1)`;
-  const apcaVal = `(${active} * (r - 0.027 * sign(r)) * 100)`;
-  const apcaNorm = `progress(${apcaVal}, -108, 108)`;
-  const resExpr = `color-mix(in srgb-linear, color(from ${v('yw')} srgb-linear round(clamp(0, ${wcagNorm} * 1023, 1023), 1) none 0 / 1), color(from ${yaS} srgb-linear none round(clamp(0, ${apcaNorm} * 1023, 1023), 1) 0 / 1))`;
+    ? [{ name: tgtProp, expr: selectIf('--gamut-target', [['srgb', 'srgb'], ['display-p3', 'display-p3'], ['a98-rgb', 'a98-rgb'], ['rec2020', 'rec2020'], ['prophoto-rgb', 'prophoto-rgb']], 'srgb') }]
+    : [{ name: tgtProp, expr: 'var(--gamut-target)' }];
+  const clTpl = vk('c');
+  const scTpl = vk('s');
+  const fgCl = `color(from ${FG} ${gt} ${clTpl})`;
+  const bgCl = `color(from ${BG} ${gt} ${clTpl})`;
+  const ywExpr = `color-mix(in xyz, color(from ${vk('fg')} xyz y none 0 / 1), color(from ${vk('bg')} xyz none y 0 / 1))`;
+  const softCh = (ch) => `max(.00448, ${ch}, .00448 + .741 * ${ch}, .00348 + .83 * ${ch})`;
+  const apLum = (src) => `color(from ${src} ${gt} ${scTpl})`;
+  const yaFg = `color(from ${apLum(vk('fg'))} xyz calc(${APCA_DIV} * y) none 0 / 1)`;
+  const yaBg = `color(from ${apLum(vk('bg'))} xyz none calc(${APCA_DIV} * y) 0 / 1)`;
+  const yaExpr = `color(from color-mix(in xyz, ${yaFg}, ${yaBg}) xyz calc(${softCh('x')}) calc(${softCh('y')}) 0 / 1)`;
+  const wcagNorm = 'progress((max(x, y) + .05) / (min(x, y) + .05), 1, 21)';
+  const isBow = 'max(0, sign(y - x))';
+  const sapc = `((pow(y, .65 - .09 * ${isBow}) - pow(x, .62 - .05 * ${isBow})) * 1.14)`;
+  const yaS = `color(from ${yaExpr} xyz calc(${sapc}) abs(y - x) 0 / 1)`;
+  const active = 'max(0, sign(y - .0005)) * max(0, sign(abs(x) - .1))';
+  const apcaNorm = `progress(${active} * (x - .027 * sign(x)) * 100, -108, 108)`;
+  const resSp = 'xyz';
+  const resName = '--gamut--rb-t';
+  const finalExpr = `color-mix(in ${resSp}, color(from ${ywExpr} ${resSp} round(clamp(0, ${wcagNorm} * 1023, 1023), 1) none 0 / 1), color(from ${yaS} ${resSp} none round(clamp(0, ${apcaNorm} * 1023, 1023), 1) 0 / 1))`;
   const rb = emitBitReadback({
     cls: '.contrast-score',
-    resVar: v('res'),
+    resVar: `var(${resName})`,
+    space: resSp,
     useFn,
+    probePrefix: `${pre}p`,
     specs: [
-      { outProp: '--gamut-wcag', bits: 10, min: 1, max: 21, chExpr: 'r', rawInt: true },
-      { outProp: '--gamut-apca', bits: 10, min: -108, max: 108, chExpr: 'g', rawInt: true },
+      { outProp: '--gamut-wcag', bits: 10, min: 1, max: 21, chExpr: 'x', rawInt: true },
+      { outProp: '--gamut-apca', bits: 10, min: -108, max: 108, chExpr: 'y', rawInt: true },
     ],
   });
   const baseSteps = [
     ...targetSteps,
-    { name: `${pre}fg`, expr: fgLin },
-    { name: `${pre}bg`, expr: bgLin },
-    { name: `${pre}yw`, expr: ywExpr },
-    { name: `${pre}ya`, expr: yaExpr },
-    { name: `${pre}res`, expr: resExpr },
+    { name: `${pre}c`, expr: 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1' },
+    { name: `${pre}s`, expr: 'clamp(0, 1055 * r - .055, 1054.945) clamp(0, 1055 * g - .055, 1054.945) clamp(0, 1055 * b - .055, 1054.945) / 1' },
+    { name: `${pre}fg`, expr: fgCl },
+    { name: `${pre}bg`, expr: bgCl },
+    { name: resName, expr: finalExpr },
+    ...rb.hostDecls,
   ];
-  return { pre, baseSteps, rb, targetBlocks };
+  return { pre, resName, resSpace: resSp, tgtProp, baseSteps, rb };
 }
 
 export function contrastScorePart({ useFn = false } = {}) {
-  const { pre, baseSteps, rb, targetBlocks } = contrastScoreIr({ useFn });
+  const { resName, resSpace, tgtProp, baseSteps, rb } = contrastScoreIr({ useFn });
   return compilePartClass(schedulePartIr({
     name: 'contrast-score',
     publicRegisters: [
@@ -322,14 +299,15 @@ export function contrastScorePart({ useFn = false } = {}) {
       { name: '--gamut-apca', syntax: '<number>', inherits: true, initial: '0' },
     ],
     registers: [
-      { name: `${pre}res`, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 1)', pin: true },
+      { name: tgtProp, syntax: GMA_TARGET_ENUM, initial: 'srgb', pin: true, fnEval: false },
+      { name: resName, syntax: '<color>', initial: `color(${resSpace} 0 0 0 / 1)`, pin: true },
     ],
     steps: [
       ...baseSteps,
       ...rb.ifDecls.map((s) => ({ ...s, when: 'if' })),
     ],
     skipOutDecl: true,
-    blocks: [...rb.fallbackBlocks, ...targetBlocks],
+    blocks: rb.fallbackBlocks,
   }));
 }
 
@@ -342,7 +320,7 @@ export function metricsDirectFunctions(pool) {
       returnType: '<number>',
       fallback: '0',
       args: ['--gamut-de-a', '--gamut-de-b', '--gamut-metric: de2000'],
-      registers: [{ name: `${de.pre}res`, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 1)', pin: true }],
+      registers: [{ name: de.resName, syntax: '<color>', initial: `color(${de.resSpace} 0 0 0 / 1)`, pin: true }],
       steps: [...de.baseSteps, ...de.rb.ifDecls],
       outExpr: 'if(style(--gamut-metric: ok): var(--gamut-deok); style(--gamut-metric: 76): var(--gamut-de76); else: var(--gamut-de2000))',
     }), pool)],
@@ -352,7 +330,7 @@ export function metricsDirectFunctions(pool) {
       fallback: '0',
       args: ['--gamut-fg', '--gamut-bg', '--gamut-metric: wcag'],
       registers: [
-        { name: `${cs.pre}res`, syntax: '<color>', initial: 'color(srgb-linear 0 0 0 / 1)', pin: true },
+        { name: cs.resName, syntax: '<color>', initial: `color(${cs.resSpace} 0 0 0 / 1)`, pin: true },
       ],
       steps: [...cs.baseSteps, ...cs.rb.ifDecls],
       outExpr: 'if(style(--gamut-metric: apca): var(--gamut-apca); else: var(--gamut-wcag))',

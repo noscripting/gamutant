@@ -25,38 +25,39 @@ export const BUNDLE_TAG = Object.freeze({
 
 // Pinned cross-bundle & syntax-compiler ABI names (never renamed by banking, linking, or compaction).
 export const FIXED_ABI_EXACT = new Set([
-  '--gamut--res', '--gamut--cc', '--gamut--rb-o',
+  '--gamut--res', '--gamut--cc', '--gamut--rb-o', '--gamut--rb-t',
   '--gamut--p1', '--gamut--p2', '--gamut--p3',
-  '--gamut--mt-yf', '--gamut--mx-c1', '--gamut--gma-tgt',
+  '--gamut--mt-yf', '--gamut--mx-c1', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt',
 ]);
 
 export const isFixedAbi = (n) => FIXED_ABI_EXACT.has(n)
-  || /^--gamut--v(?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
+  || /^--gamut--[vt](?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
   || /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n)
   || n.startsWith('--gamut--b4-q');
 
 const normIni = (ini) => (ini ?? '').replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/').trim();
 
-// Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut-out`) slots.
-function abiPrefixFor(syn, ini) {
+// Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut--v*`) and `t`-group (`--gamut--t*`) slots.
+function abiPrefixFor(syn, ini, bank = 'o') {
+  const b = bank === 't' ? 't' : 'v';
   const k = `${syn}|${normIni(ini)}`;
   const known = {
-    '<color>|transparent': '--gamut--v',
-    '<number>|0': '--gamut--vn',
-    '<percentage>|0%': '--gamut--vp',
-    '<angle>|0deg': '--gamut--va',
-    '<color>|color(srgb-linear 0 0 0/1)': '--gamut--vl',
-    '<color>|color(srgb 0 0 0/1)': '--gamut--vs',
-    '<color>|color(xyz-d65 0 0 0/1)': '--gamut--vx',
-    '<color>|black': '--gamut--vb',
-    '<number>|-1e30': '--gamut--ve',
-    '<number>|1': '--gamut--vu',
-    '<color>#|transparent': '--gamut--vr',
+    '<color>|transparent': `--gamut--${b}`,
+    '<number>|0': `--gamut--${b}n`,
+    '<percentage>|0%': `--gamut--${b}p`,
+    '<angle>|0deg': `--gamut--${b}a`,
+    '<color>|color(srgb-linear 0 0 0/1)': `--gamut--${b}l`,
+    '<color>|color(srgb 0 0 0/1)': `--gamut--${b}s`,
+    '<color>|color(xyz-d65 0 0 0/1)': `--gamut--${b}x`,
+    '<color>|black': `--gamut--${b}b`,
+    '<number>|-1e30': `--gamut--${b}e`,
+    '<number>|1': `--gamut--${b}u`,
+    '<color>#|transparent': `--gamut--${b}r`,
   };
   if (known[k]) return known[k];
   let h = 2166136261;
   for (let i = 0; i < k.length; i++) h = Math.imul(h ^ k.charCodeAt(i), 16777619) >>> 0;
-  return `--gamut--vz${h.toString(36)}_`;
+  return `--gamut--${b}z${h.toString(36)}_`;
 }
 
 // Pool private `inherits: false` @property registrations within one bundle:
@@ -123,55 +124,59 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     }
   };
 
-  // 1. Fixed-ABI `o`-group coloring: any non-pinned register touched ONLY by `'o'` units.
-  const oByDesc = new Map();
-  for (const [n, p] of props) {
-    if (pinned.has(n)) continue;
-    const ts = touches.get(n);
-    if (!ts || !ts.size) continue;
-    if ([...ts].every((u) => unitGroup.get(u) === 'o')) {
-      const key = `${p.syn}|${normIni(p.ini)}`;
-      if (!oByDesc.has(key)) oByDesc.set(key, { syn: p.syn, ini: p.ini, nodes: [] });
-      oByDesc.get(key).nodes.push(n);
-    }
-  }
-  for (const [, { syn, ini, nodes }] of [...oByDesc].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const pre = abiPrefixFor(syn, ini);
-    // Two registers interfere iff they are touched by the same `'o'` unit.
-    const adj = new Map(nodes.map((n) => [n, new Set()]));
-    for (let i = 0; i < nodes.length; i++) {
-      const ui = touches.get(nodes[i]);
-      for (let j = i + 1; j < nodes.length; j++) {
-        const uj = touches.get(nodes[j]);
-        for (const u of ui) if (uj.has(u)) { adj.get(nodes[i]).add(nodes[j]); adj.get(nodes[j]).add(nodes[i]); break; }
+  // 1. Fixed-ABI global bank coloring: `'o'` (`--gamut--v*`) and `'t'` (`--gamut--t*`).
+  //    Every non-pinned register whose touching units ALL belong to bank `'o'` or ALL belong to bank `'t'` is
+  //    graph-colored by unit interference into its global cross-bundle fixed-ABI bank.
+  for (const bank of ['o', 't']) {
+    const byDesc = new Map();
+    for (const [n, p] of props) {
+      if (pinned.has(n) || rename.has(n)) continue;
+      const ts = touches.get(n);
+      if (!ts || !ts.size) continue;
+      if ([...ts].every((u) => unitGroup.get(u) === bank)) {
+        const key = `${p.syn}|${normIni(p.ini)}`;
+        if (!byDesc.has(key)) byDesc.set(key, { syn: p.syn, ini: p.ini, nodes: [] });
+        byDesc.get(key).nodes.push(n);
       }
     }
-    // Deterministic coloring: highest interference degree first, then multi-unit registers first, then name.
-    const ordered = [...nodes].sort((a, b) =>
-      adj.get(b).size - adj.get(a).size
-      || touches.get(b).size - touches.get(a).size
-      || (a < b ? -1 : a > b ? 1 : 0));
-    const colorOf = new Map();
-    for (const n of ordered) {
-      const used = new Set();
-      for (const nb of adj.get(n)) if (colorOf.has(nb)) used.add(colorOf.get(nb));
-      let c = 0;
-      while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
-      colorOf.set(n, c);
-      const slot = `${pre}${c}`;
-      rename.set(n, slot);
-      registerSlot(slot, syn, ini);
+    for (const [, { syn, ini, nodes }] of [...byDesc].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const pre = abiPrefixFor(syn, ini, bank);
+      // Two registers interfere iff they are touched by the same unit in this bank.
+      const adj = new Map(nodes.map((n) => [n, new Set()]));
+      for (let i = 0; i < nodes.length; i++) {
+        const ui = touches.get(nodes[i]);
+        for (let j = i + 1; j < nodes.length; j++) {
+          const uj = touches.get(nodes[j]);
+          for (const u of ui) if (uj.has(u)) { adj.get(nodes[i]).add(nodes[j]); adj.get(nodes[j]).add(nodes[i]); break; }
+        }
+      }
+      // Deterministic coloring: highest interference degree first, then multi-unit registers first, then name.
+      const ordered = [...nodes].sort((a, b) =>
+        adj.get(b).size - adj.get(a).size
+        || touches.get(b).size - touches.get(a).size
+        || (a < b ? -1 : a > b ? 1 : 0));
+      const colorOf = new Map();
+      for (const n of ordered) {
+        const used = new Set();
+        for (const nb of adj.get(n)) if (colorOf.has(nb)) used.add(colorOf.get(nb));
+        let c = 0;
+        while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
+        colorOf.set(n, c);
+        const slot = `${pre}${c}`;
+        rename.set(n, slot);
+        registerSlot(slot, syn, ini);
+      }
     }
   }
 
-  // 2. Intra-bundle multi-unit non-`'o'` banks (e.g. `'t'` in contrast).
+  // 2. Intra-bundle multi-unit banks other than `'o'`/`'t'` (if any).
   const byGroup = new Map();
   for (const [n] of props) {
     if (pinned.has(n) || rename.has(n)) continue;
     const ts = touches.get(n);
     if (!ts || ts.size !== 1) continue;
     const u = [...ts][0], g = unitGroup.get(u);
-    if (!g || g === 'o' || g.startsWith('u_')) continue;
+    if (!g || g === 'o' || g === 't' || g.startsWith('u_')) continue;
     if (!byGroup.has(g)) byGroup.set(g, new Map());
     if (!byGroup.get(g).has(u)) byGroup.get(g).set(u, []);
     byGroup.get(g).get(u).push(n);

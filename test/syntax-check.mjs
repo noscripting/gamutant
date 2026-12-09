@@ -75,7 +75,7 @@ for (let i = 0; i < 60; i++) { const v = [0, 0, 0, 0].map(() => f(rnd())), form 
 
 const mixTwin = (space, items, want) => twins.push({ fn: 'color-mix', want, cls: 'gamut-color-mix',
   call: `color-mix(${space ? `in ${space}, ` : ''}${items.map(([c, p, first]) => (p === undefined ? c : first ? `${p}% ${c}` : `${c} ${p}%`)).join(', ')})`,
-  style: `--gamut-mix-count: ${items.length};${space ? ` --gamut-space: ${space};` : ''}${items.map(([c, p], i) => ` --gamut-mix-${i + 1}: ${c};${p === undefined ? '' : ` --gamut-mix-pct-${i + 1}: ${p};`}`).join('')}` });
+  style: `--gamut-count: ${items.length};${space ? ` --gamut-space: ${space};` : ''}${items.map(([c, p], i) => ` --gamut-${i + 1}: ${c};${p === undefined ? '' : ` --gamut-pct-${i + 1}: ${p};`}`).join('')}` });
 mixTwin('srgb', [['red'], ['lime'], ['blue']], srgb([1 / 3, 1 / 3, 1 / 3]));                       // equal shares
 mixTwin('srgb', [['red', 50], ['lime'], ['blue']], srgb([0.5, 0.25, 0.25]));                      // the rest split
 mixTwin('srgb', [['red', 20], ['lime', 30], ['blue', 50], ['white', 0]], srgb([0.2, 0.3, 0.5]));
@@ -85,7 +85,7 @@ for (let i = 0; i < 60; i++) { const n = 3 + int(4), space = one([undefined, 'sr
 
 const hdrTwin = (c1, h1, c2, h2, room, want) => twins.push({ fn: 'color-hdr', want, cls: 'gamut-hdr-color', on: `--gamut-headroom: ${room};`,
   call: `${rnd() < 0.5 ? 'color-hdr' : 'hdr-color'}(${c1}${h1 === undefined ? '' : ` ${h1}`}, ${h2 === undefined ? c2 : rnd() < 0.5 ? `${c2} ${h2}` : `${h2} ${c2}`})`,
-  style: `--gamut-hdr-1: ${c1}; --gamut-hdr-2: ${c2};${h1 === undefined ? '' : ` --gamut-hdr-h1: ${h1};`}${h2 === undefined ? '' : ` --gamut-hdr-h2: ${h2};`}` });
+  style: `--gamut-1: ${c1}; --gamut-2: ${c2};${h1 === undefined ? '' : ` --gamut-h1: ${h1};`}${h2 === undefined ? '' : ` --gamut-h2: ${h2};`}` });
 hdrTwin('color(srgb 0.9 1 0.8)', 0, 'color(srgb 1 1 0.2)', 2, 0, 'color(srgb 0.9 1 0.8)');           // at or under the first headroom
 hdrTwin('color(srgb 0.9 1 0.8)', 0, 'color(srgb 1 1 0.2)', 2, 3, 'color(srgb 1 1 0.2)');             // at or over the second
 hdrTwin('color(srgb 0.9 1 0.8)', undefined, 'color(srgb 1 1 0.2)', undefined, 5, 'color(srgb 1 1 0.2)');   // headrooms left out: 0 and 1
@@ -282,14 +282,14 @@ const palCases = [
   { call: '--gamut-palette-step(#808080, 1, none, 50)', seed: '#808080', style: '--gamut-chroma-scale: 1; --gamut-tone: 50;' },
 ];
 const gMixCases = [
-  { call: '--gamut-color-mix(paint, #002185, none, #fcd200, none)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-mix-count: 2; --gamut-mix-1: #002185; --gamut-mix-2: #fcd200;' },
-  { call: '--gamut-color-mix(paint, blue, 40, yellow, 60)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-mix-count: 2; --gamut-mix-1: blue; --gamut-mix-pct-1: 40; --gamut-mix-2: yellow; --gamut-mix-pct-2: 60;' },
-  { call: '--gamut-color-mix(paint, #ff2702, 30%, #002185, 70%)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-mix-count: 2; --gamut-mix-1: #ff2702; --gamut-mix-pct-1: 30; --gamut-mix-2: #002185; --gamut-mix-pct-2: 70;' },
-  { call: '--gamut-color-mix(paint, #002185, 40)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-mix-count: 1; --gamut-mix-1: #002185; --gamut-mix-pct-1: 40;' },
-  { call: '--gamut-color-mix(paint, blue, none, yellow, none, red, none)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-mix-count: 3; --gamut-mix-1: blue; --gamut-mix-2: yellow; --gamut-mix-3: red;' },
-  { call: '--gamut-color-mix(oklch, red, 20, lime, 30, blue, 50)', cls: 'gamut-color-mix', style: '--gamut-mix-count: 3; --gamut-space: oklch; --gamut-mix-1: red; --gamut-mix-pct-1: 20; --gamut-mix-2: lime; --gamut-mix-pct-2: 30; --gamut-mix-3: blue; --gamut-mix-pct-3: 50;' },
-  { call: '--gamut-color-mix(oklch longer hue, #ff0088, none, #00ccff, none, #ffee00)', cls: 'gamut-color-mix', style: '--gamut-mix-count: 3; --gamut-space: oklch longer hue; --gamut-mix-1: #ff0088; --gamut-mix-2: #00ccff; --gamut-mix-3: #ffee00;' },
-  { call: '--gamut-color-mix(srgb, red, none, lime, none, blue, none, white, 0)', cls: 'gamut-color-mix', style: '--gamut-mix-count: 4; --gamut-space: srgb; --gamut-mix-1: red; --gamut-mix-2: lime; --gamut-mix-3: blue; --gamut-mix-4: white; --gamut-mix-pct-4: 0;' },
+  { call: '--gamut-color-mix(paint, #002185, none, #fcd200, none)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-count: 2; --gamut-1: #002185; --gamut-2: #fcd200;' },
+  { call: '--gamut-color-mix(paint, blue, 40, yellow, 60)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-count: 2; --gamut-1: blue; --gamut-pct-1: 40; --gamut-2: yellow; --gamut-pct-2: 60;' },
+  { call: '--gamut-color-mix(paint, #ff2702, 30%, #002185, 70%)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-count: 2; --gamut-1: #ff2702; --gamut-pct-1: 30; --gamut-2: #002185; --gamut-pct-2: 70;' },
+  { call: '--gamut-color-mix(paint, #002185, 40)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-count: 1; --gamut-1: #002185; --gamut-pct-1: 40;' },
+  { call: '--gamut-color-mix(paint, blue, none, yellow, none, red, none)', cls: 'gamut-color-mix gamut-mix-paint', style: '--gamut-count: 3; --gamut-1: blue; --gamut-2: yellow; --gamut-3: red;' },
+  { call: '--gamut-color-mix(oklch, red, 20, lime, 30, blue, 50)', cls: 'gamut-color-mix', style: '--gamut-count: 3; --gamut-space: oklch; --gamut-1: red; --gamut-pct-1: 20; --gamut-2: lime; --gamut-pct-2: 30; --gamut-3: blue; --gamut-pct-3: 50;' },
+  { call: '--gamut-color-mix(oklch longer hue, #ff0088, none, #00ccff, none, #ffee00)', cls: 'gamut-color-mix', style: '--gamut-count: 3; --gamut-space: oklch longer hue; --gamut-1: #ff0088; --gamut-2: #00ccff; --gamut-3: #ffee00;' },
+  { call: '--gamut-color-mix(srgb, red, none, lime, none, blue, none, white, 0)', cls: 'gamut-color-mix', style: '--gamut-count: 4; --gamut-space: srgb; --gamut-1: red; --gamut-2: lime; --gamut-3: blue; --gamut-4: white; --gamut-pct-4: 0;' },
 ];
 const gradCases = [
   { from: 'oklch(90% 0.4 250)', to: 'oklch(40% 0.1 20)', hue: 'shorter', target: 'srgb' },
@@ -419,8 +419,8 @@ const univCases = [
   { name: 'screen-edge', call: '--gamut-screen-edge(oklch(0.7 0.3 250), 0.8, display-p3)', cls: 'gamut-screen-edge', target: 'display-p3', style: '--gamut-in: oklch(0.7 0.3 250); --gamut-rel: 0.8;', out: '--gamut-out' },
   { name: 'alpha', call: '--gamut-alpha(teal, 0.45)', cls: 'gamut-alpha', style: '--gamut-in: teal; --gamut-alpha-value: 0.45;', out: '--gamut-out' },
   { name: 'contrast-color', call: '--gamut-contrast-color(#fdf6e3, 4.5, #cb4b16, #268bd2)', cls: 'gamut-contrast-color', style: '--gamut-bg: #fdf6e3; --gamut-ratio: 4.5; --gamut-try-1: #cb4b16; --gamut-try-2: #268bd2;', out: '--gamut-text' },
-  { name: 'color-interpolate', call: '--gamut-color-interpolate(oklab, 0.4, #e11d48, 0, #f59e0b, 0.5, #16a34a, 1)', cls: 'gamut-color-interpolate', style: '--gamut-space: oklab; --gamut-t: 0.4; --gamut-stops: 3; --gamut-stop-1: #e11d48; --gamut-at-1: 0; --gamut-stop-2: #f59e0b; --gamut-at-2: 0.5; --gamut-stop-3: #16a34a; --gamut-at-3: 1;', out: '--gamut-out' },
-  { name: 'color-layers', call: '--gamut-color-layers(rgb(0 0 255 / 0.5), gold)', cls: 'gamut-color-layers', style: '--gamut-layer-1: rgb(0 0 255 / 0.5); --gamut-layer-2: gold;', out: '--gamut-out' },
+  { name: 'color-interpolate', call: '--gamut-color-interpolate(oklab, 0.4, #e11d48, 0, #f59e0b, 0.5, #16a34a, 1)', cls: 'gamut-color-interpolate', style: '--gamut-space: oklab; --gamut-t: 0.4; --gamut-stops: 3; --gamut-1: #e11d48; --gamut-at-1: 0; --gamut-2: #f59e0b; --gamut-at-2: 0.5; --gamut-3: #16a34a; --gamut-at-3: 1;', out: '--gamut-out' },
+  { name: 'color-layers', call: '--gamut-color-layers(rgb(0 0 255 / 0.5), gold)', cls: 'gamut-color-layers', style: '--gamut-1: rgb(0 0 255 / 0.5); --gamut-2: gold;', out: '--gamut-out' },
   { name: 'okhsl', call: '--gamut-okhsl(260, 0.9, 0.6)', cls: 'gamut-okhsl', target: 'display-p3', style: '--gamut-okhsl-h: 260; --gamut-okhsl-s: 0.9; --gamut-okhsl-l: 0.6;', out: '--gamut-out' },
   { name: 'okhsl-from', call: '--gamut-okhsl-from(#ff3366, none, 0.85)', cls: 'gamut-okhsl-from', style: '--gamut-in: #ff3366; --gamut-okhsl-l: 0.85;', out: '--gamut-out' },
   { name: 'okhsv', call: '--gamut-okhsv(145, 0.85, 0.75)', cls: 'gamut-okhsv', style: '--gamut-okhsv-h: 145; --gamut-okhsv-s: 0.85; --gamut-okhsv-v: 0.75;', out: '--gamut-out' },
@@ -432,23 +432,29 @@ const univCases = [
   { name: 'jzazbz', call: '--gamut-jzazbz(0.1, 0.01, -0.02)', cls: 'gamut-jzazbz', style: '--gamut-jzazbz-jz: 0.1; --gamut-jzazbz-az: 0.01; --gamut-jzazbz-bz: -0.02;', out: '--gamut-out' },
   { name: 'jzczhz', call: '--gamut-jzczhz(0.12, 0.03, 210)', cls: 'gamut-jzczhz', style: '--gamut-jzczhz-jz: 0.12; --gamut-jzczhz-cz: 0.03; --gamut-jzczhz-hz: 210;', out: '--gamut-out' },
   { name: 'ictcp', call: '--gamut-ictcp(0.4, 0.02, -0.03)', cls: 'gamut-ictcp', style: '--gamut-ictcp-i: 0.4; --gamut-ictcp-ct: 0.02; --gamut-ictcp-cp: -0.03;', out: '--gamut-out' },
-  { name: 'hdr-color', call: '--gamut-hdr-color(color(display-p3 1 1 0.33), 0.5, color(xyz-d65 18.6 21.5 7.8), 4, 2)', cls: 'gamut-hdr-color', style: '--gamut-hdr-1: color(display-p3 1 1 0.33); --gamut-hdr-h1: 0.5; --gamut-hdr-2: color(xyz-d65 18.6 21.5 7.8); --gamut-hdr-h2: 4; --gamut-headroom: 2;', out: '--gamut-out' },
+  { name: 'hdr-color', call: '--gamut-hdr-color(color(display-p3 1 1 0.33), 0.5, color(xyz-d65 18.6 21.5 7.8), 4, 2)', cls: 'gamut-hdr-color', style: '--gamut-1: color(display-p3 1 1 0.33); --gamut-h1: 0.5; --gamut-2: color(xyz-d65 18.6 21.5 7.8); --gamut-h2: 4; --gamut-headroom: 2;', out: '--gamut-out' },
   { name: 'bt2390-pq', call: '--gamut-bt2390-pq(0.75, 1000, 203)', cls: 'gamut-bt2390-pq', style: '--gamut-pq-signal: 0.75; --gamut-pq-master: 1000; --gamut-pq-display: 203;', out: '--gamut-pq-out', num: true },
   { name: 'minde-3d', call: '--gamut-minde-3d(oklch(0.75 0.4 60), 1)', cls: 'gamut-minde-3d', style: '--gamut-in: oklch(0.75 0.4 60); --gamut-wl: 1;', out: '--gamut-out' },
   { name: 'ciede2000-fit', call: '--gamut-ciede2000-fit(lch(55 110 40))', cls: 'gamut-ciede2000-fit', style: '--gamut-in: lch(55 110 40);', out: '--gamut-out' },
+  { name: 'cam16-fit', call: '--gamut-cam16-fit(oklch(0.7 0.35 150))', cls: 'gamut-cam16-fit', style: '--gamut-in: oklch(0.7 0.35 150);', out: '--gamut-out' },
+  { name: 'hdr-tone', call: '--gamut-hdr-tone(color(srgb-linear 2.5 0.9 0.3), aces, 2, display-p3)', cls: 'gamut-hdr-tone gamut-hdr-aces gamut-hdr-target-p3', style: '--gamut-in: color(srgb-linear 2.5 0.9 0.3); --gamut-headroom: 2;', out: '--gamut-out' },
+  { name: 'zcam', call: '--gamut-zcam(#cc6633, 6, 4, 15, var(--gamut-surround-dim), 100, d50)', cls: 'gamut-zcam gamut-white-d50', style: '--gamut-in: #cc6633; --gamut-zcam-dj: 6; --gamut-zcam-dc: 4; --gamut-zcam-dh: 15; --gamut-surround: var(--gamut-surround-dim); --gamut-hdr-la: 100;', out: '--gamut-out' },
+  { name: 'hk-match', call: '--gamut-hk-match(#e11d48, #808080, none, 1)', cls: 'gamut-hk-match', style: '--gamut-in: #e11d48; --gamut-hk-ref: #808080; --gamut-hk-strength: 1;', out: '--gamut-out' },
+  { name: 'cam16-vc', call: '--gamut-cam16-vc(#3b82f6, var(--gamut-surround-dim), 20, d50, var(--gamut-surround-average), 64, d65)', cls: 'gamut-cam16-vc gamut-white-d65 gamut-to-d50', style: '--gamut-in: #3b82f6; --gamut-surround: var(--gamut-surround-average); --gamut-to-surround: var(--gamut-surround-dim); --gamut-to-la: 20; --gamut-hdr-la: 64;', out: '--gamut-out' },
+  { name: 'hct-vc', call: '--gamut-hct-vc(250, 48, 55, var(--gamut-surround-dim), 12, d50)', cls: 'gamut-hct-vc gamut-white-d50', style: '--gamut-hct-h: 250; --gamut-hct-c: 48; --gamut-hct-t: 55; --gamut-surround: var(--gamut-surround-dim); --gamut-hdr-la: 12;', out: '--gamut-out' },
+  { name: 'soft-proof', call: '--gamut-soft-proof(#e11d48, 0.5, 2.6, 0.2, 0.3, uncoated)', cls: 'gamut-soft-proof gamut-press-uncoated', style: '--gamut-in: #e11d48; --gamut-gcr: 0.5; --gamut-tac: 2.6; --gamut-bpc: 0.2; --gamut-paper-sim: 0.3;', out: '--gamut-out' },
+  { name: 'spectral-31', call: '--gamut-spectral-31(#6b7a4f, a, 0.5, -0.3, 0)', cls: 'gamut-spectral-31 gamut-illuminant-a', style: '--gamut-in: #6b7a4f; --gamut-metamer-1: 0.5; --gamut-metamer-2: -0.3; --gamut-metamer-3: 0;', out: '--gamut-out' },
   { name: 'apca-text', call: '--gamut-apca-text(#12161e, #eb2d2d, 75, 1)', cls: 'gamut-apca-text', style: '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-lc: 75; --gamut-severity: 1;', out: '--gamut-text' },
   { name: 'wcag-cvd', call: '--gamut-wcag-cvd(#12161e, #eb2d2d, 4.5, 1)', cls: 'gamut-wcag-cvd', style: '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-ratio: 4.5; --gamut-severity: 1;', out: '--gamut-text' },
   { name: 'brand-repair', call: '--gamut-brand-repair(#22c55e, #ffffff, #eab308, 60, 0.16, 1)', cls: 'gamut-brand-repair', style: '--gamut-in: #22c55e; --gamut-bg: #ffffff; --gamut-peer: #eab308; --gamut-lc: 60; --gamut-sep: 0.16; --gamut-severity: 1;', out: '--gamut-out' },
   { name: 'lut-filmic', call: '--gamut-lut-filmic(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-filmic', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },
   { name: 'lut-cine', call: '--gamut-lut-cine(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-cine', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },
   { name: 'lut-kodak', call: '--gamut-lut-kodak(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-kodak', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },
-  { name: 'relight', call: '--gamut-relight(#c86432, fl11)', cls: 'gamut-relight gamut-relight-fl11', style: '--gamut-in: #c86432;', out: '--gamut-out' },
   { name: 'kelvin', call: '--gamut-kelvin(3200, 0.005)', cls: 'gamut-kelvin', style: '--gamut-temp: 3200; --gamut-duv: 0.005;', out: '--gamut-out' },
-  { name: 'cvd-sim', call: '--gamut-cvd-sim(#ff3344, protan, 0.8)', cls: 'gamut-cvd-sim gamut-cvd-sim-protan', style: '--gamut-in: #ff3344; --gamut-severity: 0.8;', out: '--gamut-out' },
-  { name: 'adapt', call: '--gamut-adapt(#cc6633, d65, a)', cls: 'gamut-adapt gamut-adapt-from-d65 gamut-adapt-to-a', style: '--gamut-in: #cc6633;', out: '--gamut-out' },
+  { name: 'cvd-sim', call: '--gamut-cvd-sim(#ff3344, var(--gamut-protan), 0.8)', cls: 'gamut-cvd-sim', style: '--gamut-in: #ff3344; --gamut-cvd: var(--gamut-protan); --gamut-severity: 0.8;', out: '--gamut-out' },
+  { name: 'adapt', call: '--gamut-adapt(#cc6633, var(--gamut-d65), var(--gamut-a))', cls: 'gamut-adapt', style: '--gamut-in: #cc6633; --gamut-from: var(--gamut-d65); --gamut-to: var(--gamut-a);', out: '--gamut-out' },
   { name: 'hct', call: '--gamut-hct(255, 48, 45)', cls: 'gamut-hct', style: '--gamut-hct-h: 255; --gamut-hct-c: 48; --gamut-hct-t: 45;', out: '--gamut-out' },
   { name: 'paint-unmix', call: '--gamut-paint-unmix(rgb(126 62 128))', cls: 'gamut-paint-unmix', style: '--gamut-in: rgb(126 62 128);', out: '--gamut-out' },
-  { name: 'spectral-mix', call: '--gamut-spectral-mix(#002185, #fcd200, 1, 1)', cls: 'gamut-spectral-mix', style: '--gamut-pigment-1: #002185; --gamut-pigment-2: #fcd200; --gamut-weight-1: 1; --gamut-weight-2: 1;', out: '--gamut-out' },
   { name: 'color-equal', call: '--gamut-color-equal(#1a73e8, rgb(26 115 232))', cls: 'gamut-color-equal', style: '--gamut-equal-a: #1a73e8; --gamut-equal-b: rgb(26 115 232);', out: '--gamut-equal', num: true, child: true },
   { name: 'delta-e', call: '--gamut-delta-e(#1a73e8, #e11d48)', cls: 'gamut-delta-e', style: '--gamut-de-a: #1a73e8; --gamut-de-b: #e11d48;', out: '--gamut-de2000', num: true, scale: 100, child: true },
   { name: 'delta-e-ok', call: '--gamut-delta-e(#1a73e8, #e11d48, ok)', cls: 'gamut-delta-e', style: '--gamut-de-a: #1a73e8; --gamut-de-b: #e11d48;', out: '--gamut-deok', num: true, scale: 2, child: true },
@@ -493,7 +499,7 @@ const tetraEval = compilerMod.evalCubeTetra(parsed17, [0.5, 0.25, 0.75]);
 const compiledCube = compilerMod.compileCubeLut(cube17, { name: 'check-cine' });
 const compiledSpec1nm = compilerMod.compileSpectral1nm();
 const sheetRes = compilerMod.compileSheet(
-  '.card { color: --gamut-cvd-sim(#ff3344, protan, 0.8); background: --gamut-adapt(#cc6633, d65, a); }',
+  '.card { color: --gamut-cvd-sim(#ff3344, var(--gamut-protan), 0.8); background: --gamut-adapt(#cc6633, var(--gamut-d65), var(--gamut-a)); }',
   { html: '<div class="gamut-cvd-sim"></div>', bundleCss: univAllCss },
 );
 let iccOk = true;

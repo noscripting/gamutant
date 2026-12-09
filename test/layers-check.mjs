@@ -109,7 +109,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   ]) cases.push({ ls, mode, thin: true });
   // every other normal stack carries blend-normal, which composites with no blend as no class does
   const cls = (c, i) => `color-layers${c.mode === 'normal' ? (i % 2 ? ' blend-normal' : '') : ` blend-${c.mode}`}`;
-  const vars = (c) => c.ls.map((l, k) => `--gamut-layer-${k + 1}: ${l}`).join('; ');
+  const vars = (c) => c.ls.map((l, k) => `--gamut-${k + 1}: ${l}`).join('; ');
   const page = `<!doctype html><style>${css}\nbody { margin: 0; background: white; }
 #g { display: grid; grid-template-columns: repeat(40, 10px); } #g > i { height: 10px; background: var(--gamut-out); }
 .ref { position: relative; isolation: isolate; height: 10px; } .ref > b { position: absolute; inset: 0; }</style>
@@ -122,7 +122,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // the engine's own value of each layer color (Color.js reads neither color-mix() nor canvas), then Compositing 1
     const uniq = [...new Set(cases.flatMap((c) => c.ls))];
     const res = Object.fromEntries(await p.evaluate((u) => { const d = document.createElement('div'); document.body.append(d);
-      return u.map((c) => { d.style.setProperty('--gamut-layer-1', c); d.style.color = 'var(--gamut-layer-1)'; return [c, /^color\(srgb /.test(c) ? c : getComputedStyle(d).color]; }); }, uniq)); // color(srgb) as written: Firefox reads back its alpha to 3 decimals
+      return u.map((c) => { d.style.setProperty('--gamut-1', c); d.style.color = 'var(--gamut-1)'; return [c, /^color\(srgb /.test(c) ? c : getComputedStyle(d).color]; }); }, uniq)); // color(srgb) as written: Firefox reads back its alpha to 3 decimals
     for (const c of cases) { c.want = layers(c.ls.map((l) => res[l]), c.mode); c.want8 = layers(c.ls.map((l) => res[l]), c.mode, true); }
     const got = await p.evaluate(() => [...document.querySelectorAll('#g > i')].map((e) => getComputedStyle(e).getPropertyValue('--gamut-out')));
     const bad = [], badW = [];

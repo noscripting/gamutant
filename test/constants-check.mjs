@@ -8,7 +8,7 @@
 // every place it is written moved colors by 2e-3, inside the color checks' 1/255 and 2/255).
 // Usage: node test/constants-check.mjs   (SHEET= another sheet)
 import { readFileSync } from 'node:fs';
-import { NEURAL_BANDS, NEURAL_LIGHTS } from '../src/modules/spectral-mix.mjs';
+import { NEURAL_BANDS, NEURAL_LIGHTS } from './vendor/v01-spectral-mix.mjs';
 import { RELIGHT_MATRICES } from '../src/modules/relight.mjs';
 import { bradfordMatrix } from '../src/modules/rcs-macros.mjs';
 import { M16 as CAM_M16, inv, mmul as camMmul } from '../src/modules/color-constants.mjs';

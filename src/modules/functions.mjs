@@ -1367,8 +1367,8 @@ function factorMixInterpContrastLayers(root) {
     const keepDecls = [];
     const pctRaw = new Map();
     box.walkDecls((d) => {
-      if (d.prop === '--gamut-mix-count') keepDecls.push(d.clone());
-      else if (d.prop.startsWith('--gamut-mix-pct-')) {
+      if (d.prop === '--gamut-count') keepDecls.push(d.clone());
+      else if (d.prop.startsWith('--gamut-pct-')) {
         const m = d.value.match(/^--gamut--fn-nn\((var\(--[\w-]+\))\)$/);
         pctRaw.set(d.prop, m ? m[1] : `var(${d.prop},none)`);
         if (!m) keepDecls.push(d.clone());
@@ -1378,19 +1378,19 @@ function factorMixInterpContrastLayers(root) {
     for (const d of keepDecls) box.append(d);
     const newDecls = [
       ['--gamut--mx-sp', 'in var(--gamut-space,oklab)'],
-      ['--gamut--mx-n', 'var(--gamut-mix-count,2)'],
-      ...[1, 2, 3, 4, 5, 6].map((i) => [`--gamut--mx-v${i}`, `--gamut--fn-mp(${pctRaw.get(`--gamut-mix-pct-${i}`) ?? `var(--gamut-mix-pct-${i},none)`},${i - 1},var(--gamut--mx-n))`]),
+      ['--gamut--mx-n', 'var(--gamut-count,2)'],
+      ...[1, 2, 3, 4, 5, 6].map((i) => [`--gamut--mx-v${i}`, `--gamut--fn-mp(${pctRaw.get(`--gamut-pct-${i}`) ?? `var(--gamut-pct-${i},none)`},${i - 1},var(--gamut--mx-n))`]),
       ['--gamut--mx-rem', 'calc((100 - min(100,max(0,var(--gamut--mx-v1)) + max(0,var(--gamut--mx-v2)) + max(0,var(--gamut--mx-v3)) + max(0,var(--gamut--mx-v4)) + max(0,var(--gamut--mx-v5)) + max(0,var(--gamut--mx-v6))))/max(1,max(0,sign(-.5 - var(--gamut--mx-v1))) + max(0,sign(-.5 - var(--gamut--mx-v2))) + max(0,sign(-.5 - var(--gamut--mx-v3))) + max(0,sign(-.5 - var(--gamut--mx-v4))) + max(0,sign(-.5 - var(--gamut--mx-v5))) + max(0,sign(-.5 - var(--gamut--mx-v6)))))'],
       ['--gamut--mx-g', '--gamut--ev-p0(calc(max(0,sign(max(var(--gamut--mx-v1),var(--gamut--mx-v2),var(--gamut--mx-v3),var(--gamut--mx-v4),var(--gamut--mx-v5),var(--gamut--mx-v6)) - 100.5))*200%))'],
       ...[1, 2, 3, 4, 5, 6].map((i) => [`--gamut--mx-p${i}`, `calc(max(0,var(--gamut--mx-v${i})) + max(0,sign(-.5 - var(--gamut--mx-v${i})))*var(--gamut--mx-rem))`]),
       ['--gamut--mx-T', 'calc(var(--gamut--mx-p1) + var(--gamut--mx-p2) + var(--gamut--mx-p3) + var(--gamut--mx-p4) + var(--gamut--mx-p5) + var(--gamut--mx-p6))'],
       ['--gamut--mx-P3', '(var(--gamut--mx-p1) + var(--gamut--mx-p2) + var(--gamut--mx-p3))'],
       ['--gamut--mx-P5', '(var(--gamut--mx-P3) + var(--gamut--mx-p4) + var(--gamut--mx-p5))'],
-      ['--gamut--mx-c3', '--gamut--ev-t0(--gamut--fn-m2(var(--gamut--mx-sp),var(--gamut-mix-1,transparent),var(--gamut-mix-2),var(--gamut-mix-3),var(--gamut--mx-p1),var(--gamut--mx-p2),var(--gamut--mx-p3)))'],
-      ['--gamut--mx-c5', '--gamut--ev-t1(--gamut--fn-m21(var(--gamut--mx-sp),var(--gamut--mx-c3),var(--gamut-mix-4),var(--gamut-mix-5),var(--gamut--mx-P3),var(--gamut--mx-p4),var(--gamut--mx-p5)))'],
-      ['--gamut--mx-u6', 'color-mix(var(--gamut--mx-sp),var(--gamut--mx-c5) calc((var(--gamut--mx-P5) + 1 - sign(var(--gamut--mx-T)))/(var(--gamut--mx-T) + 2*(1 - sign(var(--gamut--mx-T))))*100%),var(--gamut-mix-6))'],
+      ['--gamut--mx-c3', '--gamut--ev-t0(--gamut--fn-m2(var(--gamut--mx-sp),var(--gamut-1,transparent),var(--gamut-2),var(--gamut-3),var(--gamut--mx-p1),var(--gamut--mx-p2),var(--gamut--mx-p3)))'],
+      ['--gamut--mx-c5', '--gamut--ev-t1(--gamut--fn-m21(var(--gamut--mx-sp),var(--gamut--mx-c3),var(--gamut-4),var(--gamut-5),var(--gamut--mx-P3),var(--gamut--mx-p4),var(--gamut--mx-p5)))'],
+      ['--gamut--mx-u6', 'color-mix(var(--gamut--mx-sp),var(--gamut--mx-c5) calc((var(--gamut--mx-P5) + 1 - sign(var(--gamut--mx-T)))/(var(--gamut--mx-T) + 2*(1 - sign(var(--gamut--mx-T))))*100%),var(--gamut-6))'],
       ['--gamut--mx-c6', 'var(--gamut--mx-u6,var(--gamut--mx-c5))'],
-      ['result', 'if(style(--gamut-space:paint):--gamut--color-mix-paint();else:color-mix(var(--gamut--mx-sp),var(--gamut--mx-c6) calc(min(100,round(var(--gamut--mx-T),.001))*1%),color-mix(var(--gamut--mx-sp),var(--gamut--mx-c6) 100%,var(--gamut-mix-1,transparent) 0%) var(--gamut--mx-g)))'],
+      ['result', 'if(style(--gamut-space:paint):--gamut--color-mix-paint();else:color-mix(var(--gamut--mx-sp),var(--gamut--mx-c6) calc(min(100,round(var(--gamut--mx-T),.001))*1%),color-mix(var(--gamut--mx-sp),var(--gamut--mx-c6) 100%,var(--gamut-1,transparent) 0%) var(--gamut--mx-g)))'],
     ];
     for (const [prop, value] of newDecls) box.append(postcss.decl({ prop, value }));
   }
@@ -1433,7 +1433,7 @@ function factorMixInterpContrastLayers(root) {
       if (d.value.startsWith('in var(--gamut-space,')) spVar = d.prop;
       else if (d.value === 'var(--gamut-t,0)') kVar = d.prop;
       else if (d.value.includes('clamp(1,var(--gamut-stops,2),8)')) jVar = d.prop;
-      else if (/^var\(--gamut-stop-\d,/.test(d.value)) stopVars.push(d.prop);
+      else if (/^var\(--gamut-\d,/.test(d.value)) stopVars.push(d.prop);
       else if (/^var\(--gamut-at-1,0\)$/.test(d.value) || /var\(--gamut-at-[2-8],-infinity\)/.test(d.value)) posVars.push(d.prop);
     });
     let resDecl = null;
