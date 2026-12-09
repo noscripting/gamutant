@@ -49,28 +49,36 @@ export function makeCubeText(kind, size = 17) {
   return `${lines.join('\n')}\n`;
 }
 
+// Shared 0-@property Kasson/Sakamoto 4-vertex tetrahedral lookup on integer-scaled [0, n - 1e-4]:
+// clamping to n - 1e-4 keeps floor(x) <= n - 1 and mod(x, 1) === x - floor(x) everywhere (max err < 0.002/255),
+// eliminating min(n - 1, ...) and r - r0 across all 4 built-in LUTs (including separable .lut-filmic!).
 const LIVE_TETRA_SHARED = [
-  { name: '--gamut--lt-cfr', expr: '((r - var(--gamut--lt-cr0)) * var(--gamut--lt-ci))' },
-  { name: '--gamut--lt-cfg', expr: '((g - var(--gamut--lt-cg0)) * var(--gamut--lt-ci))' },
-  { name: '--gamut--lt-cfb', expr: '((b - var(--gamut--lt-cb0)) * var(--gamut--lt-ci))' },
-  { name: '--gamut--lt-chi', expr: 'max(var(--gamut--lt-cfr), var(--gamut--lt-cfg), var(--gamut--lt-cfb))' },
-  { name: '--gamut--lt-clo', expr: 'min(var(--gamut--lt-cfr), var(--gamut--lt-cfg), var(--gamut--lt-cfb))' },
-  { name: '--gamut--lt-cmd', expr: '(var(--gamut--lt-cfr) + var(--gamut--lt-cfg) + var(--gamut--lt-cfb) - var(--gamut--lt-chi) - var(--gamut--lt-clo))' },
-  { name: '--gamut--lt-v0', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0)) calc(var(--gamut--lt-cg0)) calc(var(--gamut--lt-cb0)) / calc(1 - var(--gamut--lt-chi)))' },
-  { name: '--gamut--lt-v1', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfr)))) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfg)))) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfb)))) / calc(var(--gamut--lt-chi) - var(--gamut--lt-cmd)))' },
-  { name: '--gamut--lt-v2', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfr) - var(--gamut--lt-clo))) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfg) - var(--gamut--lt-clo))) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfb) - var(--gamut--lt-clo))) / calc(var(--gamut--lt-cmd) - var(--gamut--lt-clo)))' },
-  { name: '--gamut--lt-v3', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s)) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s)) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s)) / calc(var(--gamut--lt-clo)))' },
+  { name: '--gamut--lt-hi', expr: 'max(mod(r, 1), mod(g, 1), mod(b, 1))' },
+  { name: '--gamut--lt-lo', expr: 'min(mod(r, 1), mod(g, 1), mod(b, 1))' },
+  { name: '--gamut--lt-md', expr: '(mod(r, 1) + mod(g, 1) + mod(b, 1) - var(--gamut--lt-hi) - var(--gamut--lt-lo))' },
+  { name: '--gamut--lt-v0', expr: 'color(from var(--gamut--lt-c0) srgb calc(round(down, r) / var(--gamut--lt-n)) calc(round(down, g) / var(--gamut--lt-n)) calc(round(down, b) / var(--gamut--lt-n)) / calc(1 - var(--gamut--lt-hi)))' },
+  { name: '--gamut--lt-v1', expr: 'color(from var(--gamut--lt-c0) srgb calc((round(down, r) + 1 - sign(var(--gamut--lt-hi) - mod(r, 1))) / var(--gamut--lt-n)) calc((round(down, g) + 1 - sign(var(--gamut--lt-hi) - mod(g, 1))) / var(--gamut--lt-n)) calc((round(down, b) + 1 - sign(var(--gamut--lt-hi) - mod(b, 1))) / var(--gamut--lt-n)) / calc(var(--gamut--lt-hi) - var(--gamut--lt-md)))' },
+  { name: '--gamut--lt-v2', expr: 'color(from var(--gamut--lt-c0) srgb calc((round(down, r) + sign(mod(r, 1) - var(--gamut--lt-lo))) / var(--gamut--lt-n)) calc((round(down, g) + sign(mod(g, 1) - var(--gamut--lt-lo))) / var(--gamut--lt-n)) calc((round(down, b) + sign(mod(b, 1) - var(--gamut--lt-lo))) / var(--gamut--lt-n)) / calc(var(--gamut--lt-md) - var(--gamut--lt-lo)))' },
+  { name: '--gamut--lt-v3', expr: 'color(from var(--gamut--lt-c0) srgb calc((round(down, r) + 1) / var(--gamut--lt-n)) calc((round(down, g) + 1) / var(--gamut--lt-n)) calc((round(down, b) + 1) / var(--gamut--lt-n)) / calc(var(--gamut--lt-lo)))' },
   { name: '--gamut--lt-sum', expr: 'color-mix(in srgb, color-mix(in srgb, color(from var(--gamut--lt-v0) var(--gamut--lt-ev)), color(from var(--gamut--lt-v1) var(--gamut--lt-ev))), color-mix(in srgb, color(from var(--gamut--lt-v2) var(--gamut--lt-ev)), color(from var(--gamut--lt-v3) var(--gamut--lt-ev))))' },
   { name: '--gamut-out', expr: 'color(from var(--gamut--lt-sum) srgb calc(4 * r) calc(4 * g) calc(4 * b) / 1)' },
 ];
 
+const FILMIC_EV = `srgb ${['r', 'g', 'b'].map((c) => `calc(alpha * (.871 + .04287 * ${c} + .731 / (max(0, ${c}) + .5207) - .6183 / (max(0, ${c}) + .2718)))`).join(' ')} / 1`;
+const CINE_EV = [
+  { name: '--gamut--lt-cl', expr: '(.2126 * r + .7152 * g + .0722 * b)' },
+  { name: '--gamut--lt-cq', expr: '((1 - var(--gamut--lt-cl)) * (1 - var(--gamut--lt-cl)))' },
+  { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * min(1, r * (.92 + var(--gamut--lt-cl) * (.32 - .02 * var(--gamut--lt-cl))) + .05 * var(--gamut--lt-cl) * var(--gamut--lt-cl))) calc(alpha * min(1, 1.02 * g + (.04 * g + .03) * var(--gamut--lt-cq))) calc(alpha * min(1, b * (1.16 + var(--gamut--lt-cl) * (.1 * var(--gamut--lt-cl) - .44)) + .08 * var(--gamut--lt-cq))) / 1' },
+];
+const KODAK_EV = [
+  { name: '--gamut--lt-sr', expr: '(r * (.15 + .85 * r * (3 - 2 * r)))' },
+  { name: '--gamut--lt-sg', expr: '(g * (.15 + .85 * g * (3 - 2 * g)))' },
+  { name: '--gamut--lt-sb', expr: '(b * (.15 + .85 * b * (3 - 2 * b)))' },
+  { name: '--gamut--lt-kl', expr: '(.299 * r + .587 * g + .114 * b)' },
+  { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * clamp(0, .94 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) - .02 * var(--gamut--lt-sb) + .04 * var(--gamut--lt-kl) * (1 - var(--gamut--lt-kl)), 1)) calc(alpha * clamp(0, .03 * var(--gamut--lt-sr) + .96 * var(--gamut--lt-sg) + .01 * var(--gamut--lt-sb), 1)) calc(alpha * clamp(0, -.04 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) + .92 * var(--gamut--lt-sb) + .05 * (1 - var(--gamut--lt-kl)) * (1 - var(--gamut--lt-kl)), 1)) / 1' },
+];
+
 export function lutFilmicPart({ sharedGuard = false } = {}) {
-  // Live-<color> 0-@property ACES Filmic path: reads --gamut-in directly.
-  const pole = (x) => `(.731 / (${x} + .5207) - .6183 / (${x} + .2718))`;
-  const chF = (c) => {
-    const x0 = `var(--gamut--lt-c${c}0)`, x1 = `(${x0} + .0625)`, f = `((${c} - ${x0}) * 16)`;
-    return `calc(.871 + .04287 * ${c} + (1 - ${f}) * ${pole(x0)} + ${f} * ${pole(x1)})`;
-  };
   const inVar = sharedGuard ? 'var(--gamut--zc-in)' : 'var(--gamut--lt-in)';
   const guardCss = sharedGuard ? '' : `${noneHueGuardCss('.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak', { prop: '--gamut--lt-in', src: 'var(--gamut-in, black)', prefix: '--gamut--ltq-' })}\n`;
   return `${guardCss}${compileFamilyClass({
@@ -79,52 +87,33 @@ export function lutFilmicPart({ sharedGuard = false } = {}) {
       {
         selector: '.lut-filmic,.lut-cine,.lut-cine-65,.lut-kodak',
         decls: [
-          { name: '--gamut--lt-s', expr: '.0625' },
-          { name: '--gamut--lt-c0', expr: `color(from ${inVar} srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)` },
-          { name: '--gamut--lt-cm', expr: 'calc(1 - var(--gamut--lt-s))' },
-          { name: '--gamut--lt-ci', expr: 'calc(1 / var(--gamut--lt-s))' },
-          { name: '--gamut--lt-cr0', expr: 'min(var(--gamut--lt-cm), round(down, r, var(--gamut--lt-s)))' },
-          { name: '--gamut--lt-cg0', expr: 'min(var(--gamut--lt-cm), round(down, g, var(--gamut--lt-s)))' },
-          { name: '--gamut--lt-cb0', expr: 'min(var(--gamut--lt-cm), round(down, b, var(--gamut--lt-s)))' },
+          { name: '--gamut--lt-n', expr: '16' },
+          { name: '--gamut--lt-c0', expr: `color(from ${inVar} srgb calc(clamp(0, r * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) calc(clamp(0, g * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) calc(clamp(0, b * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) / 1)` },
+          ...LIVE_TETRA_SHARED,
         ],
       },
       {
         selector: '.lut-filmic',
-        decls: [
-          { name: '--gamut-out', expr: `color(from var(--gamut--lt-c0) srgb ${chF('r')} ${chF('g')} ${chF('b')} / 1)` },
-        ],
+        decls: [{ name: '--gamut--lt-ev', expr: FILMIC_EV }],
       },
     ],
   })}`;
 }
 
 export function lutCinePart() {
-  const cineEv = [
-    { name: '--gamut--lt-cl', expr: '(.2126 * r + .7152 * g + .0722 * b)' },
-    { name: '--gamut--lt-cq', expr: '((1 - var(--gamut--lt-cl)) * (1 - var(--gamut--lt-cl)))' },
-    { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * min(1, r * (.92 + var(--gamut--lt-cl) * (.32 - .02 * var(--gamut--lt-cl))) + .05 * var(--gamut--lt-cl) * var(--gamut--lt-cl))) calc(alpha * min(1, g * (1.02 + .04 * var(--gamut--lt-cq)) + .03 * var(--gamut--lt-cq))) calc(alpha * min(1, b * (1.16 + var(--gamut--lt-cl) * (.1 * var(--gamut--lt-cl) - .44)) + .08 * var(--gamut--lt-cq))) / 1' },
-  ];
   return compileFamilyClass({
     registers: [],
     rules: [
-      { selector: '.lut-cine,.lut-cine-65,.lut-kodak', decls: LIVE_TETRA_SHARED },
-      { selector: '.lut-cine,.lut-cine-65', decls: cineEv },
-      { selector: '.lut-cine-65', decls: [{ name: '--gamut--lt-s', expr: '.015625' }] },
+      { selector: '.lut-cine,.lut-cine-65', decls: CINE_EV },
+      { selector: '.lut-cine-65', decls: [{ name: '--gamut--lt-n', expr: '64' }] },
     ],
   });
 }
 
 export function lutKodakPart() {
-  const kodakEv = [
-    { name: '--gamut--lt-sr', expr: '(r * (.15 + .85 * r * (3 - 2 * r)))' },
-    { name: '--gamut--lt-sg', expr: '(g * (.15 + .85 * g * (3 - 2 * g)))' },
-    { name: '--gamut--lt-sb', expr: '(b * (.15 + .85 * b * (3 - 2 * b)))' },
-    { name: '--gamut--lt-kl', expr: '(.299 * r + .587 * g + .114 * b)' },
-    { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * clamp(0, .94 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) - .02 * var(--gamut--lt-sb) + .04 * var(--gamut--lt-kl) * (1 - var(--gamut--lt-kl)), 1)) calc(alpha * clamp(0, .03 * var(--gamut--lt-sr) + .96 * var(--gamut--lt-sg) + .01 * var(--gamut--lt-sb), 1)) calc(alpha * clamp(0, -.04 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) + .92 * var(--gamut--lt-sb) + .05 * (1 - var(--gamut--lt-kl)) * (1 - var(--gamut--lt-kl)), 1)) / 1' },
-  ];
   return compileFamilyClass({
     registers: [],
-    rules: [{ selector: '.lut-kodak', decls: kodakEv }],
+    rules: [{ selector: '.lut-kodak', decls: KODAK_EV }],
   });
 }
 
@@ -136,66 +125,32 @@ export function lutMarkup(name, { id = '', r = 0.5, g = 0.5, b = 0.5, inner = ''
 
 // Direct live-<color> @function compilation for all 3 built-in 17³ LUT parts (0 @property, full parity with .gamut-lut-*).
 export function lutDirectFunctions(pool) {
-  const pole = (x) => `(.731 / (${x} + .5207) - .6183 / (${x} + .2718))`;
-  const chF = (c) => {
-    const x0 = `var(--gamut--lt-c${c}0)`, x1 = `(${x0} + .0625)`, f = `((${c} - ${x0}) * 16)`;
-    return `calc(.871 + .04287 * ${c} + (1 - ${f}) * ${pole(x0)} + ${f} * ${pole(x1)})`;
-  };
   const liveBase = [
-    { name: '--gamut--lt-s', expr: '.0625' },
-    { name: '--gamut--lt-cm', expr: '.9375' },
-    { name: '--gamut--lt-ci', expr: '16' },
-    { name: '--gamut--lt-c0', expr: 'color(from var(--gamut-in) srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1)' },
-    { name: '--gamut--lt-cr0', expr: 'min(var(--gamut--lt-cm), round(down, r, var(--gamut--lt-s)))' },
-    { name: '--gamut--lt-cg0', expr: 'min(var(--gamut--lt-cm), round(down, g, var(--gamut--lt-s)))' },
-    { name: '--gamut--lt-cb0', expr: 'min(var(--gamut--lt-cm), round(down, b, var(--gamut--lt-s)))' },
+    { name: '--gamut--lt-n', expr: '16' },
+    { name: '--gamut--lt-c0', expr: 'color(from var(--gamut-in) srgb calc(clamp(0, r * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) calc(clamp(0, g * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) calc(clamp(0, b * var(--gamut--lt-n), var(--gamut--lt-n) - 1e-4)) / 1)' },
   ];
-  const liveTetra = [
-    { name: '--gamut--lt-cfr', expr: '((r - var(--gamut--lt-cr0)) * var(--gamut--lt-ci))' },
-    { name: '--gamut--lt-cfg', expr: '((g - var(--gamut--lt-cg0)) * var(--gamut--lt-ci))' },
-    { name: '--gamut--lt-cfb', expr: '((b - var(--gamut--lt-cb0)) * var(--gamut--lt-ci))' },
-    { name: '--gamut--lt-chi', expr: 'max(var(--gamut--lt-cfr), var(--gamut--lt-cfg), var(--gamut--lt-cfb))' },
-    { name: '--gamut--lt-clo', expr: 'min(var(--gamut--lt-cfr), var(--gamut--lt-cfg), var(--gamut--lt-cfb))' },
-    { name: '--gamut--lt-cmd', expr: '(var(--gamut--lt-cfr) + var(--gamut--lt-cfg) + var(--gamut--lt-cfb) - var(--gamut--lt-chi) - var(--gamut--lt-clo))' },
-    { name: '--gamut--lt-v0', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0)) calc(var(--gamut--lt-cg0)) calc(var(--gamut--lt-cb0)) / calc(1 - var(--gamut--lt-chi)))' },
-    { name: '--gamut--lt-v1', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfr)))) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfg)))) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s) * (1 - sign(var(--gamut--lt-chi) - var(--gamut--lt-cfb)))) / calc(var(--gamut--lt-chi) - var(--gamut--lt-cmd)))' },
-    { name: '--gamut--lt-v2', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfr) - var(--gamut--lt-clo))) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfg) - var(--gamut--lt-clo))) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s) * sign(var(--gamut--lt-cfb) - var(--gamut--lt-clo))) / calc(var(--gamut--lt-cmd) - var(--gamut--lt-clo)))' },
-    { name: '--gamut--lt-v3', expr: 'color(from var(--gamut--lt-c0) srgb calc(var(--gamut--lt-cr0) + var(--gamut--lt-s)) calc(var(--gamut--lt-cg0) + var(--gamut--lt-s)) calc(var(--gamut--lt-cb0) + var(--gamut--lt-s)) / calc(var(--gamut--lt-clo)))' },
-    { name: '--gamut--lt-sum', expr: 'color-mix(in srgb, color-mix(in srgb, color(from var(--gamut--lt-v0) var(--gamut--lt-ev)), color(from var(--gamut--lt-v1) var(--gamut--lt-ev))), color-mix(in srgb, color(from var(--gamut--lt-v2) var(--gamut--lt-ev)), color(from var(--gamut--lt-v3) var(--gamut--lt-ev))))' },
-  ];
-  const cineEv = [
-    { name: '--gamut--lt-cl', expr: '(.2126 * r + .7152 * g + .0722 * b)' },
-    { name: '--gamut--lt-cq', expr: '((1 - var(--gamut--lt-cl)) * (1 - var(--gamut--lt-cl)))' },
-    { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * min(1, r * (.92 + var(--gamut--lt-cl) * (.32 - .02 * var(--gamut--lt-cl))) + .05 * var(--gamut--lt-cl) * var(--gamut--lt-cl))) calc(alpha * min(1, g * (1.02 + .04 * var(--gamut--lt-cq)) + .03 * var(--gamut--lt-cq))) calc(alpha * min(1, b * (1.16 + var(--gamut--lt-cl) * (.1 * var(--gamut--lt-cl) - .44)) + .08 * var(--gamut--lt-cq))) / 1' },
-  ];
-  const kodakEv = [
-    { name: '--gamut--lt-sr', expr: '(r * (.15 + .85 * r * (3 - 2 * r)))' },
-    { name: '--gamut--lt-sg', expr: '(g * (.15 + .85 * g * (3 - 2 * g)))' },
-    { name: '--gamut--lt-sb', expr: '(b * (.15 + .85 * b * (3 - 2 * b)))' },
-    { name: '--gamut--lt-kl', expr: '(.299 * r + .587 * g + .114 * b)' },
-    { name: '--gamut--lt-ev', expr: 'srgb calc(alpha * clamp(0, .94 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) - .02 * var(--gamut--lt-sb) + .04 * var(--gamut--lt-kl) * (1 - var(--gamut--lt-kl)), 1)) calc(alpha * clamp(0, .03 * var(--gamut--lt-sr) + .96 * var(--gamut--lt-sg) + .01 * var(--gamut--lt-sb), 1)) calc(alpha * clamp(0, -.04 * var(--gamut--lt-sr) + .08 * var(--gamut--lt-sg) + .92 * var(--gamut--lt-sb) + .05 * (1 - var(--gamut--lt-kl)) * (1 - var(--gamut--lt-kl)), 1)) / 1' },
-  ];
+  const liveTetra = LIVE_TETRA_SHARED.slice(0, -1);
   const tetraOut = 'color(from var(--gamut--lt-sum) srgb calc(4 * r) calc(4 * g) calc(4 * b) / 1)';
   return new Map([
     ['lut-filmic', compilePartFunction({
       name: 'lut-filmic',
       args: ['--gamut-in'],
       registers: [],
-      steps: liveBase,
-      outExpr: `color(from var(--gamut--lt-c0) srgb ${chF('r')} ${chF('g')} ${chF('b')} / 1)`,
+      steps: [...liveBase, { name: '--gamut--lt-ev', expr: FILMIC_EV }, ...liveTetra],
+      outExpr: tetraOut,
     }, pool)],
     ['lut-cine', compilePartFunction({
       name: 'lut-cine',
       args: ['--gamut-in'],
       registers: [],
-      steps: [...liveBase, ...cineEv, ...liveTetra],
+      steps: [...liveBase, ...CINE_EV, ...liveTetra],
       outExpr: tetraOut,
     }, pool)],
     ['lut-kodak', compilePartFunction({
       name: 'lut-kodak',
       args: ['--gamut-in'],
       registers: [],
-      steps: [...liveBase, ...kodakEv, ...liveTetra],
+      steps: [...liveBase, ...KODAK_EV, ...liveTetra],
       outExpr: tetraOut,
     }, pool)],
   ]);

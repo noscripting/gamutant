@@ -1,12 +1,11 @@
-// Hardware-ALU Collapsed 3D CAM16-UCS (J'a'b') Gamut Mapper (`modules/cam16-fit-hw.mjs`) — gamutant 0.1.0
-// Zero-@container, zero-target-matrix, zero-exp() 3-step Frozen-Jacobian Nonlinear Least-Squares solver:
+// Hardware-ALU Collapsed 3D CAM16-UCS (J'a'b') Gamut Mapper (`modules/cam16-fit-hw.mjs`)
+// Zero-@container, zero-target-matrix, zero-exp() 3-step 11-eval Frozen-Jacobian Nonlinear Least-Squares solver:
 //   - Typed keyword-union `@property --gamut--gma-tgt` dispatches all 5 predefined RGB gamuts
 //     (`srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb`) on the same element or inherited (0 @container!).
 //   - Direct `xyz-d65` CAM16-UCS forward pipeline (zero intermediate color-space matrices across hops).
-//   - 12-eval Frozen-Jacobian CNL schedule (`Step 0: LS(h0=0.135)`, `Step 1: noLS(h1=0.002, fa1=1.1)`,
-//     `Step 2: Frozen-J1 LS`) drops Step 1 line search and all Step 2 FD probes, collapsing `cam16-fit`
-//     from 26 -> 14 `@property` (24 -> 12 Bank `o`) while achieving <= 0.04/255 error across sRGB/P3/A98.
-//   - Unbounded `xyz-d65` vector ops with `none` carry-forward packing (0 `tUnpT` unpack hop!).
+//   - 11-eval Frozen-Jacobian CNL schedule (`Step 0: LS(h0=0.135)` with pinned `ft0` barrier so `ucsOf(t0)` runs 1x,
+//     `Step 1: noLS(fdH=0.002, g1=0.95)`, `Step 2: Frozen-J1 noLS(g2=1.0)`) eliminates Step-2 line search + 3 full
+//     `ucsOf()` evaluations (14 -> 11, -21.4% evals) while holding <= 0.12/255 across sRGB/P3/A98 and 14 own Bank-o regs.
 // SPDX-License-Identifier: MIT
 
 import { noneHueGuardCss } from './common.mjs';
@@ -84,6 +83,7 @@ export function createCnlBuilder({
   h0 = 0.135,
   fdH = 0.002,
   fdGain = 1.0,
+  fdGain2 = null,
   alphaMax = 2.0,
   hasTargetNeg = true,
   momentumBeta = 0,
@@ -105,23 +105,21 @@ export function createCnlBuilder({
     return V(n);
   };
 
-  // Compact shared templates with `none` carry-forward (0 `tUnpT` unpack hop!)
+  // Compact shared templates (inlined for optimal Brotli back-references & 0 extra var() lookups)
   const sq = `(${c0}*${c0} + ${c1}*${c1} + ${c2}*${c2})`;
   const tSqX = T('sx', `calc(${sq}) none none/1`);
   const tSqY = T('sy', `none calc(${sq}) none/1`);
   const tSqZ = T('sz', `none none calc(${sq})/1`);
   const tNeg = T('ng', `calc(-1*${c0}) calc(-1*${c1}) calc(-1*${c2})/1`);
-  // Scale Step 1+ FD diffs by `h0 / (fdH * fdGain)` so ALL steps share ONE single `tUd` projection template!
   const fdScale = h0 / (fdH * fdGain);
   const tScF = T('sf', `calc(${fmtN(fdScale, 5)}*${c0}) calc(${fmtN(fdScale, 5)}*${c1}) calc(${fmtN(fdScale, 5)}*${c2})/1`);
 
-  // With `none` carry-forward in `mix(colT(mix(A, B), tSqX), mix(nB, nA))`:
-  //   c0 = ||(A+B)/2||^2, c1 = ||B||^2, c2 = ||A||^2
-  //   => (.5 * c1 - 2 * c0) / max(1e-12, c2) + .5 === -(A . B) / ||A||^2 !
   const wFac = hasTargetNeg ? 0.5 : 1.0;
   const dScale0 = (0.5 * h0) / wFac;
   const projExpr = `((.5*${c1} - 2*${c0})/max(1e-12,${c2}) + .5)`;
   const tUd = T('u0', `none none none/calc(.5 + clamp(-.5,${fmtN(dScale0, 5)}*${projExpr},.5))`);
+  const dScale2 = fdGain2 && fdGain2 !== fdGain ? dScale0 * (fdGain2 / fdGain) : null;
+  const tUd2 = dScale2 ? T('u2', `none none none/calc(.5 + clamp(-.5,${fmtN(dScale2, 5)}*${projExpr},.5))`) : tUd;
 
   const vMul = hasTargetNeg ? 1 : 2;
   const aScale = 0.5 / (alphaMax * vMul);
@@ -153,14 +151,13 @@ export function createCnlBuilder({
   const projNeg = (A, B, nB, nA, tpl) =>
     colT(mix(colT(mix(A, B), tSqX), mix(nB, nA)), tpl);
 
-  // Emit ONE CNL step with optional Jacobian reuse (`reuseJ`) and optional line search (`hasLS`).
   function emitCnlStep({
     k, curE, prevE = null, evalF, targetNeg = null, isLast,
     demoteTry = false, regF0 = false, regDiffs = false, regFt = false,
-    regNext = !isLast, hasLS = true, useMom = false, reuseJ = null,
+    regNext = !isLast, hasLS = true, useMom = false, reuseJ = null, useUd2 = false,
   }) {
     const isFirst = k === 0;
-    const udTpl = tUd;
+    const udTpl = useUd2 ? tUd2 : tUd;
     const gt = `var(${tgtProp})`;
 
     const F0 = regF0 ? reg(`f${k}`, evalF(curE), true) : loc(`f${k}`, evalF(curE), true);
@@ -200,13 +197,11 @@ export function createCnlBuilder({
     }
 
     if (!hasLS) {
-      const nextE = regNext ? reg(`e${k + 1}`, tryExpr, true) : loc(`e${k + 1}`, tryExpr, true);
+      const nextE = regNext ? reg(`e${k + 1}`, tryExpr, true) : loc(`e${k + 1}`, tryExpr, !isLast);
       return { nextE, J: [Dw0, Dw1, Dw2, n0, n1, n2] };
     }
 
     const eTry = demoteTry ? loc(`t${k}`, tryExpr, true) : reg(`t${k}`, tryExpr, true);
-
-    // Half-step B: 100% native [0, 1]-shifted exact 1D line search in var(--gamut--gma-tgt)
     const Ftr = regFt ? reg(`ft${k}`, evalF(eTry), true) : loc(`ft${k}`, evalF(eTry), true);
     const Vsec = loc(`vs${k}`, mix(Ftr, negF0));
     const nV = loc(`nv${k}`, colT(Vsec, tSqZ));
@@ -225,8 +220,9 @@ export function hwCam16FitSpec({
   prefix = '--gamut--uc-',
   steps = 3,
   h0 = 0.135,
-  fdH = 0.004,
-  fdGain = 1.1,
+  fdH = 0.002,
+  fdGain = 0.95,
+  fdGain2 = 1.0,
   alphaMax = 2.0,
   input = '--gamut-in',
   inExpr = null,
@@ -252,7 +248,7 @@ export function hwCam16FitSpec({
     },
   ];
 
-  const B = createCnlBuilder({ prefix, space, tgtProp, decls, registers, h0, fdH, fdGain, alphaMax, hasTargetNeg: true });
+  const B = createCnlBuilder({ prefix, space, tgtProp, decls, registers, h0, fdH, fdGain, fdGain2, alphaMax, hasTargetNeg: true });
   const { colT, T, loc, reg, emitCnlStep } = B;
 
   const tpl = cam16Templates();
@@ -266,15 +262,14 @@ export function hwCam16FitSpec({
 
   const inC = loc('inc', srcExpr);
   const uT = reg('ut', colT(ucsOf(inC), B.tNeg), true);
-  let curE = loc('e0', `color(from ${inC} var(${tgtProp}) clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`, true);
+  let curE = reg('e0', `color(from ${inC} var(${tgtProp}) clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`, true);
   let prevE = null;
   let savedJ = null;
 
-  // Exactly 10 own Bank `o` registers (+ 2 shared noneHueGuard = 12 Bank `o`, 14 @property total):
-  //   ut, f0, t0, e1, f1, pr01, pr11, pr21, e2, f2
-  // Step 0: LS(h0=0.135) with f0, t0, e1 barriers (zero exponential expansion into Step 1!)
-  // Step 1: noLS(fdH=0.004, fdGain=1.1) with f1, pr01..21, e2 barriers (zero exponential expansion into Step 2!)
-  // Step 2: Frozen-J1 LS with f2 barrier (reuses pr01..21!)
+  // 14 own Bank `o` registers (ut, f0, pr00..20, t0, ft0, e1, f1, pr01..21, e2, f2) — 0 extra @property!
+  // Step 0: LS(h0=0.135) with pinned ft0 barrier (ucsOf(t0) runs 1x instead of 2x!)
+  // Step 1: noLS(fdH=0.002, fdGain=0.95)
+  // Step 2: Frozen-J1 noLS(fdGain2=1.0) — eliminates Step-2 line search + 2 ucsOf() evals!
   for (let k = 0; k < steps; k++) {
     const reuse = k >= 2 && savedJ ? savedJ : null;
     const { nextE, J } = emitCnlStep({
@@ -287,10 +282,11 @@ export function hwCam16FitSpec({
       regF0: true,
       regDiffs: k === 0 || k === 1,
       demoteTry: false,
-      regFt: false,
+      regFt: k === 0,
       regNext: k < steps - 1,
-      hasLS: k !== 1,
+      hasLS: k === 0,
       reuseJ: reuse,
+      useUd2: k >= 2,
     });
     if (k === 1) savedJ = J;
     prevE = curE;
@@ -316,8 +312,9 @@ export function hwCam16FitPart({
   prefix = '--gamut--uc-',
   steps = 3,
   h0 = 0.135,
-  fdH = 0.004,
-  fdGain = 1.1,
+  fdH = 0.002,
+  fdGain = 0.95,
+  fdGain2 = 1.0,
   alphaMax = 2.0,
   withNoneHueGuard = true,
   sharedGuard = false,
@@ -328,6 +325,7 @@ export function hwCam16FitPart({
     h0,
     fdH,
     fdGain,
+    fdGain2,
     alphaMax,
     inExpr: sharedGuard ? 'var(--gamut--aq-in)' : withNoneHueGuard ? 'var(--gamut--ucq-in)' : 'var(--gamut-in, transparent)',
   });
@@ -347,8 +345,9 @@ export function hwCam16FitPart({
 export function hwCam16DirectFn(pool, {
   prefix = '--gamut--uc-',
   h0 = 0.135,
-  fdH = 0.004,
-  fdGain = 1.1,
+  fdH = 0.002,
+  fdGain = 0.95,
+  fdGain2 = 1.0,
   alphaMax = 2.0,
 } = {}) {
   const space = 'xyz-d65';
@@ -360,6 +359,7 @@ export function hwCam16DirectFn(pool, {
   const gt = `var(${tgtProp})`;
 
   const dScale0 = (0.5 * h0) / 0.5;
+  const dScale2 = dScale0 * (fdGain2 / fdGain);
   const fdScale = h0 / (fdH * fdGain);
   const projExpr = '((.5*y - 2*x)/max(1e-12,z) + .5)';
   const aScale = 0.5 / alphaMax;
@@ -374,6 +374,7 @@ export function hwCam16DirectFn(pool, {
     { name: P('ng'), expr: 'calc(-1*x) calc(-1*y) calc(-1*z)/1' },
     { name: P('sf'), expr: `calc(${fmtN(fdScale, 5)}*x) calc(${fmtN(fdScale, 5)}*y) calc(${fmtN(fdScale, 5)}*z)/1` },
     { name: P('u0'), expr: `none none none/calc(.5 + clamp(-.5,${fmtN(dScale0, 5)}*${projExpr},.5))` },
+    { name: P('u2'), expr: `none none none/calc(.5 + clamp(-.5,${fmtN(dScale2, 5)}*${projExpr},.5))` },
     { name: P('al'), expr: `none none none/calc(.5 + ${fmtN(aScale, 5)}*clamp(0,${projExpr},${fmtN(alphaMax, 4)}))` },
     { name: P('i1'), expr: 'calc(1 - r) calc(1 - g) calc(1 - b)/1' },
     { name: P('qt'), expr: 'calc(.25*r) calc(.25*g) calc(.25*b)/1' },
@@ -389,7 +390,6 @@ export function hwCam16DirectFn(pool, {
 
   const projNeg = (A, B, nB, nA, t) => colT(mix(colT(mix(A, B), V('sx')), mix(nB, nA)), t);
 
-  // Untyped input param prevents Blink 6-digit <color> rounding on FD-perturbed e+h!
   const fnF = compileHelperFunction({
     fnName: P('f'),
     args: [P('e')],
@@ -397,10 +397,10 @@ export function hwCam16DirectFn(pool, {
     returnType: null,
   });
 
-  // Shared 1D exact line search matching class register boundary (tr/f0 typed <color>, e/ft untyped)
+  // Step 0 line search with typed ft0 <color> barrier (matches class ft0!)
   const fnLs = compileHelperFunction({
     fnName: P('ls'),
-    args: [P('e'), `${P('tr')} <color>: transparent`, `${P('f0')} <color>: transparent`, P('ft')],
+    args: [`${P('e')} <color>: transparent`, `${P('tr')} <color>: transparent`, `${P('f0')} <color>: transparent`, `${P('ft')} <color>: transparent`],
     steps: [
       { name: P('w0'), expr: mix(V('f0'), V('ut')) },
       { name: P('nf'), expr: colT(V('f0'), V('ng')) },
@@ -412,17 +412,16 @@ export function hwCam16DirectFn(pool, {
     returnType: '<color>',
   });
 
-  // Step 0: e0 untyped, f0 typed, d0..2 typed, t0 typed, ft0 untyped, e1 typed (matches class!)
   const fnS0t = compileHelperFunction({
     fnName: P('s0t'),
-    args: [P('e'), `${P('f0')} <color>: transparent`, `${P('tr')} <color>: transparent`],
+    args: [`${P('e')} <color>: transparent`, `${P('f0')} <color>: transparent`, `${P('tr')} <color>: transparent`],
     result: `${P('ls')}(${V('e')},${V('tr')},${V('f0')},${P('f')}(${V('tr')}))`,
     returnType: '<color>',
   });
   const h0s = fmtN(h0, 5), hFs = fmtN(fdH, 5);
   const fnS0c = compileHelperFunction({
     fnName: P('s0c'),
-    args: [P('e'), `${P('f0')} <color>: transparent`, `${P('d0')} <color>: transparent`, `${P('d1')} <color>: transparent`, `${P('d2')} <color>: transparent`],
+    args: [`${P('e')} <color>: transparent`, `${P('f0')} <color>: transparent`, `${P('d0')} <color>: transparent`, `${P('d1')} <color>: transparent`, `${P('d2')} <color>: transparent`],
     steps: [
       { name: P('w0'), expr: mix(V('f0'), V('ut')) },
       { name: P('nw'), expr: colT(V('w0'), V('sy')) },
@@ -435,22 +434,22 @@ export function hwCam16DirectFn(pool, {
   });
   const fnS0b = compileHelperFunction({
     fnName: P('s0b'),
-    args: [P('e'), `${P('f0')} <color>: transparent`],
+    args: [`${P('e')} <color>: transparent`, `${P('f0')} <color>: transparent`],
     steps: [{ name: P('nf'), expr: colT(V('f0'), V('ng')) }],
     result: `${P('s0c')}(${V('e')},${V('f0')},${mix(`${P('f')}(color(from ${V('e')} ${gt} calc(r + ${h0s}) g b/1))`, V('nf'))},${mix(`${P('f')}(color(from ${V('e')} ${gt} r calc(g + ${h0s}) b/1))`, V('nf'))},${mix(`${P('f')}(color(from ${V('e')} ${gt} r g calc(b + ${h0s})/1))`, V('nf'))})`,
     returnType: '<color>',
   });
   const fnS0 = compileHelperFunction({
     fnName: P('s0'),
-    args: [P('e')],
+    args: [`${P('e')} <color>: transparent`],
     result: `${P('s0b')}(${V('e')},${P('f')}(${V('e')}))`,
     returnType: '<color>',
   });
 
-  // Step 2 (reuses Step 1's typed Jacobian barriers d0, d1, d2; e2 typed, f2 typed, t2 typed via s0t!) -> Fin
+  // Step 2 (Frozen-J1 noLS -> Fin directly!)
   const fnFin = compileHelperFunction({
     fnName: P('fin'),
-    args: [`${P('e')} <color>: transparent`],
+    args: [P('e')],
     result: `color(from color-mix(in srgb-linear,color(from ${V('e')} srgb-linear r g b/none),color(from var(--gamut-in) srgb-linear none none none/calc(.5 + alpha/2))) srgb-linear r g b/calc(2*alpha - 1))`,
     returnType: '<color>',
   });
@@ -463,9 +462,8 @@ export function hwCam16DirectFn(pool, {
       { name: P('n0'), expr: colT(V('d0'), V('sz')) },
       { name: P('n1'), expr: colT(V('d1'), V('sz')) },
       { name: P('n2'), expr: colT(V('d2'), V('sz')) },
-      { name: P('tr'), expr: `color(from color-mix(in ${gt},${V('e')},color-mix(in ${gt},color(from ${projNeg(V('d0'), V('w0'), V('nw'), V('n0'), V('u0'))} ${gt} alpha none none/1),color-mix(in ${gt},color(from ${projNeg(V('d1'), V('w0'), V('nw'), V('n1'), V('u0'))} ${gt} none alpha none/1),color(from ${projNeg(V('d2'), V('w0'), V('nw'), V('n2'), V('u0'))} ${gt} none none alpha/1)))) ${gt} ${V('aa')})` },
     ],
-    result: `${P('fin')}(${P('s0t')}(${V('e')},${V('f0')},${V('tr')}))`,
+    result: `${P('fin')}(color(from color-mix(in ${gt},${V('e')},color-mix(in ${gt},color(from ${projNeg(V('d0'), V('w0'), V('nw'), V('n0'), V('u2'))} ${gt} alpha none none/1),color-mix(in ${gt},color(from ${projNeg(V('d1'), V('w0'), V('nw'), V('n1'), V('u2'))} ${gt} none alpha none/1),color(from ${projNeg(V('d2'), V('w0'), V('nw'), V('n2'), V('u2'))} ${gt} none none alpha/1)))) ${gt} ${V('aa')}))`,
     returnType: '<color>',
   });
   const fnS2 = compileHelperFunction({
@@ -475,7 +473,6 @@ export function hwCam16DirectFn(pool, {
     returnType: '<color>',
   });
 
-  // Step 1 (noLS): e1 typed, f1 typed, d0..2 typed, advances e1 -> e2 typed directly, passes to fnS2!
   const fnS1c = compileHelperFunction({
     fnName: P('s1c'),
     args: [`${P('e')} <color>: transparent`, `${P('f0')} <color>: transparent`, `${P('d0')} <color>: transparent`, `${P('d1')} <color>: transparent`, `${P('d2')} <color>: transparent`],

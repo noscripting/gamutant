@@ -1,4 +1,4 @@
-/*! gamutant.css 0.1.3, rec2100-hlg.css: the rec2100-hlg part alone
+/*! gamutant.css 0.1.5, rec2100-hlg.css: the rec2100-hlg part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
@@ -6,6 +6,6 @@
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
-.gamut-rec2100-hlg{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--sl) xyz calc(.63696*x + .14462*y + .16888*z) calc(.2627*x + .678*y + .059302*z) calc(.028073*y + 1.061*z)/alpha)}
-.gamut-rec2100-hlg{--gamut--sl:color(from var(--gamut--v0) xyz calc(1.2581*x*x + max(0,sign(x - .5))*(exp(5.5918*x - 4.2876) + .089536 - 1.2581*x*x)) calc(1.2581*y*y + max(0,sign(y - .5))*(exp(5.5918*y - 4.2876) + .089536 - 1.2581*y*y)) calc(1.2581*z*z + max(0,sign(z - .5))*(exp(5.5918*z - 4.2876) + .089536 - 1.2581*z*z))/alpha)}
+.gamut-rec2100-hlg{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--sb) xyz calc(.63696*x + .14462*y + .16888*z) calc(.2627*x + .678*y + .059302*z) calc(.028073*y + 1.061*z)/alpha)}
+.gamut-rec2100-hlg{--gamut--sb:color(from var(--gamut--v0) xyz calc(1.2581*x*x + max(0,sign(x - .5))*(exp(5.5918*x - 4.2876) + .089536 - 1.2581*x*x)) calc(1.2581*y*y + max(0,sign(y - .5))*(exp(5.5918*y - 4.2876) + .089536 - 1.2581*y*y)) calc(1.2581*z*z + max(0,sign(z - .5))*(exp(5.5918*z - 4.2876) + .089536 - 1.2581*z*z))/alpha)}
 :root{--gamut-surround-average:1;--gamut-surround-dark:.8;--gamut-surround-dim:.9}}

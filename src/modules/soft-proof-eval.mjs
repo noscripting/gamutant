@@ -24,23 +24,18 @@ const FOGRA39_SRGB = Object.freeze([
   [0.137, 0.122, 0.067], [0.067, 0.102, 0.078], [0.125, 0.071, 0.067], [0.055, 0.055, 0.055],
 ]);
 
-const UNCOATED_SRGB = Object.freeze([
-  [1.000, 1.000, 1.000], [0.125, 0.595, 0.815], [0.835, 0.175, 0.495], [0.245, 0.240, 0.510],
-  [0.960, 0.895, 0.145], [0.160, 0.565, 0.315], [0.830, 0.180, 0.195], [0.295, 0.285, 0.285],
-  [0.230, 0.220, 0.220], [0.155, 0.185, 0.205], [0.205, 0.160, 0.180], [0.155, 0.155, 0.180],
-  [0.225, 0.215, 0.165], [0.155, 0.185, 0.160], [0.205, 0.160, 0.155], [0.145, 0.145, 0.145],
-]);
+const FOGRA39_YN = FOGRA39_SRGB.map((rgb) => rgb.map((v) => Math.max(0, srgbToLin(v)) ** (1 / 1.7)));
+const affineProfileSrgb = (f, n) => Object.freeze(
+  FOGRA39_YN.map((yn) => Object.freeze(yn.map((v) => linToSrgb(Math.max(0, (1 - f) * v + f) ** n)))),
+);
+const UNCOATED_SRGB = affineProfileSrgb(0.14, 2.2);
+const NEWSPRINT_SRGB = affineProfileSrgb(0.30, 2.8);
 
-const NEWSPRINT_SRGB = Object.freeze([
-  [1.000, 1.000, 1.000], [0.225, 0.560, 0.725], [0.765, 0.275, 0.490], [0.315, 0.310, 0.500],
-  [0.910, 0.840, 0.255], [0.265, 0.535, 0.365], [0.760, 0.280, 0.280], [0.365, 0.355, 0.350],
-  [0.310, 0.300, 0.295], [0.245, 0.270, 0.285], [0.285, 0.245, 0.260], [0.240, 0.240, 0.260],
-  [0.305, 0.295, 0.245], [0.245, 0.265, 0.240], [0.285, 0.245, 0.235], [0.225, 0.225, 0.220],
-]);
-
-function makeProfile(id, srgb16, n, tvi, tac, paperSrgb) {
+function makeProfile(id, srgb16, n, tvi, tac, paperSrgb, lift = 0) {
   const invN = 1 / n;
-  const yn = srgb16.map((rgb) => rgb.map((v) => Math.max(0, srgbToLin(v)) ** invN));
+  const yn = lift === 0
+    ? srgb16.map((rgb) => rgb.map((v) => Math.max(0, srgbToLin(v)) ** invN))
+    : FOGRA39_YN.map((row) => row.map((v) => (1 - lift) * v + lift));
   const coeffs = (pts8) => {
     const [p0, pc, pm, pcm, py, pcy, pmy, pcmy] = pts8;
     return [0, 1, 2].map((ch) => [
@@ -68,13 +63,13 @@ function makeProfile(id, srgb16, n, tvi, tac, paperSrgb) {
   const kMaxDiv = 1 - (yn[8][0] + yn[8][1] + yn[8][2]) / 3;
   const bpLin = srgbToLin((srgb16[15][0] + srgb16[15][1] + srgb16[15][2]) / 3);
   const paperLin = paperSrgb.map(srgbToLin);
-  return Object.freeze({ id, srgb16, yn, C0, C1, D1, Minv, n, invN, tvi, tac, kScale, kMaxDiv, bpLin, paperSrgb, paperLin });
+  return Object.freeze({ id, srgb16, yn, C0, C1, D1, Minv, n, invN, tvi, tac, lift, kScale, kMaxDiv, bpLin, paperSrgb, paperLin });
 }
 
 export const PRESS_PROFILES = Object.freeze({
-  fogra39: makeProfile('fogra39', FOGRA39_SRGB, 1.7, 0.14, 3.0, [0.975, 0.968, 0.945]),
-  uncoated: makeProfile('uncoated', UNCOATED_SRGB, 2.2, 0.20, 2.6, [0.960, 0.945, 0.905]),
-  newsprint: makeProfile('newsprint', NEWSPRINT_SRGB, 2.8, 0.26, 2.2, [0.865, 0.840, 0.775]),
+  fogra39: makeProfile('fogra39', FOGRA39_SRGB, 1.7, 0.14, 3.0, [0.975, 0.968, 0.945], 0),
+  uncoated: makeProfile('uncoated', UNCOATED_SRGB, 2.2, 0.20, 2.6, [0.960, 0.945, 0.905], 0.14),
+  newsprint: makeProfile('newsprint', NEWSPRINT_SRGB, 2.8, 0.26, 2.2, [0.865, 0.840, 0.775], 0.30),
 });
 
 export const ECG_INKS = Object.freeze({

@@ -81,21 +81,70 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
   }
   for (const m of whole.matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
 
+  const splitTopWord = (s, sep) => {
+    const out = []; let d = 0, st = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '(') d++; else if (c === ')') d--;
+      else if (!d && s.startsWith(sep, i)) { out.push(s.slice(st, i)); st = i + sep.length; i = st - 1; }
+    }
+    out.push(s.slice(st));
+    return out;
+  };
+  const closeParen = (s, open) => { let d = 0; for (let i = open; i < s.length; i++) { if (s[i] === '(') d++; else if (s[i] === ')' && !--d) return i; } return -1; };
+  const squashCond = (s) => s.replace(/\s+/g, ' ').replace(/\s*([:(),])\s*/g, '$1').trim();
+  const unwrapCond = (s) => { s = s.trim(); while (s.startsWith('(') && closeParen(s, 0) === s.length - 1 && /^\(\s*not\s/.test(s)) s = s.slice(1, -1).trim(); return s; };
+  const chainTerms = (chain) => {
+    const pos = new Set(), neg = new Set(), vals = new Map();
+    for (const { name, params } of chain) {
+      if (name !== 'supports' && name !== 'container' && name !== 'media') continue;
+      if (name === 'container' && !/^\s*(?:style\(|not\s|\()/.test(params)) continue;
+      if (splitTopWord(params, ' or ').length > 1) continue;
+      for (let t of splitTopWord(params, ' and ')) {
+        t = unwrapCond(t);
+        const no = /^not\s/.test(t);
+        if (no) t = unwrapCond(t.replace(/^not\s+/, ''));
+        const key = `${name}:${squashCond(t)}`;
+        (no ? neg : pos).add(key);
+        const m = !no && name === 'container' && t.match(/^style\(\s*(--[\w-]+)\s*:\s*([a-z][\w-]*|-?\d*\.?\d+)\s*\)$/i);
+        if (m) vals.set(m[1], m[2]);
+      }
+    }
+    return { pos, neg, vals };
+  };
+  const chainsExclude = (a, b) => {
+    for (const t of a.pos) if (b.neg.has(t)) return true;
+    for (const t of b.pos) if (a.neg.has(t)) return true;
+    for (const [p, v] of a.vals) if (b.vals.has(p) && b.vals.get(p) !== v) return true;
+    return false;
+  };
+
   const partNames = Object.keys(groups).sort((a, b) => b.length - a.length);
   const partRe = partNames.length
     ? new RegExp(`\\.(${partNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`, 'g')
     : null;
   const groupOf = (p) => (Array.isArray(groups[p]) ? groups[p][0] : groups[p]);
   const unitOf = (p) => (Array.isArray(groups[p]) ? groups[p][1] : p);
-  const touches = new Map(), unitGroup = new Map();
-  const touch = (n, p) => {
+  const touches = new Map(), touchConds = new Map(), unitGroup = new Map();
+  const condCache = new Map();
+  const internCond = (chain) => {
+    const k = chain.map((c) => `@${c.name} ${squashCond(c.params)}`).join('{');
+    if (!condCache.has(k)) condCache.set(k, { k, terms: chainTerms(chain) });
+    return condCache.get(k);
+  };
+  const touch = (n, p, cond) => {
     if (!props.has(n)) return;
     const u = unitOf(p);
     unitGroup.set(u, groupOf(p));
     if (!touches.has(n)) touches.set(n, new Set());
     touches.get(n).add(u);
+    if (!touchConds.has(n)) touchConds.set(n, new Map());
+    const um = touchConds.get(n);
+    if (!um.has(u)) um.set(u, new Map());
+    um.get(u).set(cond.k, cond.terms);
   };
-  const scan = (src) => {
+  const scan = (src, chain = []) => {
+    const cond = internCond(chain);
     for (const p of pieces(src)) {
       if (p.kind !== 'rule') continue;
       const t = p.text.trimStart();
@@ -103,14 +152,19 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
       if (t.startsWith('@keyframes')) { for (const m of t.matchAll(/(--[\w-]+)/g)) pinned.add(m[1]); continue; }
       const o = p.text.indexOf('{'), c = p.text.lastIndexOf('}');
       if (o < 0 || c < 0) continue;
-      if (t.startsWith('@')) { scan(p.text.slice(o + 1, c)); continue; }
+      if (t.startsWith('@')) {
+        const am = t.slice(0, t.indexOf('{')).match(/^@([a-z-]+)\s*([\s\S]*)$/i);
+        const nextChain = am ? [...chain, { name: am[1].toLowerCase(), params: am[2].trim() }] : chain;
+        scan(p.text.slice(o + 1, c), nextChain);
+        continue;
+      }
       const sel = p.text.slice(0, o), body = p.text.slice(o + 1, c);
       const hit = partRe ? new Set([...sel.matchAll(partRe)].map((m) => m[1])) : new Set();
       for (const m of body.matchAll(/(--[\w-]+)/g)) {
         const n = m[1];
         if (!props.has(n)) continue;
         if (!hit.size) pinned.add(n);
-        else for (const h of hit) touch(n, h);
+        else for (const h of hit) touch(n, h, cond);
       }
     }
   };
@@ -124,9 +178,24 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     }
   };
 
+  const nodesInterfere = (a, b) => {
+    const ua = touchConds.get(a), ub = touchConds.get(b);
+    if (!ua || !ub) return false;
+    for (const [u, ca] of ua) {
+      const cb = ub.get(u);
+      if (!cb) continue;
+      for (const ta of ca.values()) {
+        for (const tb of cb.values()) {
+          if (!chainsExclude(ta, tb)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   // 1. Fixed-ABI global bank coloring: `'o'` (`--gamut--v*`), `'t'` (`--gamut--t*`), and `'g'` (`--gamut--g*`).
   //    Every non-pinned register whose touching units ALL belong to bank `'o'`, `'t'`, or `'g'` is
-  //    graph-colored by unit interference into its global cross-bundle fixed-ABI bank.
+  //    DSATUR graph-colored by condition-aware unit interference into its global cross-bundle fixed-ABI bank.
   for (const bank of ['o', 't', 'g']) {
     const byDesc = new Map();
     for (const [n, p] of props) {
@@ -141,27 +210,58 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     }
     for (const [, { syn, ini, nodes }] of [...byDesc].sort((a, b) => a[0].localeCompare(b[0]))) {
       const pre = abiPrefixFor(syn, ini, bank);
-      // Two registers interfere iff they are touched by the same unit in this bank.
       const adj = new Map(nodes.map((n) => [n, new Set()]));
       for (let i = 0; i < nodes.length; i++) {
-        const ui = touches.get(nodes[i]);
         for (let j = i + 1; j < nodes.length; j++) {
-          const uj = touches.get(nodes[j]);
-          for (const u of ui) if (uj.has(u)) { adj.get(nodes[i]).add(nodes[j]); adj.get(nodes[j]).add(nodes[i]); break; }
+          if (nodesInterfere(nodes[i], nodes[j])) {
+            adj.get(nodes[i]).add(nodes[j]);
+            adj.get(nodes[j]).add(nodes[i]);
+          }
         }
       }
-      // Deterministic coloring: highest interference degree first, then multi-unit registers first, then name.
+      // Deterministic degree-first greedy coloring on the condition-aware interference graph;
+      // switch to DSATUR whenever DSATUR uses strictly fewer slots (avoids gratuitous Brotli slot churn).
       const ordered = [...nodes].sort((a, b) =>
         adj.get(b).size - adj.get(a).size
         || touches.get(b).size - touches.get(a).size
         || (a < b ? -1 : a > b ? 1 : 0));
-      const colorOf = new Map();
+      const greedyColor = new Map();
+      let greedyMax = -1;
       for (const n of ordered) {
         const used = new Set();
-        for (const nb of adj.get(n)) if (colorOf.has(nb)) used.add(colorOf.get(nb));
+        for (const nb of adj.get(n)) if (greedyColor.has(nb)) used.add(greedyColor.get(nb));
         let c = 0;
         while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
-        colorOf.set(n, c);
+        greedyColor.set(n, c);
+        if (c > greedyMax) greedyMax = c;
+      }
+      const sat = new Map(nodes.map((n) => [n, new Set()]));
+      const left = new Set(nodes);
+      const dsaturColor = new Map();
+      let dsaturMax = -1;
+      while (left.size) {
+        let best = null, bestSat = -1, bestDeg = -1, bestUnits = -1;
+        for (const n of left) {
+          const s = sat.get(n).size, d = adj.get(n).size, u = touches.get(n).size;
+          if (
+            s > bestSat
+            || (s === bestSat && d > bestDeg)
+            || (s === bestSat && d === bestDeg && u > bestUnits)
+            || (s === bestSat && d === bestDeg && u === bestUnits && best !== null && n < best)
+          ) {
+            best = n; bestSat = s; bestDeg = d; bestUnits = u;
+          }
+        }
+        left.delete(best);
+        const used = sat.get(best);
+        let c = 0;
+        while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
+        dsaturColor.set(best, c);
+        if (c > dsaturMax) dsaturMax = c;
+        for (const nb of adj.get(best)) if (left.has(nb)) sat.get(nb).add(c);
+      }
+      const chosen = dsaturMax < greedyMax ? dsaturColor : greedyColor;
+      for (const [n, c] of chosen) {
         const slot = `${pre}${c}`;
         rename.set(n, slot);
         registerSlot(slot, syn, ini);

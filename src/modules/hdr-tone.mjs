@@ -14,8 +14,7 @@
 //   Output: --gamut-out (unbounded color(srgb-linear r g b / alpha)).
 // 3 <color> registers (banked into shared --gamut--v* ABI pool), 0 <number> registers, 0 fonts, 0 animations.
 
-import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
-import { IF_SUPPORTS, noneHueGuardCss } from './common.mjs';
+import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction, selectIf } from './part-ir.mjs';
 import { SHARED_PQ_DECLS } from './zcam.mjs';
 
@@ -223,7 +222,7 @@ export function evalHdrToneJs(srgbLin, { method = 'agx', headroom = 1, target = 
 
 // ---- CSS PartIR Expression Builders (0-@container sparse delta target dispatch + shared SIMD PQ) ----
 const colorReg = (name) => ({ name, syntax: '<color>', initial: 'transparent' });
-const fmt = (x) => String(+x.toPrecision(6)).replace(/^(-?)0\./, '$1.');
+const fmt = (x) => String(+x.toPrecision(5)).replace(/^(-?)0\./, '$1.');
 const linRow = (row, chs = 'rgb') => row
   .map((v, i) => (v === 0 ? null : v === 1 ? chs[i] : `${fmt(v)} * ${chs[i]}`))
   .filter(Boolean)
@@ -231,16 +230,18 @@ const linRow = (row, chs = 'rgb') => row
   .replace(/\+ -/g, '- ');
 const matTpl = (M, chs = 'rgb', alpha = '1') => `${M.map((r) => `calc(${linRow(r, chs)})`).join(' ')} / ${alpha}`;
 
-// Uint8-exact non-zero target indicator alpha in {0.2 (51/255, srgb), 0.6 (153/255, display-p3), 1.0 (rec2020)}.
-// Sparse D65 row-sum-1 delta matrices use 26 constants (12 fewer than explicit 3x3 target blocks) with 0 target @container!
-const WP3 = 'var(--gamut--ht-wp)';
-const W20 = 'var(--gamut--ht-w2)';
+// Uint8-exact non-zero target indicator alpha in {0.2 (51/255, srgb/a98/prophoto), 0.6 (153/255, display-p3), 1.0 (rec2020)}.
+// Sparse D65 row-sum-1 delta matrices with guaranteed-invalid --gamut--ht-ts specialization so default sRGB elements
+// skip TG_EXPR and both ingress/egress target matrices across all 3 engines (Chrome, WebKit, Firefox) with 0 if() and 0 target @container!
+const WP3 = 'var(--gamut--ht-wp, 0)';
+const W20 = 'var(--gamut--ht-w2, 0)';
 const deltaRow = (M, i) => {
   const chs = ['r', 'g', 'b'];
   const terms = [];
   for (let j = 0; j < 3; j++) {
     if (j === i || M[i][j] === 0) continue;
-    terms.push(`${fmt(M[i][j])} * (${chs[j]} - ${chs[i]})`);
+    const s = String(+M[i][j].toPrecision(4)).replace(/^(-?)0\./, '$1.');
+    terms.push(`${s} * (${chs[j]} - ${chs[i]})`);
   }
   return terms.join(' + ').replace(/\+ -/g, '- ');
 };
@@ -252,10 +253,11 @@ const targetMatRow = (key, i, clamp0) => {
 const IN_M_TPL = `${[0, 1, 2].map((i) => targetMatRow('inM', i, true)).join(' ')} / 1`;
 const OUT_M_TPL = `${[0, 1, 2].map((i) => targetMatRow('outM', i, false)).join(' ')} / none`;
 
-const TG_EXPR = `color(from color(from color(srgb-linear 0 1e-3 0) var(${GMA_TARGET_PROP}) none none none / calc(.2 + .4 * max(0, sign(.115 - b / g)) * (max(0, sign(r / g - .09)) + max(0, sign(r / g - .27))))) srgb-linear none none none / alpha)`;
-const TG = 'var(--gamut--ht-tg)';
-const applyInM = (src) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${TG}) srgb-linear var(--gamut--ht-im))`;
-const applyOutM = (src) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${TG}) srgb-linear var(--gamut--ht-om))`;
+const HT_TS = '--gamut--ht-ts';
+const tgExprFor = (spaceVar) => `color(from color(from color(srgb-linear 0 1e-3 0) var(${spaceVar}) none none none / calc(.2 + .4 * max(0, sign(.115 - b / g)) * (max(0, sign(r / g - .09)) + max(0, sign(r / g - .27))))) srgb-linear none none none / alpha)`;
+const TG_CLS = 'var(--gamut--ht-tge)';
+const applyInM = (src, tg = TG_CLS) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${tg}) srgb-linear var(--gamut--ht-im, 0))`;
+const applyOutM = (src, tg = TG_CLS) => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear r g b / none), ${tg}) srgb-linear var(--gamut--ht-om, 0))`;
 const idInFor = (src) => `color(from ${src} srgb-linear max(0, r) max(0, g) max(0, b) / 1)`;
 const idOutFor = (src) => `color(from color-mix(in srgb-linear, color(from ${HT_C} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
 
@@ -270,7 +272,7 @@ const HT_P = 'var(--gamut--ht-p)';
 const EETF_TPL1 = 'calc(min(1, x / max(1e-7, z))) calc(1.5 * min(1, y / max(1e-7, z)) - .5) z / 1';
 const EETF_T = 'clamp(0, (x - y) / max(1e-7, 1 - y), 1)';
 const EETF_TPL2 = `calc((min(x, y) + (1 - y) / 3 * (1 - (1 - ${EETF_T}) * (1 - ${EETF_T}) * (1 - ${EETF_T}))) * z) calc(${EETF_T}) 0 / 1`;
-const applyEetf = (pqTriple) => `color(from color(from ${pqTriple} xyz-d65 var(--gamut--ht-e1)) xyz-d65 var(--gamut--ht-e2))`;
+const applyEetf = (pqTriple) => `color(from color(from ${pqTriple} xyz-d65 var(--gamut--ht-e1, 0)) xyz-d65 var(--gamut--ht-e2, 0))`;
 
 const SHARED_BASE_TPLS = [
   { name: '--gamut--ht-wp', expr: '((alpha - .2) * (1 - alpha) / .16)' },
@@ -279,6 +281,9 @@ const SHARED_BASE_TPLS = [
   { name: '--gamut--ht-om', expr: OUT_M_TPL },
   { name: '--gamut--ht-e1', expr: EETF_TPL1 },
   { name: '--gamut--ht-e2', expr: EETF_TPL2 },
+  { name: '--gamut--ht-lg', expr: 'log(max(1e-30, r)) log(max(1e-30, g)) log(max(1e-30, b)) / 1' },
+  { name: '--gamut--ht-ex', expr: 'exp(2 * r) exp(2 * g) exp(2 * b) / 1' },
+  { name: '--gamut--ht-x2', expr: 'calc(2 * r) calc(2 * g) calc(2 * b) / 1' },
 ];
 
 // 1. AgX (Blender 4.0)
@@ -286,21 +291,21 @@ const AGX_POLY = (c) => `((((((15.5 * ${c} - 40.14) * ${c} + 31.96) * ${c} - 6.8
 const AGX_B = `color(from color(from ${HT_A} srgb-linear ${matTpl(AGX_IN)}) srgb-linear ${['r', 'g', 'b'].map((c) => `clamp(0, (log(max(1e-10, ${c} / ${H_VAR}), 2) + 12.47393) / 16.5, 1)`).join(' ')} / 1)`;
 const AGX_C = `color(from color(from color(from ${HT_B} srgb-linear ${['r', 'g', 'b'].map((c) => `calc(${AGX_POLY(c)})`).join(' ')} / 1) srgb-linear ${matTpl(AGX_OUT)}) srgb-linear ${['r', 'g', 'b'].map((c) => `calc(pow(max(0, ${c}), 2.2) * ${H_VAR})`).join(' ')} / 1)`;
 
-// 2. ACES Filmic (Stephen Hill RRT+ODT)
-const ACES_RAT = (c) => `(${c} * (${c} + .024579) - .000090537) / max(.2, ${c} * (.983729 * ${c} + .432951) + .238081)`;
-const ACES_B = `color(from color(from color(from ${HT_A} srgb-linear ${matTpl(ACES_IN)}) srgb-linear calc(r / ${H_VAR}) calc(g / ${H_VAR}) calc(b / ${H_VAR}) / 1) srgb-linear ${['r', 'g', 'b'].map((c) => `calc(${ACES_RAT(c)})`).join(' ')} / 1)`;
+// 2. ACES Filmic (Stephen Hill RRT+ODT) — H division fused into ACES_IN matrix
+const ACES_RAT = (c) => `(${c} * (${c} + .024579) - .000090537) / max(.2, ${c} * (.98373 * ${c} + .43295) + .23808)`;
+const ACES_IN_H = `${ACES_IN.map((r) => `calc((${linRow(r)}) / ${H_VAR})`).join(' ')} / 1`;
+const ACES_B = `color(from color(from ${HT_A} srgb-linear ${ACES_IN_H}) srgb-linear ${['r', 'g', 'b'].map((c) => `calc(${ACES_RAT(c)})`).join(' ')} / 1)`;
 const ACES_C = `color(from color(from ${HT_B} srgb-linear ${matTpl(ACES_OUT)}) srgb-linear calc(clamp(0, r, 1) * ${H_VAR}) calc(clamp(0, g, 1) * ${H_VAR}) calc(clamp(0, b, 1) * ${H_VAR}) / 1)`;
 
 // Shared alpha=1 log-scale helper (0 Firefox uint8 alpha quantization! Reused identically by pbr-neutral, bt2390, inv-pbr!)
-const logRgb = (src) => `color(from ${src} srgb-linear calc(log(max(1e-30, r))) calc(log(max(1e-30, g))) calc(log(max(1e-30, b))) / 1)`;
-const scaleByLog = (src, logSrc, chs = 'r r r') => `color(from color-mix(in srgb-linear, ${logRgb(src)}, color(from ${logSrc} srgb-linear ${chs} / 1)) srgb-linear calc(exp(2 * r)) calc(exp(2 * g)) calc(exp(2 * b)) / 1)`;
+const scaleByLog = (src, logSrc, chs = 'r r r') => `color(from color-mix(in srgb-linear, color(from ${src} srgb-linear var(--gamut--ht-lg, 0)), color(from ${logSrc} srgb-linear ${chs} / 1)) srgb-linear var(--gamut--ht-ex, 0))`;
 
 // 3. Khronos PBR Neutral (shared alpha=1 log-scale FMA -> 0 Firefox alpha quantization, 0 PBR_CA!)
 const PBR_KS = `max(0, .8 * ${H_VAR} - .04)`;
 const PBR_OFF = `color(from color(from ${HT_A} srgb-linear min(r, g, b, .08) 0 0 / 1) srgb-linear calc(6.25 * r * r - r) calc(6.25 * r * r - r) calc(6.25 * r * r - r) / 1)`;
-const PBR_B = `color(from color-mix(in srgb-linear, ${HT_A}, ${PBR_OFF}) srgb-linear calc(2 * r) calc(2 * g) calc(2 * b) / 1)`;
+const PBR_B = `color(from color-mix(in srgb-linear, ${HT_A}, ${PBR_OFF}) srgb-linear var(--gamut--ht-x2, 0))`;
 const PBR_P = `color(from color(from color(from ${HT_B} srgb-linear max(r, g, b) calc(${PBR_KS}) calc(${H_VAR}) / 1) srgb-linear r calc(min(r, g) + (b - g) - (b - g) * (b - g) / max(1e-7, max(r, g) + b - 2 * g)) 0 / 1) srgb-linear calc(log(max(1e-30, (g / max(1e-7, r)) / (.15 * max(0, r - g) + 1)))) calc(g * (1 - 1 / (.15 * max(0, r - g) + 1))) 0 / 1)`;
-const PBR_C = `color(from color-mix(in srgb-linear, ${scaleByLog(HT_B, HT_P)}, color(from ${HT_P} srgb-linear g g g / 1)) srgb-linear calc(2 * r) calc(2 * g) calc(2 * b) / 1)`;
+const PBR_C = `color(from color-mix(in srgb-linear, ${scaleByLog(HT_B, HT_P)}, color(from ${HT_P} srgb-linear g g g / 1)) srgb-linear var(--gamut--ht-x2, 0))`;
 
 // 4. ITU-R BT.2390-11 3-Channel Luminance-Preserving PQ Hermite EETF (0 extra pow()! alpha=1 log-scale -> 0 Firefox alpha cliff!)
 const HT_AO = 'var(--gamut--ht-ao)';
@@ -308,7 +313,7 @@ const BT_PQ_IN = `color(from ${HT_AO} xyz-d65 calc(203 * y) calc(203 * ${H_VAR})
 const BT_EETF = applyEetf(`color(from ${BT_PQ_IN} xyz-d65 var(--gamut--pq-e))`);
 const BT_YOUT = `color(from color(from ${BT_EETF} xyz-d65 var(--gamut--pq-d1)) xyz-d65 var(--gamut--pq-d2))`;
 const BT_YMIX = `color-mix(in xyz-d65, color(from ${BT_YOUT} xyz-d65 x none none / 1), color(from ${HT_AO} xyz-d65 none y none / 1))`;
-const BT_B = `color(from color(from ${BT_YMIX} xyz-d65 calc(log(max(1e-30, clamp(0, x / max(1e-10, y), 1)))) 0 0 / 1) xyz-d65 calc(.950463 * x) x calc(1.08894 * x) / 1)`;
+const BT_B = `color(from color(from ${BT_YMIX} xyz-d65 calc(log(max(1e-30, clamp(0, x / max(1e-10, y), 1)))) 0 0 / 1) xyz-d65 calc(.95046 * x) x calc(1.0889 * x) / 1)`;
 const BT_C = scaleByLog(HT_A, HT_B, 'g g g');
 
 // 5. Dolby Vision ICtCp Constant-Hue HDR Tone Mapper (0 extra pow()! alpha=1 log-space chroma scale -> 0 Firefox alpha cliff!)
@@ -319,30 +324,31 @@ const IC_EETF = applyEetf(`color-mix(in xyz-d65, color(from ${HT_B} xyz-d65 x no
 const IC_SC_IN = `color-mix(in xyz-d65, color(from ${IC_EETF} xyz-d65 x y none / 1), color(from ${HT_B} xyz-d65 none none x / 1))`;
 const IC_SC_EXPR = 'min(1, x / max(1e-6, z)) * (1 - y * y)';
 const IC_P = `color(from ${IC_SC_IN} xyz-d65 x calc(log(max(1e-30, ${IC_SC_EXPR}))) calc(${IC_SC_EXPR}) / 1)`;
-const IC_LM = `color-mix(in xyz-d65, color(from ${HT_B} xyz-d65 none calc(log(y + 5)) calc(log(z + 5)) / 1), color(from ${HT_P} xyz-d65 none y y / 1))`;
+const IC_LM = `color-mix(in xyz-d65, color(from ${HT_B} xyz-d65 none calc(log(max(1, y + 5))) calc(log(max(1, z + 5))) / 1), color(from ${HT_P} xyz-d65 none y y / 1))`;
 const IC_SC_C = `color-mix(in xyz-d65, color(from ${IC_LM} xyz-d65 none calc(exp(2 * y)) calc(exp(2 * z)) / 1), color(from ${HT_P} xyz-d65 none calc(-5 * z) calc(-5 * z) / 1))`;
 const IC_IPT_OUT = `color(from color-mix(in xyz-d65, color(from ${HT_P} xyz-d65 x none none / 1), ${IC_SC_C}) xyz-d65 x calc(2 * y) calc(2 * z) / 1)`;
 const IC_XYZ_OUT = `color(from color(from color(from color(from ${IC_IPT_OUT} xyz-d65 ${matTpl(IC_IPT_TO_LMS, 'xyz')}) xyz-d65 var(--gamut--pq-d1)) xyz-d65 var(--gamut--pq-d2)) xyz-d65 ${matTpl(IC_LMS_TO_XYZ, 'xyz')})`;
-const IC_C = applyInM(IC_XYZ_OUT);
+const IC_C_CLS = `var(--gamut--ht-icm, ${idInFor('var(--gamut--ht-ix)')})`;
+const IC_C_FN = `if(style(${HT_TS}: srgb): ${idInFor(IC_XYZ_OUT)}; else: ${applyInM(IC_XYZ_OUT, 'var(--gamut--ht-tg)')})`;
 
 // 6. Exact Closed-Form Inverse Khronos PBR Neutral (shared alpha=1 log-scale FMA -> 0 INV_M, 0 INV_CA, 0 Firefox alpha cliff!)
 const HT_Y = 'var(--gamut--ht-y)';
 const INV_Y = `color(from color(from color(from ${HT_A} srgb-linear max(r, g, b) calc(${H_VAR}) 0 / 1) srgb-linear r calc(min(g, min(r, .76) - .24 + .0576 / max(1e-6, 1 - max(r, .76)))) 0 / 1) srgb-linear calc(log(max(1e-30, g * (1 + .15 * max(0, g - r)) / max(1e-7, r)))) calc(-.15 * g * max(0, g - r)) 0 / 1)`;
 const INV_B = `color(from color-mix(in srgb-linear, ${scaleByLog(HT_A, HT_Y)}, color(from ${HT_Y} srgb-linear g g g / 1)) srgb-linear max(0, 2 * r) max(0, 2 * g) max(0, 2 * b) / 1)`;
 const INV_OFF = `color(from color(from ${HT_B} srgb-linear clamp(0, min(r, g, b), .04) 0 0 / 1) srgb-linear calc(.4 * sqrt(r) - r) calc(.4 * sqrt(r) - r) calc(.4 * sqrt(r) - r) / 1)`;
-const INV_C = `color(from color-mix(in srgb-linear, ${HT_B}, ${INV_OFF}) srgb-linear calc(2 * r) calc(2 * g) calc(2 * b) / 1)`;
+const INV_C = `color(from color-mix(in srgb-linear, ${HT_B}, ${INV_OFF}) srgb-linear var(--gamut--ht-x2, 0))`;
 
 const METHOD_BODIES = {
   agx: { b: AGX_B, c: AGX_C },
   aces: { b: ACES_B, c: ACES_C },
   'pbr-neutral': { b: PBR_B, p: PBR_P, c: PBR_C },
   bt2390: { b: BT_B, c: BT_C },
-  ictcp: { b: IC_B, p: IC_P, c: IC_C },
+  ictcp: { b: IC_B, p: IC_P, ix: IC_XYZ_OUT, icm: applyInM('var(--gamut--ht-ix)'), c: IC_C_CLS },
   'inv-pbr': { y: INV_Y, b: INV_B, c: INV_C },
 };
 const methodDecls = (m) => Object.entries(METHOD_BODIES[m]).map(([k, expr]) => ({ name: `--gamut--ht-${k}`, expr }));
 
-const outExprFor = (inVar) => `color(from color-mix(in srgb-linear, ${applyOutM(HT_C)}, color(from ${inVar} srgb-linear none none none / calc(.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
+const outExprFor = (inVar, tg = TG_CLS) => `color(from color-mix(in srgb-linear, ${applyOutM(HT_C, tg)}, color(from ${inVar} srgb-linear none none none / calc(.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))`;
 
 export function hdrTonePart({ sharedGuard = false } = {}) {
   const targetCls = { srgb: '.hdr-target-srgb', 'display-p3': '.hdr-target-p3', rec2020: '.hdr-target-rec2020' };
@@ -354,8 +360,6 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
    --gamut-pq-master (mastering peak cd/m² for bt2390/ictcp, default 10000), --gamut-method (agx|bt2390|pbr-neutral|aces|ictcp|inv-pbr or .gamut-hdr-<m>),
    --gamut-target (srgb|display-p3|rec2020, same-element or inherited, or .gamut-hdr-target-<t>). Out: --gamut-out (unbounded srgb-linear with preserved alpha). */`,
     registers: [
-      { name: GMA_TARGET_PROP, syntax: GMA_TARGET_ENUM, initial: 'srgb', pin: true, fnEval: false },
-      colorReg('--gamut--ht-tg'),
       colorReg('--gamut--ht-a'),
       colorReg('--gamut--ht-b'),
       colorReg('--gamut--ht-c'),
@@ -364,7 +368,7 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
       {
         selector: '.hdr-tone',
         decls: [
-          { name: GMA_TARGET_PROP, expr: 'var(--gamut-target)' },
+          { name: HT_TS, expr: 'var(--gamut-target)' },
           { name: '--gamut--pq-m2', expr: '2523 / 32' },
           { name: '--gamut--pq-im2', expr: '32 / 2523' },
           { name: '--gamut--pq-yw', expr: '203' },
@@ -372,36 +376,21 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
           ...SHARED_BASE_TPLS,
           { name: '--gamut--ht-dr', expr: '1' },
           { name: '--gamut--ht-h', expr: H_EXPR },
-          { name: '--gamut--ht-tge', expr: TG_EXPR },
+          { name: '--gamut--ht-tge', expr: tgExprFor(HT_TS) },
           { name: '--gamut--ht-ai', expr: applyInM(inVar) },
           { name: '--gamut--ht-ao0', expr: applyOutM(HT_A) },
-          { name: '--gamut--ht-o0', expr: outExprFor(inVar) },
-          { name: '--gamut--ht-is', expr: idInFor(inVar) },
-          { name: '--gamut--ht-os', expr: idOutFor(inVar) },
-          { name: '--gamut--ht-tg', expr: 'var(--gamut--ht-tge)' },
-          { name: '--gamut--ht-a', expr: 'var(--gamut--ht-ai)' },
-          { name: '--gamut--ht-ao', expr: 'var(--gamut--ht-ao0)' },
+          { name: '--gamut--ht-oc', expr: applyOutM(HT_C) },
+          { name: '--gamut--ht-a', expr: `var(--gamut--ht-ai, ${idInFor(inVar)})` },
+          { name: '--gamut--ht-ao', expr: `var(--gamut--ht-ao0, ${HT_A})` },
           { name: '--gamut--ht-agb', expr: AGX_B },
           { name: '--gamut--ht-agc', expr: AGX_C },
           { name: '--gamut--ht-b', expr: 'var(--gamut--ht-agb)' },
           { name: '--gamut--ht-c', expr: 'var(--gamut--ht-agc)' },
-          { name: '--gamut-out', expr: 'var(--gamut--ht-o0)' },
+          { name: '--gamut-out', expr: `color(from color-mix(in srgb-linear, var(--gamut--ht-oc, color(from ${HT_C} srgb-linear r g b / none)), color(from var(--gamut-in, black) srgb-linear none none none / calc(.5 + alpha / 2))) srgb-linear r g b / calc(2 * alpha - 1))` },
         ],
       },
     ],
     blocks: [
-      {
-        at: IF_SUPPORTS,
-        rules: [{
-          selector: '.hdr-tone',
-          decls: [
-            { name: '--gamut--ht-tg', expr: `if(style(${GMA_TARGET_PROP}: srgb): color(srgb-linear none none none / .2); else: var(--gamut--ht-tge))` },
-            { name: '--gamut--ht-a', expr: `if(style(${GMA_TARGET_PROP}: srgb): var(--gamut--ht-is); else: var(--gamut--ht-ai))` },
-            { name: '--gamut--ht-ao', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${HT_A}; else: var(--gamut--ht-ao0))` },
-            { name: '--gamut-out', expr: `if(style(${GMA_TARGET_PROP}: srgb): var(--gamut--ht-os); else: var(--gamut--ht-o0))` },
-          ],
-        }],
-      },
       {
         at: '@media (dynamic-range: high)',
         rules: [{ selector: '.hdr-tone', decls: [{ name: '--gamut--ht-dr', expr: '4' }] }],
@@ -412,17 +401,11 @@ export function hdrTonePart({ sharedGuard = false } = {}) {
       })),
       {
         selector: targetCls.srgb,
-        decls: [
-          { name: GMA_TARGET_PROP, expr: 'srgb' },
-          { name: '--gamut--ht-tg', expr: 'color(srgb-linear none none none / .2)' },
-          { name: '--gamut--ht-a', expr: 'var(--gamut--ht-is)' },
-          { name: '--gamut--ht-ao', expr: HT_A },
-          { name: '--gamut-out', expr: 'var(--gamut--ht-os)' },
-        ],
+        decls: [{ name: HT_TS, expr: 'initial' }],
       },
       ...HDR_TONE_TARGETS.filter((id) => id !== 'srgb').map((id) => ({
         selector: targetCls[id],
-        decls: [{ name: GMA_TARGET_PROP, expr: id }],
+        decls: [{ name: HT_TS, expr: id }],
       })),
       {
         selector: '.hdr-agx',
@@ -471,7 +454,7 @@ export function hdrToneDirectFunction(pool) {
     ['aces', ACES_C],
     ['pbr-neutral', PBR_C],
     ['bt2390', BT_C],
-    ['ictcp', IC_C],
+    ['ictcp', IC_C_FN],
     ['inv-pbr', INV_C],
   ], 'agx');
 
@@ -487,19 +470,19 @@ export function hdrToneDirectFunction(pool) {
     ],
     steps: [
       {
-        name: GMA_TARGET_PROP,
+        name: HT_TS,
         expr: selectIf('--gamut-target', HDR_TONE_TARGETS.map((id) => [id, id]), 'srgb'),
       },
       { name: '--gamut--pq-m2', expr: '2523 / 32' },
       { name: '--gamut--pq-im2', expr: '32 / 2523' },
       { name: '--gamut--pq-yw', expr: '203' },
       ...SHARED_PQ_DECLS,
-      { name: '--gamut--ht-tg', expr: `if(style(${GMA_TARGET_PROP}: srgb): color(srgb-linear none none none / .2); else: ${TG_EXPR})` },
+      { name: '--gamut--ht-tg', expr: `if(style(${HT_TS}: srgb): color(srgb-linear none none none / .2); else: ${tgExprFor(HT_TS)})` },
       ...SHARED_BASE_TPLS,
       { name: '--gamut--ht-dr', expr: '1' },
       { name: '--gamut--ht-h', expr: H_EXPR },
-      { name: '--gamut--ht-a', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${idInFor(inVar)}; else: ${applyInM(inVar)})` },
-      { name: '--gamut--ht-ao', expr: `if(style(${GMA_TARGET_PROP}: srgb): ${HT_A}; else: ${applyOutM(HT_A)})` },
+      { name: '--gamut--ht-a', expr: `if(style(${HT_TS}: srgb): ${idInFor(inVar)}; else: ${applyInM(inVar, 'var(--gamut--ht-tg)')})` },
+      { name: '--gamut--ht-ao', expr: `if(style(${HT_TS}: srgb): ${HT_A}; else: ${applyOutM(HT_A, 'var(--gamut--ht-tg)')})` },
       { name: '--gamut--ht-y', expr: yExpr },
       { name: '--gamut--ht-b', expr: bExpr },
       { name: '--gamut--ht-p', expr: pExpr },
@@ -508,6 +491,6 @@ export function hdrToneDirectFunction(pool) {
     media: [
       { cond: '(dynamic-range: high)', steps: [{ name: '--gamut--ht-dr', expr: '4' }] },
     ],
-    outExpr: `if(style(${GMA_TARGET_PROP}: srgb): ${idOutFor(inVar)}; else: ${outExprFor(inVar)})`,
+    outExpr: `if(style(${HT_TS}: srgb): ${idOutFor(inVar)}; else: ${outExprFor(inVar, 'var(--gamut--ht-tg)')})`,
   }, pool);
 }

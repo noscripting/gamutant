@@ -129,17 +129,17 @@ export function crispPart({ selector = '.crisp' } = {}) {
   const cSafe = `max(1e-5,${C})`;
   const fHk = `clamp(.12,.48 + .34*abs(a/${cSafe}) - .36*(b/${cSafe}),1)`;
   const dLhk = `(.22*${amt}*pow(${C},1.25)*${fHk})`;
-  // Optional --gamut-bg packed into carrier alpha: 0.01 when transparent/omitted, 0.02 + 0.97*L_bg when opaque.
-  const bgCar = `oklab(from var(--gamut-bg,transparent) none none none/calc(.01 + alpha*(.01 + .97*l)))`;
-  const inLab = `oklab(from var(--gamut-in,#ef4444) l a b/none)`;
-  const joined = `color-mix(in oklab,${inLab},${bgCar})`;
-  const bgOn = 'max(0,sign(alpha - .015))';
-  const lBg = 'clamp(0,(alpha - .02)/.97,1)';
-  const dL = `(l - ${lBg})`;
+  // Compute dL, sign direction, and near-bg magnitude in float32 oklab channels first (immune to Firefox's 8-bit
+  // color-mix() alpha quantization), then pack signed nearBg into carrier alpha centered at 0.6 (= 153/255 exact).
+  const bgPair = `color-mix(in oklab,oklab(from var(--gamut-in,#ef4444) l none none/1),oklab(from var(--gamut-bg,transparent) none calc(l + 0) calc(alpha + 0)/1))`;
+  const dL = '(l - a)';
   const dir = `(2*max(0,sign(${dL} + 1e-6)) - 1)`;
-  const nearBg = `(${bgOn}*max(0,.35 - abs(${dL})))`;
-  const dLsc = `(${dir}*.45*${amt}*${C}*${nearBg})`;
-  const cMul = `(1 + .08*${amt}*${nearBg})`;
+  const scCar = `oklab(from ${bgPair} none none none/calc(.6 + ${dir}*max(0,sign(b))*max(0,.35 - abs(${dL}))))`;
+  const inLab = `oklab(from var(--gamut-in,#ef4444) l a b/none)`;
+  const joined = `color-mix(in oklab,${inLab},${scCar})`;
+  const sNear = '(alpha - .6)';
+  const dLsc = `(.45*${amt}*${C}*${sNear})`;
+  const cMul = `(1 + .08*${amt}*abs(${sNear}))`;
   const crispOk = `oklab(from ${joined} clamp(0,l - ${dLhk} + ${dLsc},1) calc(a*${cMul}) calc(b*${cMul})/1)`;
   // Preserve input alpha via 1 none-alpha carrier mix (keeping alpha > 0 safe when alpha = 0 -> transparent).
   const outExpr = `color-mix(in oklab,oklab(from ${crispOk} l a b/none),oklab(from var(--gamut-in,#ef4444) none none none/alpha))`;

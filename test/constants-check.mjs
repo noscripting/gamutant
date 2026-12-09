@@ -217,6 +217,9 @@ for (let i = 0; i < 31; i++) {
   cieRows.push([`CIE 31-band D65 metamer null-space at ${400 + 10 * i} nm`, [SPECTRAL_31_METAMERS[0][i], SPECTRAL_31_METAMERS[1][i], SPECTRAL_31_METAMERS[2][i]]]);
 }
 for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) REF.push([`Bradford LMS->sRGB-linear, row ${i + 1}`, r]);
+// CSS Color 4 exact rational XYZ-D65->sRGB-linear numerator rows (denominators 7918, 878810, 12673 in extract.mjs)
+const SRGB_RAT_DEN = [7918, 878810, 12673];
+X2S_M.forEach((r, i) => REF.push([`CSS Color 4 XYZ->sRGB-linear x ${SRGB_RAT_DEN[i]}, row ${i + 1}`, r.map((x) => Math.round(x * SRGB_RAT_DEN[i]))]));
 // the rows: three products, each a number times a variable (a channel name or a var()), not a call
 const N = String.raw`(-?\d*\.?\d+(?:e-?\d+)?)`, V = String.raw`([a-z]\w*(?![\w(])|var\(--[\w-]+\))`;
 const ROW = new RegExp(`${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V}`, 'g');

@@ -6,7 +6,7 @@
 // gives with that declaration left out, each first in a list of its own (a part may read its position).
 // Usage: node test/invalid-check.mjs   (SHEET= for another sheet, ENGINES= to pick)
 import { readFileSync } from 'node:fs';
-import { pick, open } from './engines.mjs';
+import { pick, open, runEngines } from './engines.mjs';
 import { REGISTRY } from '../src/registry.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const css = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/all.css', import.meta.url), 'utf8'));
@@ -119,36 +119,82 @@ const FN_CASES = [
   ['--gamut-cam16-fit(foo)', 'parent'],
   ['--gamut-lut-filmic(foo)', 'parent'],
 ];
+// All-58-parts currentColor non-crash & valid-resolution sweep (guards against Chrome currentColor renderer crashes).
+const CC_COLOR_IN = new Set([
+  '--gamut-in', '--gamut-bg', '--gamut-fg', '--gamut-1', '--gamut-light',
+  '--gamut-de-a', '--gamut-equal-a', '--gamut-gradient-from', '--gamut-brand',
+  '--gamut-seed', '--gamut-c1',
+]);
+const PART_META = new Map();
+for (const [p, bad] of CASES) {
+  if (!PART_META.has(p)) PART_META.set(p, { bad, prop: out(p) });
+}
+for (const [p, bad, prop] of KW_EXTRA) {
+  if (!PART_META.has(p)) PART_META.set(p, { bad, prop });
+}
+const CC_CASES = REGISTRY.map(({ part }) => {
+  const { bad, prop } = PART_META.get(part);
+  const firstProp = bad.split(';')[0].split(':')[0].trim();
+  const baseStyle = CC_COLOR_IN.has(firstProp)
+    ? `${bad.replace(/\bfoo\b/, 'currentColor')}; --gamut-in: currentColor`
+    : '--gamut-in: currentColor';
+  // Force full color resolution through a real painted property on color-output parts (catches Chrome currentColor resolver crashes).
+  const isColorOut = !prop.startsWith('child:') && prop !== '--gamut-pq-out' && prop !== '--gamut-in-gamut' && prop !== '--gamut-gradient-stops';
+  const style = isColorOut ? `${baseStyle}; background-color: var(${prop})` : baseStyle;
+  return [part, style, prop, isColorOut];
+});
+
 const liKid = (p) => (p === 'color-extract' ? '<b class="gamut-color-extract-read gamut-extract-oklch"></b>' : '<b></b>');
 const html = `<div style="color: teal; --gamut-out: teal; --gamut-text: teal; --gamut-fg-out: teal; --gamut-pq-out: 99"><b></b>${
   ALL.map(([p, bad, want]) => `<i class="gamut-${p}" style="${bad}"></i><i class="gamut-${p}" style="${want === P || want === T ? bad : want}"></i>`).join('')
 }${KEYED.map(([p, a, b]) => `<ul><li class="gamut-${p}" style="${a}">${liKid(p)}</li></ul><ul><li class="gamut-${p}" style="${b}">${liKid(p)}</li></ul>`).join('')
-}${FN_CASES.map(([expr, ref]) => `<span style="color: ${expr}"></span><span style="color: ${ref === 'parent' ? 'inherit' : ref}"></span>`).join('')}</div>`;
+}${FN_CASES.map(([expr, ref]) => `<span style="color: ${expr}"></span><span style="color: ${ref === 'parent' ? 'inherit' : ref}"></span>`).join('')}</div>`
+  + `<section id="cc-sweep" style="color: #2563eb; --gamut-out: #0f766e; --gamut-text: #0f766e; --gamut-fg-out: #0f766e; --gamut-pq-out: 99">${
+    CC_CASES.map(([p, st]) => `<em class="gamut-${p}" style="${st}">${liKid(p)}</em>`).join('')
+  }</section>`;
+
+const allProps = ALL.map(([p]) => out(p));
+const keyProps = KEYED.map(([, , , prop]) => prop);
+const ccProps = CC_CASES.map(([, , prop, isColorOut]) => [prop, isColorOut]);
+
+const results = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) => {
+  const { browser, page } = await open(e);
+  try {
+    await page.setContent(`<style>${css}</style>${html}`);
+    const v = await page.evaluate(([props, kprops, cprops]) => {
+      const els = [...document.querySelectorAll('i')], b = getComputedStyle(document.querySelector('b'));
+      const readK = (el, prop) => {
+        if (prop.startsWith('child:')) return getComputedStyle(el.firstElementChild).getPropertyValue(prop.slice(6)).trim();
+        return getComputedStyle(el).getPropertyValue(prop).trim();
+      };
+      const parentMap = {
+        '--gamut-out': b.getPropertyValue('--gamut-out').trim(),
+        '--gamut-text': b.getPropertyValue('--gamut-text').trim(),
+        '--gamut-fg-out': b.getPropertyValue('--gamut-fg-out').trim(),
+        '--gamut-pq-out': b.getPropertyValue('--gamut-pq-out').trim(),
+      };
+      const spans = [...document.querySelectorAll('span')].map((s) => getComputedStyle(s).color);
+      const cc = [...document.querySelectorAll('#cc-sweep > em')].map((x, i) => [
+        readK(x, cprops[i][0]),
+        cprops[i][1] ? getComputedStyle(x).backgroundColor : 'n/a',
+      ]);
+      return {
+        parentMap,
+        got: els.map((x, i) => getComputedStyle(x).getPropertyValue(props[i >> 1]).trim()),
+        keyed: [...document.querySelectorAll('li')].map((x, i) => readK(x, kprops[i >> 1])),
+        fns: spans,
+        cc,
+        hasFn: CSS.supports('color: if(style(--a: b): red)'),
+      };
+    }, [allProps, keyProps, ccProps]);
+    return { name: e[0], v };
+  } finally {
+    await browser.close();
+  }
+});
+
 let fail = 0;
-for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) { const { browser, page } = await open(e);
-  await page.setContent(`<style>${css}</style>${html}`);
-  const v = await page.evaluate(([props, kprops]) => {
-    const els = [...document.querySelectorAll('i')], b = getComputedStyle(document.querySelector('b'));
-    const readK = (el, prop) => {
-      if (prop.startsWith('child:')) return getComputedStyle(el.firstElementChild).getPropertyValue(prop.slice(6)).trim();
-      return getComputedStyle(el).getPropertyValue(prop).trim();
-    };
-    const parentMap = {
-      '--gamut-out': b.getPropertyValue('--gamut-out').trim(),
-      '--gamut-text': b.getPropertyValue('--gamut-text').trim(),
-      '--gamut-fg-out': b.getPropertyValue('--gamut-fg-out').trim(),
-      '--gamut-pq-out': b.getPropertyValue('--gamut-pq-out').trim(),
-    };
-    const spans = [...document.querySelectorAll('span')].map((s) => getComputedStyle(s).color);
-    return {
-      parentMap,
-      got: els.map((x, i) => getComputedStyle(x).getPropertyValue(props[i >> 1]).trim()),
-      keyed: [...document.querySelectorAll('li')].map((x, i) => readK(x, kprops[i >> 1])),
-      fns: spans,
-      hasFn: CSS.supports('color: if(style(--a: b): red)'),
-    };
-  }, [ALL.map(([p]) => out(p)), KEYED.map(([, , , prop]) => prop)]);
-  await browser.close();
+for (const { name, v } of results) {
   const bad = ALL.flatMap(([p, s, want, x], k) => { const got = v.got[2 * k], ref = v.got[2 * k + 1];
     const clear = (val) => /^(transparent|rgba\(0, 0, 0, 0\))$|\/ 0\)$/.test(val);
     const parent = v.parentMap[out(p)];
@@ -156,14 +202,22 @@ for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) { const { browser, page }
     const ok = want === P ? got === parent : want === T ? clear(got) : got === ref && ref !== parent && !clear(ref);
     return ok ? [] : [`.gamut-${p} {${s.split('; ').find((d) => d.includes(x))}}: ${got}, want ${want === P ? `the parent's ${parent}` : want === T ? 'transparent' : `${ref} (${want})`}`]; });
   if (bad.length) fail++;
-  console.log(`${bad.length ? 'FAIL' : 'PASS'} ${e[0]}: ${ALL.length - bad.length} of ${ALL.length} unreadable inputs (${CASES.length}, each as ${VALUES.join(', ')}) give what FL5 says${bad.length ? `\n  ${bad.join('\n  ')}` : ''}`);
+  console.log(`${bad.length ? 'FAIL' : 'PASS'} ${name}: ${ALL.length - bad.length} of ${ALL.length} unreadable inputs (${CASES.length}, each as ${VALUES.join(', ')}) give what FL5 says${bad.length ? `\n  ${bad.join('\n  ')}` : ''}`);
   const kbad = KEYED.map(([p, a], k) => (v.keyed[2 * k] === v.keyed[2 * k + 1] ? null : `.gamut-${p} {${a}}: ${v.keyed[2 * k]}, left out ${v.keyed[2 * k + 1]}`)).filter(Boolean);
   if (kbad.length) fail++;
-  console.log(`${kbad.length ? 'FAIL' : 'PASS'} ${e[0]}: ${KEYED.length - kbad.length} of ${KEYED.length} inputs set to a CSS-wide keyword (${KW.join(', ')}, all ${covered.size}/${REGISTRY.length} parts) give what the input left out gives${kbad.length ? `\n  ${kbad.join('\n  ')}` : ''}`);
+  console.log(`${kbad.length ? 'FAIL' : 'PASS'} ${name}: ${KEYED.length - kbad.length} of ${KEYED.length} inputs set to a CSS-wide keyword (${KW.join(', ')}, all ${covered.size}/${REGISTRY.length} parts) give what the input left out gives${kbad.length ? `\n  ${kbad.join('\n  ')}` : ''}`);
+  const cbad = CC_CASES.map(([p, st, prop, isColorOut], k) => {
+    const [val, bg] = v.cc[k];
+    const okVal = Boolean(val) && !/\bNaN\b/i.test(val) && !/\bInfinity\b/i.test(val);
+    const okBg = !isColorOut || (Boolean(bg) && !/\bNaN\b/i.test(bg) && !/\bInfinity\b/i.test(bg));
+    return okVal && okBg ? null : `.gamut-${p} (${prop}, ${st}): val=${val || '(empty)'}, bg=${bg || '(empty)'}`;
+  }).filter(Boolean);
+  if (cbad.length) fail++;
+  console.log(`${cbad.length ? 'FAIL' : 'PASS'} ${name}: ${CC_CASES.length - cbad.length} of ${CC_CASES.length} parts resolve currentColor cleanly without crash or NaN${cbad.length ? `\n  ${cbad.join('\n  ')}` : ''}`);
   if (v.hasFn) {
     const fbad = FN_CASES.map(([expr, ref], k) => (v.fns[2 * k] === v.fns[2 * k + 1] ? null : `${expr}: ${v.fns[2 * k]}, want ${v.fns[2 * k + 1]} (${ref})`)).filter(Boolean);
     if (fbad.length) fail++;
-    console.log(`${fbad.length ? 'FAIL' : 'PASS'} ${e[0]}: ${FN_CASES.length - fbad.length} of ${FN_CASES.length} @function FL5 unreadable-arg cases match${fbad.length ? `\n  ${fbad.join('\n  ')}` : ''}`);
+    console.log(`${fbad.length ? 'FAIL' : 'PASS'} ${name}: ${FN_CASES.length - fbad.length} of ${FN_CASES.length} @function FL5 unreadable-arg cases match${fbad.length ? `\n  ${fbad.join('\n  ')}` : ''}`);
   }
 }
 process.exit(fail ? 1 : 0);

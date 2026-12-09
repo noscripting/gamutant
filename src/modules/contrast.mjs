@@ -24,33 +24,29 @@ function contrastColorSpec() {
   const zero = (x) => `color(from ${x} srgb var(--gamut--cc-z))`;
   const ly = 'calc(max(0, y) + 0.05)';
   const over = (top) => `color-mix(in srgb, ${top}, color-mix(in srgb, ${v('b')}, color(from ${top} srgb var(--gamut--cc-i))))`;
-  // Share bank-'t' <number> validator (--gamut--rt-ratio, initial 0) with .readable-text:
-  // frees the 4th <color> slot for pinned `p` (0 extra @property, 0 log(), 7x fewer winner evaluations).
-  const tm = 'max(0, sign(var(--gamut--rt-ratio)))';
-  const crT = 'max(1, var(--gamut--rt-ratio) - 1)';
+  // Validate --gamut-ratio in a pooled <color> register (0 extra @property; eliminates --gamut--tn0 <number> slot).
   const ge = (a, b) => `clamp(0, sign(${a} - (${b})) + 1, 1)`;
-  const W = ge('max(1.05, y) / max(0.05, min(1.05, y))', `min(20 * y, ${crT} + 9999 * (1 - ${tm}))`);
-  const regs = ['b', 'd1', 'd2', 'p'];
+  const lbRt = `color-mix(in xyz-d65, ${v('lb')}, color(from ${v('rt')} xyz-d65 x none none / none))`;
+  const W = ge('max(1.05, y) / max(0.05, min(1.05, y))', 'min(20 * y, max(1, x - 1) + 9999 * (1 - sign(x)))');
+  const regs = ['b', 'd1', 'd2', 'd3', 'p', 'rt'];
   const crMix = (k) => `color-mix(in xyz-d65, color(from ${over(T(k))} xyz-d65 var(--gamut--cc-ly)), ${v('lb')})`;
-  const pack3 = (k0) => `color-mix(in xyz-d65, color-mix(in xyz-d65, color(from ${crMix(k0)} xyz-d65 var(--gamut--cc-r0)), color(from ${crMix(k0 + 1)} xyz-d65 var(--gamut--cc-r1))), color(from ${crMix(k0 + 2)} xyz-d65 var(--gamut--cc-r2)))`;
-  const wbExpr = `color(from color(from ${v('lb')} xyz-d65 none none none / calc(${W})) srgb alpha alpha alpha / 1)`;
-  // Max of all 6 ratios in 1 hop from pinned d1/d2; threshold th = target (if tm=1) or max*(1 - 1e-5) (if tm=0).
-  const m12 = `color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 max(x, y, z) none 0 / 1), color(from ${v('d2')} xyz-d65 none max(x, y, z) 0 / 1))`;
-  const thExpr = `color(from ${m12} xyz-d65 none none calc(max(x, y) + ${tm} * (${crT} - max(x, y)) - (1 - ${tm}) * 1e-5 * max(x, y)) / none)`;
-  // Pack 6 pass bits into 3 exact 2-bit xyz-d65 channels: x = p1 + 2*p2, y = p3 + 2*p4, z = p5 + 2*p6 (0 sequential chain!).
+  const pack2 = (k0) => `color-mix(in xyz-d65, color(from ${crMix(k0)} xyz-d65 var(--gamut--cc-r0)), color(from ${crMix(k0 + 1)} xyz-d65 var(--gamut--cc-r1)))`;
+  const wbExpr = `color(from color(from ${lbRt} xyz-d65 none none none / calc(${W})) srgb alpha alpha alpha / 1)`;
+  // Max of all 6 ratios across uniform 2-ary d1/d2/d3; threshold th = target (if y>0) or max*(1 - 1e-5) (if y=0).
+  const m12 = `color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 max(x, y) none 0 / 1), color(from ${v('d2')} xyz-d65 none max(x, y) 0 / 1))`;
+  const m123 = `color(from color-mix(in xyz-d65, ${m12}, color(from ${v('d3')} xyz-d65 none none calc(2 * max(x, y)) / 1)) xyz-d65 max(x, y, z) none 0 / 1)`;
+  const thExpr = `color(from color-mix(in xyz-d65, ${m123}, color(from ${v('rt')} xyz-d65 none x 0 / 1)) xyz-d65 none none calc(x + sign(y) * (max(1, y - 1) - x) - (1 - sign(y)) * 1e-5 * x) / none)`;
+  // Pack 6 pass bits into 3 exact 2-bit xyz-d65 channels: x = p1 + 2*p2, y = p3 + 2*p4, z = p5 + 2*p6 (3 uniform hops!).
   const thRef = 'var(--gamut--cc-th, black)';
-  const g12 = `color(from color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 x y none / none), ${thRef}) xyz-d65 var(--gamut--cc-pb) none 0 / 1)`;
-  const c34 = `color-mix(in xyz-d65, color-mix(in xyz-d65, color(from ${v('d1')} xyz-d65 z none 0 / 1), color(from ${v('d2')} xyz-d65 none x 0 / 1)), color(from ${thRef} xyz-d65 none none calc(2 * z) / 1))`;
-  const g34 = `color(from ${c34} xyz-d65 none var(--gamut--cc-pb) 0 / 1)`;
-  const g56 = `color(from color-mix(in xyz-d65, color(from ${v('d2')} xyz-d65 y z none / none), ${thRef}) xyz-d65 none none calc(2 * var(--gamut--cc-pb)) / 1)`;
-  const pExpr = `color-mix(in xyz-d65, color-mix(in xyz-d65, ${g12}, ${g34}), ${g56})`;
+  const gPair = (d, dst) => `color(from color-mix(in xyz-d65, color(from ${v(d)} xyz-d65 x y none / none), ${thRef}) xyz-d65 ${dst})`;
+  const pExpr = `color-mix(in xyz-d65, color-mix(in xyz-d65, ${gPair('d1', 'var(--gamut--cc-pb) none 0 / 1')}, ${gPair('d2', 'none var(--gamut--cc-pb) 0 / 1')}), ${gPair('d3', 'none none calc(2 * var(--gamut--cc-pb)) / 1')})`;
   const winAlpha = [
     'mod(x, 2)',
-    'max(0, 1 - abs(x - 2))',
+    'calc(sign(x) - mod(x, 2))',
     'calc((1 - sign(x)) * mod(y, 2))',
-    'calc((1 - sign(x)) * max(0, 1 - abs(y - 2)))',
+    'calc((1 - sign(x)) * (sign(y) - mod(y, 2)))',
     'calc((1 - sign(x + y)) * mod(z, 2))',
-    'calc((1 - sign(x + y)) * max(0, 1 - abs(z - 2)))',
+    'calc((1 - sign(x + y)) * (sign(z) - mod(z, 2)))',
     'calc(1 - sign(x + y + z))',
   ];
   const leaf = (k) => `color(from color-mix(in srgb, ${T(k)}, color(from color(from ${v('p')} xyz-d65 0 0 0 / ${winAlpha[k - 1]}) srgb none none none / alpha)) srgb var(--gamut--cc-l))`;
@@ -64,19 +60,19 @@ function contrastColorSpec() {
     { name: '--gamut--cc-i', expr: 'none none none / calc(1 - alpha)' },
     { name: '--gamut--cc-r0', expr: `calc(${crExpr}) none 0 / 1` },
     { name: '--gamut--cc-r1', expr: `none calc(${crExpr}) 0 / 1` },
-    { name: '--gamut--cc-r2', expr: `none none calc(2 * ${crExpr}) / 1` },
     { name: '--gamut--cc-pb', expr: 'calc(clamp(0, sign(x - z) + 1, 1) + 2 * clamp(0, sign(y - z) + 1, 1))' },
     { name: '--gamut--cc-l', expr: 'r g b / calc(2 * alpha - 1)' },
     { name: '--gamut--cc-n', expr: 'r g b / calc(2 * alpha)' },
     { name: '--gamut--cc-fb', expr: fbExpr },
     { name: '--gamut--cc-bk', expr: 'var(--gamut--cc-fb, black)' },
-    { name: '--gamut--rt-ratio', expr: 'calc(max(0, var(--gamut-ratio)) + 1)' },
+    { name: '--gamut--cc-rt', expr: 'color(xyz-d65 calc(max(0, var(--gamut-ratio) + 0) + 1) 0 0 / 1)' },
     { name: '--gamut--cc-b', expr: `color(from color-mix(in srgb, ${zero('var(--gamut-bg, Canvas)')}, color-mix(in srgb, color(from Canvas srgb r g b / none), color(from var(--gamut-bg, Canvas) srgb var(--gamut--cc-i)))) srgb r g b / none)` },
     { name: '--gamut--cc-lb', expr: `color(from ${v('b')} xyz-d65 none ${ly} none / none)` },
     { name: '--gamut--cc-wb', expr: wbExpr },
     ...Array.from({ length: CC }, (_, i) => ({ name: `--gamut--cc-c${i + 1}`, expr: zero(t(i + 1)) })),
-    { name: '--gamut--cc-d1', expr: pack3(1) },
-    { name: '--gamut--cc-d2', expr: pack3(4) },
+    { name: '--gamut--cc-d1', expr: pack2(1) },
+    { name: '--gamut--cc-d2', expr: pack2(3) },
+    { name: '--gamut--cc-d3', expr: pack2(5) },
     { name: '--gamut--cc-th', expr: thExpr },
     { name: '--gamut--cc-p', expr: pExpr },
   ];
@@ -93,10 +89,7 @@ function contrastColorSpec() {
    base (in sRGB, as the page paints). Luminance as the browser converts to xyz-d65. */`,
     args: ['--gamut-bg', '--gamut-ratio none', ...Array.from({ length: CC }, (_, i) => `--gamut-try-${i + 1}`)],
     outProp: '--gamut-text',
-    registers: [
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0', pin: true },
-      ...regs.map((n) => ({ name: `--gamut--cc-${n}`, syntax: '<color>', initial: 'transparent', pin: true })),
-    ],
+    registers: regs.map((n) => ({ name: `--gamut--cc-${n}`, syntax: '<color>', initial: 'transparent', pin: true })),
     steps,
     outExpr: out,
   };
@@ -125,19 +118,22 @@ function readableTextSpec() {
   const quantBg = (inSpace) => `color(from var(--gamut--rt-bg) ${inSpace} var(--gamut--pm-va) / 1)`;
   const endQ = `color(from var(--gamut-readable-to, color(srgb -1000 0 0)) srgb var(--gamut--pm-va) / calc(1 - ${unsetEnd}))`;
   const seedQ = 'color(from var(--gamut-readable-from, var(--gamut--rt-bg)) srgb var(--gamut--pm-va) / 1)';
-  const ybColor = 'color(from var(--gamut--rt-bq) srgb-linear none none calc(var(--gamut--pm-vm) + 0.05) / 1)';
-  const yeColor = 'color(from var(--gamut--rt-eq) srgb-linear none calc((var(--gamut--pm-vm) + 0.05) * alpha + alpha - 1) none / 1)';
-  const ysColor = 'color(from var(--gamut--rt-sq) srgb-linear calc(var(--gamut--pm-vm) + 0.05) none none / 1)';
-  const triY = `color-mix(in srgb-linear, color-mix(in srgb-linear, ${yeColor}, ${ysColor}), ${ybColor})`;
-  const resolveEndY = `color(from ${triY} srgb-linear r calc(g + ${pos('0 - g')} * (0.05 + var(--gamut--rt-md) + var(--gamut--rt-br) * (${pos('r - b')} - var(--gamut--rt-md)) - g)) b / none)`;
-
-  const up = 'var(--gamut--rt-up0)';
-  const km = 'var(--gamut--rt-km)';
-  const tRaw = `calc((b * (${up} * ${km} + (1 - ${up}) / ${km}) - r) / (g - r + 1 - abs(sign(g - r))))`;
-  const seedPasses = `calc(${ge0('max(r, b) - var(--gamut--rt-k) * min(r, b)')})`;
-  const endBetter = `calc(${pos('max(g, b) * min(r, b) - max(r, b) * min(g, b)')})`;
-  const solveStage = `color(from ${resolveEndY} srgb-linear ${tRaw} ${seedPasses} ${endBetter} / calc(0.75 + 0.25 * sign(g - r)))`;
-  const rtT = `color(from ${solveStage} srgb-linear calc(sign(alpha - 0.75) * (1 - g) * clamp(0, r, b)) none none / none)`;
+  const ysC = 'color(from var(--gamut--rt-sq) srgb-linear calc(var(--gamut--pm-vm) + 0.05) none 0 / 1)';
+  const ybC = 'color(from var(--gamut--rt-bq) srgb-linear none calc(var(--gamut--pm-vm) + 0.05) 0 / 1)';
+  const yb2C = 'color(from var(--gamut--rt-bq) srgb-linear none none calc(2 * (var(--gamut--pm-vm) + 0.05)) / 1)';
+  const rvC = 'color(from var(--gamut--rt-rv) srgb-linear none none calc(2 * (r + 4.5 * (1 - sign(r)))) / 1)';
+  const ysYbRv = `color-mix(in srgb-linear, color-mix(in srgb-linear, ${ysC}, ${ybC}), ${rvC})`;
+  const kmExpr = 'max(1, b * var(--gamut--rt-m))';
+  const mdExpr = pos(`${MID_Y} - g`);
+  const brExpr = `(${ge0('min(1.05 / g, 20 * g) - b')} * ${pos('abs(r - g) - 1e-6')})`;
+  const autoEndY = `(0.05 + ${mdExpr} + ${brExpr} * (${pos('r - g')} - ${mdExpr}))`;
+  const seedFails = pos('b * min(r, g) - max(r, g)');
+  const p1Expr = `color(from ${ysYbRv} srgb-linear calc(${autoEndY}) calc((g * ${kmExpr} - r) * ${seedFails}) calc((g / ${kmExpr} - r) * ${seedFails}) / 1)`;
+  const yeC = 'color(from var(--gamut--rt-eq) srgb-linear calc((var(--gamut--pm-vm) + 0.05) * alpha + alpha - 1) none 0 / 1)';
+  const p1rC = 'color(from var(--gamut--rt-p1) srgb-linear none r 0 / 1)';
+  const yeRes = `color(from color-mix(in srgb-linear, ${yeC}, ${p1rC}) srgb-linear none calc(r + ${pos('0 - r')} * (g - r)) 0 / 1)`;
+  const dStage = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, ${ysC}, ${yeRes}), ${yb2C}) srgb-linear calc(${pos('max(g, b) * min(r, b) - max(r, b) * min(g, b)')} / (g - r + 1 - abs(sign(g - r)))) none none / 1)`;
+  const rtT = `color(from color-mix(in srgb-linear, ${dStage}, color(from var(--gamut--rt-p1) srgb-linear none g b / 1)) srgb-linear calc(sign(r) * clamp(0, r * (${pos('r')} * g + (1 - ${pos('r')}) * b), 1)) none none / none)`;
 
   // Zero-bit-pack srgb-linear affine interpolation: end_lin = eq over auto_wb, out = seed_lin + u * (end_lin - seed_lin),
   // scaling (r, g) and (b) by float32 channel u (immune to Firefox Q77 color-mix alpha quantization).
@@ -152,20 +148,16 @@ function readableTextSpec() {
   const baseOut = `color(from color(from color-mix(in srgb-linear, color(from ${linOut} srgb-linear r g b / none), ${ah}) xyz-d65 x y z / alpha) srgb var(--gamut--pm-vu))`;
 
   const baseSteps = [
-    { name: '--gamut--rt-k', expr: '(var(--gamut--rt-ratio) + 4.5 * (1 - sign(var(--gamut--rt-ratio))))' },
-    { name: '--gamut--rt-km', expr: 'max(1, var(--gamut--rt-k) * var(--gamut--rt-m))' },
-    { name: '--gamut--rt-md', expr: pos(`${MID_Y} - b`) },
-    { name: '--gamut--rt-up0', expr: pos('g - r') },
-    { name: '--gamut--rt-br', expr: `(${ge0('min(1.05 / b, 20 * b) - var(--gamut--rt-k)')} * abs(sign(r - b)))` },
     { name: '--gamut--rt-im', expr: 'sign(abs(r) - r * r)' },
     { name: '--gamut--rt-m', expr: '1' },
     { name: '--gamut--rt-eq', expr: endQ },
     { name: '--gamut--rt-sq', expr: seedQ },
     { name: '--gamut--rt-bq', expr: quantBg('srgb') },
-    { name: '--gamut--rt-ratio', expr: 'max(1, var(--gamut-ratio, 4.5))' },
+    { name: '--gamut--rt-p1', expr: p1Expr },
     { name: '--gamut--rt-t', expr: rtT },
     { name: '--gamut--rt-df', expr: diff },
     { name: '--gamut--rt-ub', expr: uB },
+    { name: '--gamut--rt-rv', expr: 'color(srgb-linear max(1, var(--gamut-ratio) + 0) 0 0 / 1)' },
   ];
   const p3Steps = [
     { name: '--gamut--rt-m', expr: String(P3_MARGIN) },
@@ -189,8 +181,11 @@ export function readableTextPart() {
   return compileFamilyClass({
     registers: [
       { name: '--gamut-text', syntax: '<color>', inherits: true, initial: 'black' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0' },
+      { name: '--gamut--rt-rv', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--rt-p1', syntax: '<color>', initial: 'transparent' },
       { name: '--gamut--rt-t', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--rt-eq', syntax: '<color>', initial: 'transparent' },
+      { name: '--gamut--rt-df', syntax: '<color>', initial: 'transparent' },
     ],
     rules: [
       { selector: '.readable-text', decls: [...baseSteps, { name: '--gamut-text', expr: baseOut }] },
@@ -209,8 +204,10 @@ export function readableTextPart() {
 }
 
 export function readableTextBgPart() {
-  // Single-expression WebKit Q3 none-hue normalization (matches IN0's oklab oklch/lch mix, 0 extra @property).
+  // Single-expression WebKit Q3 none-hue normalization, gated to in-gamut greys so extended/negative channels bypass oklab.
   const webkitBg = 'oklab(from color-mix(in oklab, oklab(from oklch(from var(--gamut-bg) l c calc(h) / clamp(0, sign(c - 0.000001), 1)) l a b / alpha), oklab(from lch(from var(--gamut-bg) l min(c, 400) calc(h)) l a b / 0.000001)) l a b / 1)';
+  const isQ3 = 'max(0, sign(1e-5 - max(max(r, g, b) - min(r, g, b), -1 * min(r, g, b), max(r, g, b) - 1)))';
+  const safeWebkitBg = `color(from color-mix(in srgb, color(from var(--gamut-bg) srgb r g b / calc(1 - var(--gamut--rt-q3))), color-mix(in srgb, color(from ${webkitBg} srgb r g b / none), color(from var(--gamut-bg) srgb none none none / var(--gamut--rt-q3)))) srgb r g b / 1)`;
   const rtMacros = PIPE_CONTRAST_MACROS.filter((m) => !m.startsWith('--gamut--pm-vl:'));
   return compileFamilyClass({
     registers: [
@@ -221,7 +218,10 @@ export function readableTextBgPart() {
         at: NOT_ALPHA_SUPPORTS,
         rules: [{
           selector: '.readable-text',
-          decls: [{ name: '--gamut--rt-bg', expr: webkitBg }],
+          decls: [
+            { name: '--gamut--rt-q3', expr: isQ3 },
+            { name: '--gamut--rt-bg', expr: safeWebkitBg },
+          ],
         }],
       },
       {
@@ -248,12 +248,13 @@ export function readableTextDirectFunctions(pool) {
     args: ['--gamut-bg', '--gamut-ratio', '--gamut-readable-from none', '--gamut-readable-to none'],
     registers: [
       { name: '--gamut--rt-bg', syntax: '<color>', initial: 'transparent' },
-      { name: '--gamut--rt-ratio', syntax: '<number>', initial: '0' },
+      { name: '--gamut--rt-rv', syntax: '<color>', initial: 'transparent' },
     ],
     steps: [
       ...pmSteps,
       { name: '--gamut--rt-bg', expr: 'var(--gamut-bg)' },
-      ...baseSteps,
+      ...baseSteps.filter((s) => s.name === '--gamut--rt-rv'),
+      ...baseSteps.filter((s) => s.name !== '--gamut--rt-rv'),
     ],
     outExpr: baseOut,
     media: [

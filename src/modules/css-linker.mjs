@@ -949,13 +949,26 @@ function makeBarrierDominance() {
   };
 }
 
-function makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate) {
+function makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate, defsCoverReads = null) {
   const tainted = new Set();
+  const hasUnsafeFallback = (d) => {
+    for (const m of d.rhs.matchAll(/var\(\s*(--[\w-]+)\s*,\s*([^)]*)\)/g)) {
+      const ref = m[1], fb = m[2].trim();
+      if (!isPrivate(ref)) {
+        if (!activeTyped.has(ref)) return true;
+        continue;
+      }
+      if (!defsCoverReads || !/^(?:0|red|black|white|transparent)$/i.test(fb)) return true;
+      const rDefs = allDefs.get(ref);
+      if (!rDefs || !rDefs.length || !defsCoverReads(rDefs, [{ ctx: d.ctx }])) return true;
+    }
+    return false;
+  };
   const isRawTainted = (d) =>
-    d.refs.some((x) => !isPrivate(x)) ||
+    d.refs.some((x) => !isPrivate(x) && !activeTyped.has(x)) ||
     /\bcurrentcolor\b/i.test(d.rhs) ||
     /\bif\s*\(/.test(d.rhs) ||
-    /var\([^)]*,/.test(d.rhs) ||
+    hasUnsafeFallback(d) ||
     /^(?:initial|inherit|unset|revert|revert-layer)$/i.test(d.rhs);
   for (const [n, ds] of allDefs) if (!activeTyped.has(n) && ds.some(isRawTainted)) tainted.add(n);
   for (let changed = true; changed;) {
@@ -968,9 +981,9 @@ function makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate) {
     }
   }
   const isCleanDef = (d) =>
-    !d.refs.some((x) => !isPrivate(x) || tainted.has(x)) &&
+    !d.refs.some((x) => (!isPrivate(x) && !activeTyped.has(x)) || tainted.has(x)) &&
     !/\bif\s*\(/.test(d.rhs) &&
-    !/var\([^)]*,/.test(d.rhs) &&
+    !hasUnsafeFallback(d) &&
     !/^(?:initial|inherit|unset|revert|revert-layer)$/i.test(d.rhs);
   const safeAlphaVars = new Set();
   const hasSafeAlpha = (rhs, depth = 0) => {
@@ -987,12 +1000,12 @@ function makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate) {
     if (/^(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i.test(t) && closeAt(t, t.indexOf('(')) === t.length - 1 && !/\bfrom\b/i.test(t)) {
       if (splitTop(t.slice(t.indexOf('(') + 1, -1), '/').length === 1) return true;
     }
-    if (depth === 0) {
-      const vm = /var\(\s*(--gamut--[\w-]+)\s*\)\s*\)$/.exec(t);
-      if (vm && !activeTyped.has(vm[1]) && !tainted.has(vm[1])) {
+    if (depth < 2) {
+      const vm = /var\(\s*(--gamut--[\w-]+)(?:\s*,\s*0)?\s*\)\s*\)$/.exec(t);
+      if (vm && !activeTyped.has(vm[1])) {
         const rDefs = allDefs.get(vm[1]);
-        if (rDefs && rDefs.length === 1 && !/\bif\s*\(/.test(rDefs[0].rhs) && !/var\([^)]*,/.test(rDefs[0].rhs)) {
-          return hasSafeAlpha(`${rDefs[0].rhs})`, 1);
+        if (rDefs && rDefs.length >= 1 && rDefs.every((d) => !/\bif\s*\(/.test(d.rhs) && hasSafeAlpha(`${d.rhs})`, depth + 1))) {
+          return true;
         }
       }
     }
@@ -1074,7 +1087,7 @@ function buildBankSlotTracker(reg, allDefs, groups) {
 }
 
 function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget) {
-  const memoE = new Map(), memoD = new Map(), memoC = new Map(), memoU = new Map(), vis = new Set();
+  const memoE = new Map(), memoD = new Map(), memoC = new Map(), memoU = new Map(), memoT = new Map(), vis = new Set();
   const evalDefSize = (d) => {
     let tot = Math.max(1, d.rhs.length - d.refs.length * 8);
     for (const r of d.refs) { tot += sizeOf(r, false); if (tot > varBudget * 2) break; }
@@ -1109,6 +1122,24 @@ function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudg
     for (const d of ds) mx = Math.max(mx, evalDefCostUs(d));
     vis.delete(n);
     if (!isRoot) memoU.set(n, mx);
+    return mx;
+  };
+  const evalDefTerms = (d) => {
+    let tot = d.terms ?? exprTermCount(d.rhs);
+    for (const r of d.refs) { tot += termsOf(r, false); if (tot > 1e6) break; }
+    return tot;
+  };
+  const termsOf = (n, isRoot = false) => {
+    if (!isRoot && activeTyped.has(n)) return 1;
+    if (!isRoot && memoT.has(n)) return memoT.get(n);
+    const ds = allDefs.get(n);
+    if (!ds || !ds.length) return 0;
+    if (vis.has(n)) return 1e6;
+    vis.add(n);
+    let mx = 0;
+    for (const d of ds) mx = Math.max(mx, evalDefTerms(d));
+    vis.delete(n);
+    if (!isRoot) memoT.set(n, mx);
     return mx;
   };
   const evalDefDepth = (d) => {
@@ -1163,7 +1194,7 @@ function evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudg
     if (d > maxD) maxD = d;
     if (c > maxC) maxC = c;
   }
-  return { maxE, maxD, maxC, sizes, depths, colorDepths, sizeOf, costOf };
+  return { maxE, maxD, maxC, sizes, depths, colorDepths, sizeOf, costOf, termsOf };
 }
 
 // initial-value, untrusted public input boundary, or unguarded alpha clamp), while strictly enforcing cross-engine
@@ -1269,11 +1300,12 @@ const STANDALONE_COLOR_RE = /^(?:color|oklab|oklch|lab|lch|hsl|hwb|color-mix|con
 const FREE_CHANNEL_RE = /(?:^|[^a-zA-Z0-9_-])(?:r|g|b|l|a|c|h|s|w|x|y|z|alpha)(?![a-zA-Z0-9_-])/;
 
 // Verify `rhs` is a standalone <color> expression with NO free relative-color channel keywords leaked from an outer
-// `fn(from ...)` scope, and NO non-opaque/computed alpha (avoiding Firefox's 2-3 decimal @property <color> alpha loss).
-function isStandaloneOpaqueColorExpr(rhs) {
+// `fn(from ...)` scope. Outer alpha safety is checked separately by `hasSafeAlpha(rhs) || !reachesAlphaConsumer(n)`.
+function isStandaloneOpaqueColorExpr(rhs, { allowInnerAlpha = false } = {}) {
   const t = rhs.trim();
   if (!STANDALONE_COLOR_RE.test(t) || closeAt(t, t.indexOf('(')) !== t.length - 1) return false;
-  if (/\bcurrentcolor\b|\bif\s*\(|--gamut-[1-6]\b|\/\s*(?:alpha|calc\()|\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i.test(t)) return false;
+  if (/\bcurrentcolor\b|\bif\s*\(|--gamut-[1-6]\b/i.test(t)) return false;
+  if (!allowInnerAlpha && /\/\s*(?:alpha|calc\()|\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i.test(t)) return false;
   // Walk text, skipping inside `fn(from ...)` relative-color scopes where channel keywords are bound locally.
   let out = '';
   for (let i = 0; i < t.length; i++) {
@@ -1405,6 +1437,868 @@ export function promoteHotBarriers(css, {
     promoted.push({ name: c.name, uses: c.totalReads, wastedUs: +c.wastedUs.toFixed(1) });
   }
   return { css: root.toString(), promoted };
+}
+
+const COLOR_CSE_HEAD_RE = /(?<![\w-])(color|oklab|oklch|lab|lch|hsl|hwb|color-mix)\(/gi;
+const HIGH_DYN_RANGE_RE = /\b[rgbxyz]\s*\*\s*[rgbxyz]\b|\/\s*[rgbxyz]\b/i;
+const SAFE_COLOR_FB_RE = /^(?:0|red|black|white|transparent|#[0-9a-f]{3,8}|(?:color|rgb|rgba|hsl|hsla|oklab|oklch|lab|lch)\([^)]*\))$/i;
+
+function buildMultiUnitBankTracker(reg, allDefs, readSites, groups) {
+  const bankUnits = new Map();
+  const unitSlotCounts = new Map();
+  const propMeta = new Map(); // prop -> { bank, units: Set<string> }
+  const partNames = groups ? Object.keys(groups).sort((a, b) => b.length - a.length) : [];
+  const partRe = partNames.length
+    ? new RegExp(`\\.(${partNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`, 'g')
+    : null;
+  if (groups) {
+    for (const v of Object.values(groups)) {
+      const [bk, u] = Array.isArray(v) ? v : [v, v];
+      if (!bankUnits.has(bk)) bankUnits.set(bk, new Set());
+      bankUnits.get(bk).add(u);
+    }
+  }
+  const bankUnitsOfSelector = (sel) => {
+    if (!partRe || !sel) return null;
+    const banks = new Set(), units = new Set();
+    for (const m of sel.matchAll(partRe)) {
+      const g = groups[m[1]];
+      const [bk, u] = Array.isArray(g) ? g : [g, m[1]];
+      banks.add(bk);
+      units.add(u);
+    }
+    return banks.size === 1 && units.size > 0 ? { bank: [...banks][0], units } : null;
+  };
+  const findPropBankUnits = (n) => {
+    if (!partRe) return null;
+    const banks = new Set(), units = new Set();
+    let seenAny = false;
+    for (const d of allDefs.get(n) ?? []) {
+      const bu = bankUnitsOfSelector(d.ctx.sel);
+      if (!bu) return null;
+      seenAny = true;
+      banks.add(bu.bank);
+      for (const u of bu.units) units.add(u);
+    }
+    for (const rd of readSites.get(n) ?? []) {
+      const bu = bankUnitsOfSelector(rd.ctx.sel);
+      if (!bu) return null;
+      seenAny = true;
+      banks.add(bu.bank);
+      for (const u of bu.units) units.add(u);
+    }
+    return seenAny && banks.size === 1 && units.size > 0 ? { bank: [...banks][0], units } : null;
+  };
+  const slotKey = (bank, syn, ini) => `${bank}|${syn}|${ini}`;
+  const incUnits = (units, bank, syn, ini) => {
+    const sk = slotKey(bank, syn, ini);
+    if (!unitSlotCounts.has(sk)) unitSlotCounts.set(sk, new Map());
+    const um = unitSlotCounts.get(sk);
+    for (const u of units) um.set(u, (um.get(u) ?? 0) + 1);
+  };
+  const decUnits = (units, bank, syn, ini) => {
+    const sk = slotKey(bank, syn, ini);
+    const um = unitSlotCounts.get(sk);
+    if (!um) return;
+    for (const u of units) um.set(u, Math.max(0, (um.get(u) ?? 0) - 1));
+  };
+  for (const [n, r] of reg) {
+    if (r.inherits || !r.syntax || !r.initial) continue;
+    const bu = findPropBankUnits(n);
+    if (!bu) continue;
+    propMeta.set(n, bu);
+    incUnits(bu.units, bu.bank, r.syntax, r.initial);
+  }
+  for (const n of allDefs.keys()) {
+    if (propMeta.has(n)) continue;
+    const bu = findPropBankUnits(n);
+    if (bu) propMeta.set(n, bu);
+  }
+  const ceilingOf = (bank, syn, ini) => {
+    const um = unitSlotCounts.get(slotKey(bank, syn, ini));
+    if (!um || !um.size) return 0;
+    let mx = 0;
+    for (const c of um.values()) if (c > mx) mx = c;
+    return mx;
+  };
+  const maxUnitCount = (units, bank, syn, ini) => {
+    const um = unitSlotCounts.get(slotKey(bank, syn, ini));
+    if (!um) return 0;
+    let mx = 0;
+    for (const u of units) { const c = um.get(u) ?? 0; if (c > mx) mx = c; }
+    return mx;
+  };
+  const isFreeToAdd = (units, bank, syn, ini) => {
+    const ceil = ceilingOf(bank, syn, ini);
+    if (ceil <= 0) return false;
+    return maxUnitCount(units, bank, syn, ini) < ceil;
+  };
+  const atCeiling = (n, syn, ini) => {
+    const pm = propMeta.get(n);
+    if (!pm) return true;
+    const ceil = ceilingOf(pm.bank, syn, ini);
+    if (ceil <= 0) return true;
+    return maxUnitCount(pm.units, pm.bank, syn, ini) >= ceil;
+  };
+  const soleCeiling = (n, syn, ini) => {
+    const pm = propMeta.get(n);
+    if (!pm) return true;
+    if ((bankUnits.get(pm.bank)?.size ?? 0) <= 1) return true;
+    const um = unitSlotCounts.get(slotKey(pm.bank, syn, ini));
+    if (!um) return true;
+    const myMax = maxUnitCount(pm.units, pm.bank, syn, ini);
+    let otherMax = 0;
+    for (const [u, c] of um) if (!pm.units.has(u) && c > otherMax) otherMax = c;
+    return myMax > otherMax;
+  };
+  return { propMeta, bankUnitsOfSelector, ceilingOf, maxUnitCount, isFreeToAdd, atCeiling, soleCeiling, incUnits, decUnits };
+}
+
+function isPureColorVarUsage(reads, name) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const varRe = new RegExp(`var\\(\\s*${esc}(?:\\s*,\\s*([^)]*))?\\s*\\)`, 'g');
+  for (const rd of reads) {
+    const s = rd.readerRhs;
+    let hits = 0;
+    for (const m of s.matchAll(varRe)) {
+      hits++;
+      const fb = m[1]?.trim();
+      if (fb !== undefined && !SAFE_COLOR_FB_RE.test(fb)) return false;
+      const before = s.slice(0, m.index).trimEnd();
+      const wholeRhs = m.index === 0 && m[0].length === s.trim().length;
+      const okPos = wholeRhs
+        || /\bfrom$/i.test(before)
+        || /,$/.test(before)
+        || /contrast-color\($/i.test(before);
+      if (!okPos) return false;
+    }
+    if (!hits) return false;
+  }
+  return true;
+}
+
+function stripPromotedColorFallbacks(root, name, stripValidColorFb = true) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const numFbRe = new RegExp(`var\\(\\s*${esc}\\s*,\\s*-?(?:\\d+\\.?\\d*|\\.\\d+)\\s*\\)`, 'g');
+  const anySafeFbRe = new RegExp(`var\\(\\s*${esc}\\s*,\\s*([^)]+)\\)`, 'g');
+  root.walkDecls((d) => {
+    if (!d.value.includes(name)) return;
+    d.value = d.value.replace(numFbRe, `var(${name})`);
+    if (stripValidColorFb) {
+      d.value = d.value.replace(anySafeFbRe, (m0, fb) => (SAFE_COLOR_FB_RE.test(fb.trim()) ? `var(${name})` : m0));
+    }
+  });
+}
+
+// Public properties whose invalid values must propagate IACVT (FL5) rather than coerce through a <color> barrier.
+const FL5_SENSITIVE_PUB_RE = /^--gamut-(?:in|bg|fg|peer|brand|hk-ref|de-[ab]|equal-[ab]|cvd|light|dark|try-\d|\d|c\d|seed|gradient-|ratio|rel|tone|pct-|at-|t$|wl|headroom|h[12]|alpha-value|temp|pq-signal|okhsl-|okhsv-|cmyk-|rec2100-|jzazbz-|jzczhz-|ictcp-|hct-|c2k-|space|target|method|press|step|chroma-scale)/;
+
+function makePublicTaintChecker(allDefs, activeTyped, isPrivate) {
+  const tainted = new Set();
+  const exprHasRawPubTaint = (rhs) => {
+    if (/\bcurrentcolor\b|\bif\s*\(/i.test(rhs)) return true;
+    for (const m of rhs.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      const ref = m[1];
+      if (isPrivate(ref) || activeTyped.has(ref)) continue;
+      // Optional numeric- or whitepoint-defaulted tuning knobs (e.g. --gamut-gcr, --gamut-from/--gamut-to) are safe;
+      // primary color inputs and FL5-checked numeric inputs always taint.
+      if (FL5_SENSITIVE_PUB_RE.test(ref)) return true;
+      const open = m.index + 3;
+      const end = closeAt(rhs, open);
+      const inner = end > open ? rhs.slice(m.index + m[0].length, end) : '';
+      if (!inner || !/^\s*,\s*(?:-?(?:\d+\.?\d*|\.\d+)|color\([^)]*\))\s*$/.test(inner)) return true;
+    }
+    return false;
+  };
+  const recompute = () => {
+    tainted.clear();
+    for (const [n, ds] of allDefs) {
+      if (activeTyped.has(n)) continue;
+      if (ds.some((d) => exprHasRawPubTaint(d.rhs))) tainted.add(n);
+    }
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const [n, ds] of allDefs) {
+        if (activeTyped.has(n) || tainted.has(n)) continue;
+        if (ds.some((d) => d.refs.some((r) => !activeTyped.has(r) && tainted.has(r)))) {
+          tainted.add(n);
+          changed = true;
+        }
+      }
+    }
+  };
+  recompute();
+  const exprTainted = (expr) => {
+    if (exprHasRawPubTaint(expr)) return true;
+    for (const m of expr.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      const r = m[1];
+      if (activeTyped.has(r)) continue;
+      if (tainted.has(r)) return true;
+    }
+    return false;
+  };
+  return { tainted, recompute, exprTainted };
+}
+
+function evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate) {
+  const memo = new Map(), vis = new Set();
+  const termsOf = (n, isRoot = false) => {
+    if (!isRoot && activeTyped.has(n)) return 1;
+    if (!isRoot && memo.has(n)) return memo.get(n);
+    const ds = allDefs.get(n);
+    if (!ds || !ds.length || vis.has(n)) return 0;
+    vis.add(n);
+    let mx = 0;
+    for (const d of ds) {
+      let t = d.terms ?? (d.terms = exprTermCount(d.rhs));
+      for (const r of d.refs) t += termsOf(r, false);
+      if (t > mx) mx = t;
+    }
+    vis.delete(n);
+    if (!isRoot) memo.set(n, mx);
+    return mx;
+  };
+  let totalTerms = 0;
+  for (const [n, ds] of allDefs) {
+    if (!activeTyped.has(n) && isPrivate(n)) continue;
+    for (const d of ds) {
+      let t = d.terms ?? (d.terms = exprTermCount(d.rhs));
+      for (const r of d.refs) t += termsOf(r, false);
+      totalTerms += t;
+    }
+  }
+  for (const sd of stdDecls) {
+    let t = sd.terms ?? (sd.terms = exprTermCount(sd.rhs));
+    for (const r of sd.refs) t += termsOf(r, false);
+    totalTerms += t;
+  }
+  return { totalTerms, termsOf };
+}
+
+function makeDynamicEvalCounter(allDefs, stdDecls, activeTyped, isPrivate) {
+  const readers = new Map();
+  const addEdges = (owner, refs) => {
+    for (const r of refs) {
+      if (!readers.has(r)) readers.set(r, []);
+      readers.get(r).push(owner);
+    }
+  };
+  for (const [n, ds] of allDefs) for (const d of ds) addEdges(n, d.refs);
+  for (const sd of stdDecls) addEdges(sd.key, sd.refs);
+  const memo = new Map(), vis = new Set();
+  const countOf = (n) => {
+    if (activeTyped.has(n) || !isPrivate(n) || n.startsWith('@std:')) return 1;
+    if (memo.has(n)) return memo.get(n);
+    if (vis.has(n)) return 1;
+    vis.add(n);
+    let c = 0;
+    for (const owner of readers.get(n) ?? []) c += countOf(owner);
+    vis.delete(n);
+    memo.set(n, c);
+    return c;
+  };
+  const readCountOf = (n) => {
+    let c = 0;
+    for (const owner of readers.get(n) ?? []) c += countOf(owner);
+    return c;
+  };
+  return { countOf, readCountOf };
+}
+
+// Hoist repeated identical standalone <color> sub-expressions inside single-bank rules into free bank slots (0 extra @property).
+export function hoistUnnamedColorCse(css, {
+  minCseTerms = 32,
+  maxCse = 24,
+  minExprLen = 36,
+  allowUpToCap = false,
+  bankCaps = null,
+  isPrivate = (n) => n.startsWith('--gamut--'),
+  groups = null,
+  skipCse = null,
+  csePrefix = '--gamut--cse',
+  _ctx = null,
+} = {}) {
+  const root = _ctx ? _ctx.root : (typeof css === 'string' ? postcss.parse(css) : css);
+  const model = _ctx ? _ctx.model : collectBarrierModel(root, { isPrivate, isPinnedByCaller: () => false });
+  const { reg, allDefs, stdDecls, readSites } = model;
+  const activeTyped = _ctx ? _ctx.activeTyped : new Set([...reg.entries()].filter(([, r]) => r.syntax && r.syntax !== '*').map(([n]) => n));
+  const tracker = _ctx ? _ctx.tracker : buildMultiUnitBankTracker(reg, allDefs, readSites, groups);
+  const safety = _ctx ? _ctx.safety : makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate, makeBarrierDominance());
+  const pubTaint = _ctx ? _ctx.pubTaint : makePublicTaintChecker(allDefs, activeTyped, isPrivate);
+
+  const hdrMemo = new Map();
+  const hasHdrVar = (n, seen = new Set()) => {
+    if (hdrMemo.has(n)) return hdrMemo.get(n);
+    if (seen.has(n)) return false;
+    seen.add(n);
+    let hit = false;
+    for (const d of allDefs.get(n) ?? []) {
+      if (HIGH_DYN_RANGE_RE.test(d.rhs) || d.refs.some((r) => !activeTyped.has(r) && hasHdrVar(r, seen))) { hit = true; break; }
+    }
+    seen.delete(n);
+    hdrMemo.set(n, hit);
+    return hit;
+  };
+  const exprHasHdr = (expr) => {
+    if (HIGH_DYN_RANGE_RE.test(expr)) return true;
+    for (const m of expr.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      if (!activeTyped.has(m[1]) && hasHdrVar(m[1])) return true;
+    }
+    return false;
+  };
+
+  const existingNames = new Set([...root.toString().matchAll(/--[\w-]+/g)].map((m) => m[0]));
+  let cseId = 0;
+  const nextCseName = () => {
+    let nm;
+    do { nm = `${csePrefix}${cseId++}`; } while (existingNames.has(nm));
+    existingNames.add(nm);
+    return nm;
+  };
+
+  const canAddCseSlot = (bu) => {
+    if (tracker.isFreeToAdd(bu.units, bu.bank, '<color>', 'transparent')) return true;
+    if (allowUpToCap && bankCaps?.[bu.bank]) {
+      return tracker.maxUnitCount(bu.units, bu.bank, '<color>', 'transparent') < bankCaps[bu.bank];
+    }
+    return false;
+  };
+
+  const hoisted = [];
+  for (let iter = 0; iter < maxCse; iter++) {
+    const { termsOf } = evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate);
+    const { countOf } = makeDynamicEvalCounter(allDefs, stdDecls, activeTyped, isPrivate);
+    const expTermsOfExpr = (expr) => {
+      let tot = exprTermCount(expr);
+      for (const m of expr.matchAll(/var\(\s*(--[\w-]+)/g)) tot += termsOf(m[1], false);
+      return tot;
+    };
+    let best = null;
+    root.walkRules((rule) => {
+      for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+        if (p.type === 'atrule' && (SKIP_AT.has(p.name) || p.name === 'container' || p.name === 'media')) return;
+      }
+      const bu = tracker.bankUnitsOfSelector(rule.selector);
+      if (!bu || !canAddCseSlot(bu)) return;
+      const subInfo = new Map(); // sub -> { occs, dynUses }
+      const decls = [];
+      rule.each((d) => {
+        if (d.type !== 'decl' || d.important) return;
+        decls.push(d);
+        const val = d.value;
+        if (val.length < minExprLen) return;
+        const mult = d.prop.startsWith('--') ? countOf(d.prop) : 1;
+        if (mult <= 0) return;
+        for (const m of val.matchAll(COLOR_CSE_HEAD_RE)) {
+          const open = m.index + m[1].length;
+          const end = closeAt(val, open);
+          if (end < 0) continue;
+          const sub = val.slice(m.index, end + 1);
+          if (sub.length < minExprLen) continue;
+          if (activeTyped.has(d.prop) && sub === val.trim()) continue;
+          let info = subInfo.get(sub);
+          if (!info) subInfo.set(sub, info = { occs: 0, dynUses: 0 });
+          info.occs++;
+          info.dynUses += mult;
+        }
+      });
+      for (const [sub, { occs, dynUses }] of subInfo) {
+        if (occs < 2 || dynUses < 2) continue;
+        if (!isStandaloneOpaqueColorExpr(sub, { allowInnerAlpha: true })) continue;
+        if (exprHasHdr(sub)) continue;
+        if (pubTaint.exprTainted(sub)) continue;
+        if (!safety.hasSafeAlpha(sub)) continue;
+        if (skipCse && skipCse(sub, rule.selector)) continue;
+        const et = expTermsOfExpr(sub);
+        const savedTerms = (dynUses - 1) * (et - 1) - 1;
+        if (savedTerms < minCseTerms) continue;
+        if (!best || savedTerms > best.savedTerms || (savedTerms === best.savedTerms && sub.length > best.sub.length)) {
+          best = { rule, decls, bu, sub, occs, dynUses, et, savedTerms };
+        }
+      }
+    });
+    if (!best) break;
+    const nm = nextCseName();
+    const ref = `var(${nm})`;
+    let replaced = 0;
+    for (const d of best.decls) {
+      if (d.value.includes(best.sub)) {
+        const parts = d.value.split(best.sub);
+        replaced += parts.length - 1;
+        d.value = parts.join(ref);
+      }
+    }
+    if (replaced < 2) break;
+    const newDecl = postcss.decl({ prop: nm, value: best.sub, raws: { before: '\n  ', between: ': ' } });
+    const firstDecl = best.rule.nodes.find((n) => n.type === 'decl');
+    if (firstDecl) best.rule.insertBefore(firstDecl, newDecl);
+    else best.rule.prepend(newDecl);
+    const at = postcss.atRule({ name: 'property', params: nm, raws: { before: '', between: ' ', after: ' ' } });
+    at.append(postcss.decl({ prop: 'syntax', value: "'<color>'", raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'inherits', value: 'false', raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'initial-value', value: 'transparent', raws: { before: ' ', between: ': ' } }));
+    root.prepend(at);
+    activeTyped.add(nm);
+    tracker.incUnits(best.bu.units, best.bu.bank, '<color>', 'transparent');
+    allDefs.set(nm, [{
+      rhs: best.sub,
+      refs: [...best.sub.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1]),
+      depth: mathDepthOf(best.sub),
+      colorDepth: colorFromDepthOf(best.sub),
+      opUs: exprOpCostUs(best.sub),
+      ctx: { rule: best.rule, sel: squash(best.rule.selector), at: [], rawChain: [] },
+    }]);
+    hoisted.push({ name: nm, bank: best.bu.bank, uses: replaced, dynUses: best.dynUses, expTerms: best.et, savedTerms: best.savedTerms, selector: best.rule.selector.slice(0, 40) });
+  }
+  return { css: _ctx ? null : root.toString(), hoisted };
+}
+
+// Post-inline / post-hop unnamed-color CSE: hoists repeated identical standalone <color> sub-expressions inside
+// single-bank rules directly into ALREADY-REGISTERED free fixed-ABI bank slots (--gamut--v*, --gamut--t*, --gamut--g*).
+// Creates ZERO new @property registrations and preserves 100% of FL4/FL5/FL6 cross-bundle ABI invariants.
+export function hoistPostInlineColorCse(root, {
+  groups = null,
+  minCseTerms = 18,
+  maxCse = 12,
+  minExprLen = 36,
+  isPrivate = (n) => n.startsWith('--gamut--'),
+  skipCse = null,
+} = {}) {
+  if (!groups) return { hoisted: [] };
+  const grpObj = groups instanceof Map ? Object.fromEntries(groups) : groups;
+  const partNames = Object.keys(grpObj).sort((a, b) => b.length - a.length);
+  if (!partNames.length) return { hoisted: [] };
+  const partRe = new RegExp(`\\.(${partNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`, 'g');
+
+  // Collect already-registered fixed-ABI <color>; inherits: false; initial-value: transparent slots.
+  const availSlots = { o: [], t: [], g: [] };
+  const activeTyped = new Set();
+  root.walkAtRules('property', (a) => {
+    const n = a.params.trim(), d = {};
+    a.walkDecls((x) => { d[x.prop.toLowerCase()] = x.value.trim(); });
+    const syn = d.syntax?.replace(/^['"]|['"]$/g, '');
+    if (syn && syn !== '*') activeTyped.add(n);
+    if (syn === '<color>' && d.inherits === 'false' && d['initial-value'] === 'transparent') {
+      if (/^--gamut--v\d+$/.test(n)) availSlots.o.push(n);
+      else if (/^--gamut--t\d+$/.test(n)) availSlots.t.push(n);
+      else if (/^--gamut--g\d+$/.test(n)) availSlots.g.push(n);
+    }
+  });
+  for (const k of ['o', 't', 'g']) availSlots[k].sort((a, b) => Number(a.match(/\d+$/)[0]) - Number(b.match(/\d+$/)[0]));
+  if (!availSlots.o.length && !availSlots.t.length && !availSlots.g.length) return { hoisted: [] };
+
+  const model = collectBarrierModel(root, { isPrivate, isPinnedByCaller: () => false });
+  const { allDefs, readSites } = model;
+  const safety = makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate, makeBarrierDominance());
+  const pubTaint = makePublicTaintChecker(allDefs, activeTyped, isPrivate);
+
+  const hdrMemo = new Map();
+  const hasHdrVar = (n, seen = new Set()) => {
+    if (hdrMemo.has(n)) return hdrMemo.get(n);
+    if (seen.has(n)) return false;
+    seen.add(n);
+    let hit = false;
+    for (const d of allDefs.get(n) ?? []) {
+      if (HIGH_DYN_RANGE_RE.test(d.rhs) || d.refs.some((r) => !activeTyped.has(r) && hasHdrVar(r, seen))) { hit = true; break; }
+    }
+    seen.delete(n);
+    hdrMemo.set(n, hit);
+    return hit;
+  };
+  const exprHasHdr = (expr) => {
+    if (HIGH_DYN_RANGE_RE.test(expr)) return true;
+    for (const m of expr.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      if (!activeTyped.has(m[1]) && hasHdrVar(m[1])) return true;
+    }
+    return false;
+  };
+
+  // Track which already-registered slots each unit touches (including nested/conditional rules).
+  const usedByUnit = new Map();
+  const bankUnitsOfSel = (sel) => {
+    if (!sel) return null;
+    const banks = new Set(), units = new Set();
+    for (const s of sel.split(',')) {
+      if (/[\s>+~]/.test(s.trim())) return null;
+      const ms = [...s.matchAll(partRe)];
+      if (!ms.length) return null;
+      for (const m of ms) {
+        const g = grpObj[m[1]];
+        const [bk, u] = Array.isArray(g) ? g : [g, m[1]];
+        banks.add(bk);
+        units.add(u);
+      }
+    }
+    return banks.size === 1 && units.size > 0 ? { bank: [...banks][0], units } : null;
+  };
+  root.walkRules((rule) => {
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+    }
+    const units = new Set();
+    for (const m of rule.selector.matchAll(partRe)) {
+      const g = grpObj[m[1]];
+      units.add(Array.isArray(g) ? g[1] : m[1]);
+    }
+    if (!units.size) return;
+    rule.walkDecls((d) => {
+      for (const m of `${d.prop} ${d.value}`.matchAll(/--gamut--[vtg]\d+\b/g)) {
+        for (const u of units) {
+          if (!usedByUnit.has(u)) usedByUnit.set(u, new Set());
+          usedByUnit.get(u).add(m[0]);
+        }
+      }
+    });
+  });
+
+  const pickFreeSlot = (bu) => {
+    for (const slot of availSlots[bu.bank] ?? []) {
+      let clash = false;
+      for (const u of bu.units) if (usedByUnit.get(u)?.has(slot)) { clash = true; break; }
+      if (!clash) return slot;
+    }
+    return null;
+  };
+
+  const hoisted = [];
+  for (let iter = 0; iter < maxCse; iter++) {
+    let best = null;
+    root.walkRules((rule) => {
+      for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+        if (p.type === 'atrule' && (SKIP_AT.has(p.name) || p.name === 'container' || p.name === 'media')) return;
+      }
+      const bu = bankUnitsOfSel(rule.selector);
+      if (!bu) return;
+      const slot = pickFreeSlot(bu);
+      if (!slot) return;
+      const subCount = new Map();
+      const decls = [];
+      rule.each((d) => {
+        if (d.type !== 'decl' || d.important) return;
+        decls.push(d);
+        const val = d.value;
+        if (val.length < minExprLen) return;
+        for (const m of val.matchAll(COLOR_CSE_HEAD_RE)) {
+          const open = m.index + m[1].length;
+          const end = closeAt(val, open);
+          if (end < 0) continue;
+          const sub = val.slice(m.index, end + 1);
+          if (sub.length < minExprLen) continue;
+          if (activeTyped.has(d.prop) && sub === val.trim()) continue;
+          subCount.set(sub, (subCount.get(sub) ?? 0) + 1);
+        }
+      });
+      for (const [sub, occs] of subCount) {
+        if (occs < 2) continue;
+        // Require net raw byte reduction too so CSE also helps compression.
+        if ((occs - 1) * sub.length <= occs * (slot.length + 5) + slot.length + 2) continue;
+        if (!isStandaloneOpaqueColorExpr(sub, { allowInnerAlpha: true })) continue;
+        if (exprHasHdr(sub)) continue;
+        if (pubTaint.exprTainted(sub)) continue;
+        if (!safety.hasSafeAlpha(sub)) continue;
+        if (skipCse && skipCse(sub, rule.selector)) continue;
+        const terms = exprTermCount(sub);
+        const savedTerms = (occs - 1) * (terms - 1) - 1;
+        if (savedTerms < minCseTerms) continue;
+        if (!best || savedTerms > best.savedTerms || (savedTerms === best.savedTerms && sub.length > best.sub.length)) {
+          best = { rule, decls, bu, slot, sub, occs, terms, savedTerms };
+        }
+      }
+    });
+    if (!best) break;
+    const ref = `var(${best.slot})`;
+    let replaced = 0;
+    for (const d of best.decls) {
+      if (d.value.includes(best.sub)) {
+        const parts = d.value.split(best.sub);
+        replaced += parts.length - 1;
+        d.value = parts.join(ref);
+      }
+    }
+    if (replaced < 2) break;
+    const newDecl = postcss.decl({ prop: best.slot, value: best.sub, raws: { before: '', between: ':' } });
+    const firstDecl = best.rule.nodes.find((n) => n.type === 'decl');
+    if (firstDecl) best.rule.insertBefore(firstDecl, newDecl);
+    else best.rule.prepend(newDecl);
+    for (const u of best.bu.units) {
+      if (!usedByUnit.has(u)) usedByUnit.set(u, new Set());
+      usedByUnit.get(u).add(best.slot);
+    }
+    hoisted.push({ slot: best.slot, bank: best.bu.bank, uses: replaced, terms: best.terms, savedTerms: best.savedTerms, selector: best.rule.selector.slice(0, 40) });
+  }
+  return { hoisted };
+}
+
+// Unified whole-bundle cost-driven evaluate-once register scheduler + automatic Unnamed-Color CSE:
+//   Uses exact whole-DAG `totalSinkTerms` deltas (accounting for transitive unregistered macro fan-out!):
+//   Phase 1 (Demote): removes fan-out <= 1 barriers unconditionally when safe; preserves off-ceiling fan-out >= 2
+//     barriers (free slots are never wasted); trims low-ROI ceiling-setting barriers above `bankCaps` priced by
+//     exact whole-DAG evaluated calc terms delta (under WebKit 52 KB var(), Firefox 50 calc() & 60 color(from) caps).
+//   Phase 2 (Promote & Swap): promotes high-ROI unregistered standalone <color> locals (single- or multi-unit same-bank)
+//     into free bank slots (0 extra @property), safely stripping `,0` anti-inline numeric fallbacks, or performs 1-for-1
+//     ceiling swaps when an unregistered candidate saves >= swapRatio x the weakest demotable barrier in the same unit.
+//   Phase 3 (Unnamed-Color CSE): hoists repeated identical standalone <color> sub-expressions into free bank slots.
+export function scheduleBarriers(css, {
+  varBudget = 52000,
+  calcDepthBudget = 50,
+  colorFromDepthBudget = 60,
+  minKeepFreeTerms = 2,
+  maxDemoteCeilingTerms = 24,
+  bankCaps = null,
+  maxDemoteCapTerms = 145,
+  minPromoteTerms = 30,
+  maxPromote = 24,
+  allowUpToCap = false,
+  allowSwap = true,
+  swapRatio = 1.5,
+  minSwapGainTerms = 40,
+  enableCse = true,
+  minCseTerms = 32,
+  maxCse = 24,
+  isPrivate = (n) => n.startsWith('--gamut--'),
+  pin = null,
+  allowTaintedDemote = null,
+  skipPromote = null,
+  skipCse = null,
+  groups = null,
+} = {}) {
+  const root = typeof css === 'string' ? postcss.parse(css) : css;
+  const isPinnedByCaller = typeof pin === 'function' ? pin : (n) => Boolean(pin?.has?.(n));
+  const model = collectBarrierModel(root, { isPrivate, isPinnedByCaller });
+  const { reg, pinned, allDefs, stdDecls, readSites } = model;
+  const beforeProps = reg.size;
+  const activeTyped = new Set([...reg.entries()].filter(([, r]) => r.syntax && r.syntax !== '*').map(([n]) => n));
+  const defsCoverReads = makeBarrierDominance();
+  const safety = makeBarrierSafety(allDefs, readSites, activeTyped, isPrivate, defsCoverReads);
+  const { isCleanDef, hasSafeAlpha, safeAlphaVars, reachesAlphaConsumer } = safety;
+  const tracker = buildMultiUnitBankTracker(reg, allDefs, readSites, groups);
+
+  const canDemoteProp = (n) => {
+    const r = reg.get(n);
+    if (!r || pinned.has(n) || n.startsWith('--gamut--scale-')) return false;
+    const defs = allDefs.get(n) ?? [];
+    if (!defs.length) return false;
+    const allowTaint = typeof allowTaintedDemote === 'function' ? allowTaintedDemote(n) : Boolean(allowTaintedDemote?.has?.(n));
+    if (!allowTaint && defs.some((d) => !isCleanDef(d))) return false;
+    const reads = readSites.get(n) ?? [];
+    if (!defsCoverReads(defs, reads)) return false;
+    if (r.syntax === '<color>' && defs.some((d) => !hasSafeAlpha(d.rhs)) && reachesAlphaConsumer(n)) return false;
+    return true;
+  };
+
+  const budgetOk = (cur, next) => {
+    for (const [n, e] of next.sizes) if (e > (cur.sizes.get(n) ?? 0) && e > varBudget) return false;
+    for (const [n, d] of next.depths) if (d > (cur.depths.get(n) ?? 0) && d > calcDepthBudget) return false;
+    for (const [n, cd] of next.colorDepths) if (cd > (cur.colorDepths.get(n) ?? 0) && cd > colorFromDepthBudget) return false;
+    return true;
+  };
+
+  let cur = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
+  let curTotalTerms = evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms;
+  const demoted = [];
+
+  // Phase 1: Exact whole-DAG cost-driven bank-ceiling-aware demotion.
+  for (;;) {
+    const { readCountOf } = makeDynamicEvalCounter(allDefs, stdDecls, activeTyped, isPrivate);
+    let best = null;
+    for (const [n, r] of reg) {
+      if (!activeTyped.has(n) || !canDemoteProp(n)) continue;
+      const dynReads = readCountOf(n);
+      const isFan1 = dynReads <= 1;
+      const pm = tracker.propMeta.get(n);
+      const onCeil = tracker.atCeiling(n, r.syntax, r.initial);
+      const soleCeil = tracker.soleCeiling(n, r.syntax, r.initial);
+      const ceilNow = pm ? tracker.ceilingOf(pm.bank, r.syntax, r.initial) : 0;
+      const cap = pm && r.syntax === '<color>' && bankCaps ? (bankCaps[pm.bank] ?? Infinity) : Infinity;
+      const overCap = onCeil && ceilNow > cap;
+      const lim = isFan1
+        ? Infinity
+        : overCap
+          ? maxDemoteCapTerms
+          : soleCeil
+            ? maxDemoteCeilingTerms
+            : minKeepFreeTerms;
+      // Fast lower-bound screen before exact whole-DAG delta evaluation
+      const est = Math.max(0, dynReads - 1) * Math.max(0, cur.termsOf(n, true) - 1);
+      if (!isFan1 && est > lim * 1.5) continue;
+      activeTyped.delete(n);
+      const exactDelta = evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms - curTotalTerms;
+      activeTyped.add(n);
+      if (exactDelta > lim) continue;
+      const prio = isFan1 ? 0 : (overCap ? 1 : 2);
+      if (
+        !best
+        || prio < best.prio
+        || (prio === best.prio && exactDelta < best.exactDelta)
+        || (prio === best.prio && exactDelta === best.exactDelta && n < best.name)
+      ) {
+        best = { name: n, r, pm, dynReads, exactDelta, prio };
+      }
+    }
+    if (!best) break;
+    activeTyped.delete(best.name);
+    const next = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
+    if (budgetOk(cur, next)) {
+      cur = next;
+      curTotalTerms += best.exactDelta;
+      if (best.pm) tracker.decUnits(best.pm.units, best.pm.bank, best.r.syntax, best.r.initial);
+      if (best.r.syntax === '<color>' && (allDefs.get(best.name) ?? []).every((d) => hasSafeAlpha(d.rhs))) safeAlphaVars.add(best.name);
+      for (const node of best.r.nodes) node.remove();
+      demoted.push({ name: best.name, dynReads: best.dynReads, deltaTerms: best.exactDelta });
+    } else {
+      activeTyped.add(best.name);
+      pinned.add(best.name);
+    }
+  }
+
+  // Phase 2: Exact whole-DAG cost-driven promotion into free slots + 1-for-1 ceiling swap + safe `,0` fallback stripping.
+  const pubTaint = makePublicTaintChecker(allDefs, activeTyped, isPrivate);
+  const hdrMemo = new Map();
+  const hasHighDynRange = (n, seen = new Set()) => {
+    if (hdrMemo.has(n)) return hdrMemo.get(n);
+    if (seen.has(n)) return false;
+    seen.add(n);
+    let hit = false;
+    for (const d of allDefs.get(n) ?? []) {
+      if (HIGH_DYN_RANGE_RE.test(d.rhs) || d.refs.some((r) => !activeTyped.has(r) && hasHighDynRange(r, seen))) { hit = true; break; }
+    }
+    seen.delete(n);
+    hdrMemo.set(n, hit);
+    return hit;
+  };
+
+  const selClassesOf = (sel) => new Set([...(sel || '').matchAll(/\.([a-zA-Z_-][\w-]*)/g)].map((m) => m[1]));
+  // Prevent a modifier-only candidate (e.g. .soft-proof-ecg) from evicting a primary-class barrier (.soft-proof):
+  // every victim rule must share at least the candidate's class specificity (so whenever victim runs, candidate runs too).
+  const sameSwapScope = (candDefs, victimDefs) => {
+    if (!candDefs?.length || !victimDefs?.length) return false;
+    const candClsList = candDefs.map((d) => selClassesOf(d.ctx.sel));
+    return victimDefs.every((vd) => {
+      const vCls = selClassesOf(vd.ctx.sel);
+      return candClsList.some((cCls) => {
+        if (!cCls.size || !vCls.size) return false;
+        for (const c of cCls) if (!vCls.has(c)) return false;
+        return true;
+      });
+    });
+  };
+
+  const promoted = [];
+  const swapped = [];
+  const rejectedPromote = new Set();
+  for (let step = 0; step < maxPromote; step++) {
+    pubTaint.recompute();
+    curTotalTerms = evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms;
+    const { readCountOf } = makeDynamicEvalCounter(allDefs, stdDecls, activeTyped, isPrivate);
+    let best = null;
+    for (const [n, defs] of allDefs) {
+      if (activeTyped.has(n) || reg.has(n) || !isPrivate(n) || defs.length !== 1 || rejectedPromote.has(n)) continue;
+      if (skipPromote && skipPromote(n, defs[0].ctx.sel)) continue;
+      const pm = tracker.propMeta.get(n);
+      if (!pm) continue;
+      const reads = readSites.get(n) ?? [];
+      const dynReads = readCountOf(n);
+      if (dynReads < 2) continue;
+      if (!defsCoverReads(defs, reads)) continue;
+      if (!isStandaloneOpaqueColorExpr(defs[0].rhs, { allowInnerAlpha: true }) || hasHighDynRange(n)) continue;
+      if (pubTaint.exprTainted(defs[0].rhs)) continue;
+      if (!isPureColorVarUsage(reads, n)) continue;
+      if (!hasSafeAlpha(defs[0].rhs) && reachesAlphaConsumer(n)) continue;
+      activeTyped.add(n);
+      const savedTerms = curTotalTerms - evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms;
+      activeTyped.delete(n);
+      if (savedTerms < minPromoteTerms) continue;
+      const free = tracker.isFreeToAdd(pm.units, pm.bank, '<color>', 'transparent')
+        || (allowUpToCap && bankCaps?.[pm.bank] && tracker.maxUnitCount(pm.units, pm.bank, '<color>', 'transparent') < bankCaps[pm.bank]);
+      let swapVictim = null;
+      if (!free) {
+        if (!allowSwap || pm.units.size !== 1) continue;
+        const myUnit = [...pm.units][0];
+        let worst = null;
+        for (const [wn, wr] of reg) {
+          if (!activeTyped.has(wn) || wr.syntax !== '<color>' || wr.initial !== 'transparent') continue;
+          const wpm = tracker.propMeta.get(wn);
+          if (!wpm || wpm.bank !== pm.bank || wpm.units.size !== 1 || !wpm.units.has(myUnit)) continue;
+          if (!canDemoteProp(wn)) continue;
+          if (!sameSwapScope(defs, allDefs.get(wn))) continue;
+          activeTyped.delete(wn);
+          const wDelta = evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms - curTotalTerms;
+          activeTyped.add(wn);
+          if (savedTerms < swapRatio * Math.max(1, wDelta) || savedTerms - wDelta < minSwapGainTerms) continue;
+          if (!worst || wDelta < worst.deltaTerms || (wDelta === worst.deltaTerms && wn < worst.name)) {
+            worst = { name: wn, r: wr, pm: wpm, deltaTerms: wDelta };
+          }
+        }
+        if (!worst) continue;
+        swapVictim = worst;
+      }
+      const netGain = swapVictim ? savedTerms - swapVictim.deltaTerms : savedTerms;
+      if (!best || netGain > best.netGain || (netGain === best.netGain && n < best.name)) {
+        best = { name: n, pm, dynReads, savedTerms, netGain, swapVictim };
+      }
+    }
+    if (!best) break;
+    if (best.swapVictim) {
+      activeTyped.delete(best.swapVictim.name);
+      activeTyped.add(best.name);
+      const next = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
+      const exactNetSaved = curTotalTerms - evalTotalSinkTerms(allDefs, stdDecls, activeTyped, isPrivate).totalTerms;
+      if (!budgetOk(cur, next) || exactNetSaved < minPromoteTerms) {
+        activeTyped.delete(best.name);
+        activeTyped.add(best.swapVictim.name);
+        rejectedPromote.add(best.name);
+        continue;
+      }
+      cur = next;
+      tracker.decUnits(best.swapVictim.pm.units, best.swapVictim.pm.bank, '<color>', 'transparent');
+      for (const node of best.swapVictim.r.nodes) node.remove();
+      swapped.push({ out: best.swapVictim.name, outDelta: best.swapVictim.deltaTerms, in: best.name, inSaved: best.savedTerms, exactNetSaved });
+    } else {
+      activeTyped.add(best.name);
+      cur = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
+    }
+    stripPromotedColorFallbacks(root, best.name, true);
+    const at = postcss.atRule({ name: 'property', params: best.name, raws: { before: '', between: ' ', after: ' ' } });
+    at.append(postcss.decl({ prop: 'syntax', value: "'<color>'", raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'inherits', value: 'false', raws: { before: ' ', between: ': ' } }));
+    at.append(postcss.decl({ prop: 'initial-value', value: 'transparent', raws: { before: ' ', between: ': ' } }));
+    root.prepend(at);
+    tracker.incUnits(best.pm.units, best.pm.bank, '<color>', 'transparent');
+    promoted.push({ name: best.name, bank: best.pm.bank, dynReads: best.dynReads, savedTerms: best.savedTerms, swapped: best.swapVictim?.name ?? null });
+  }
+
+  // Phase 3: Automatic Unnamed-Color CSE into remaining free bank slots (0 extra @property).
+  let cse = [];
+  if (enableCse) {
+    pubTaint.recompute();
+    cse = hoistUnnamedColorCse(null, {
+      minCseTerms,
+      maxCse,
+      allowUpToCap,
+      bankCaps,
+      isPrivate,
+      groups,
+      skipCse,
+      _ctx: { root, model, activeTyped, tracker, safety, pubTaint },
+    }).hoisted;
+  }
+
+  const outCss = root.toString();
+  const finalDag = evalBarrierDag(allDefs, stdDecls, activeTyped, varBudget, calcDepthBudget, colorFromDepthBudget);
+  return {
+    css: outCss,
+    demoted,
+    promoted,
+    swapped,
+    cse,
+    stats: {
+      beforeProps,
+      afterProps: beforeProps - demoted.length - swapped.length + promoted.length + cse.length,
+      worstVarBytes: finalDag.maxE,
+      worstCalcDepth: finalDag.maxD,
+      worstColorFromDepth: finalDag.maxC,
+    },
+  };
 }
 
 // Links a sheet. Returns the linked text, the rename map, the pool, the collisions the check found (none, or the

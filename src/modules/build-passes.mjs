@@ -1,6 +1,7 @@
 // Pure PostCSS AST optimization, compaction, @supports coalescing, and @layer wrapping passes for build.mjs.
 import { brotliCompressSync, constants as zc } from 'node:zlib';
 import { extractParamNames, optimizeFnSheet, orderFnForBrotli, runAstHopOpt, stripNestedCalc } from './functions.mjs';
+import { hoistPostInlineColorCse } from './css-linker.mjs';
 
 export const topRules = (body) => {
   const rules = [];
@@ -708,7 +709,7 @@ export function minifyAst(root) {
       const s = p.type === 'rule' ? p.selector : p.type === 'atrule' && p.name === 'function' ? p.params : '';
       if (!s) continue;
       if (s.includes('color-extract')) return 0;
-      if (s.includes('rec2100') || s.includes('bt2390') || s.includes('ictcp') || s.includes('jzazbz') || s.includes('jzczhz')) return 7;
+      if (s.includes('rec2100') || s.includes('bt2390') || s.includes('ictcp') || s.includes('jzazbz') || s.includes('jzczhz') || s.includes('contrast-score')) return 7;
       if (s.includes('okhsl') || s.includes('okhsv') || s.includes('--gamut--ok-') || s.includes('fit-screen') || s.includes('screen-edge') || s.includes('--gamut--fit-') || s.includes('--gamut--ray-') || s.includes('--gamut--ad-') || s.includes('--gamut--step-')) return 6;
     }
     return 5;
@@ -997,6 +998,12 @@ export function compactFnLocals(root, { localPrefix = '--gamut---', samePrefix =
 // has no fallback/style()/@-rule reference, and every read rule is dominated by a non-keyword definition on the same unit.
 export function poolPrivateLocals(root, exclusiveGroups, { pin = null } = {}) {
   if (!exclusiveGroups || exclusiveGroups.size < 2) return;
+  hoistPostInlineColorCse(root, {
+    groups: exclusiveGroups,
+    minCseTerms: 18,
+    maxCse: 12,
+    skipCse: (_sub, sel) => /\.(?:gamut-)?(?:ciede2000-fit|cam16-fit|minde-3d)(?![\w-])/.test(sel ?? ''),
+  });
   const isPinnedByCaller = typeof pin === 'function' ? pin : pin ? (n) => pin.has(n) : () => false;
   const isPinned = (n) => n.startsWith('--gamut---')
     || isPinnedByCaller(n)

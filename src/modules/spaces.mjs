@@ -55,19 +55,20 @@ function sharedCuspSteps(pre = OPRE) {
   const sr1 = `oklab(from var(${pre}cb) var(--gamut--ok-rt0) a b / var(--gamut--ok-rt1))`;
   // 1e-5 corner bias picks green at the blue corner (Rt=Gt=1, e.g. #0000ff), eliminating the old co double-check.
   const sr2 = `oklab(from ${sr1} calc(${sel('l - 0.50001')}) a b / calc(clamp(0, sign(alpha - 0.49999) - sign(l - 0.50001), 1)))`;
-  const srExpr = `oklab(from ${sr2} l calc(l * var(--gamut--ok-k0) + var(--gamut--ok-s) * (alpha * var(--gamut--ok-k1) + (1 - l - alpha) * var(--gamut--ok-k2))) alpha / none)`;
-
+  const sr3 = `oklab(from ${sr2} l calc(l * var(--gamut--ok-s0) * var(--gamut--ok-k0) + var(--gamut--ok-s) * (alpha * var(--gamut--ok-k1) + (1 - l - alpha) * var(--gamut--ok-k2))) alpha / none)`;
+  // Fold W = (S0/4, w1, w2) directly into registered sr so Halley's 3-channel mix never duplicates wOf(1)/wOf(2)!
   const wOf = (i) => `(l * ${RGB[0][i]} + b * ${RGB[1][i]} + (1 - l - b) * ${RGB[2][i]})`;
-  const wExpr = `oklab(from var(${pre}sr) calc(a / 4) calc(${wOf(1)}) calc(${wOf(2)}) / 1)`;
+  const srExpr = `oklab(from ${sr3} calc(a / 4) calc(${wOf(1)}) calc(${wOf(2)}) / 1)`;
+
   const mk = (i) => {
     const kE = i === 0 ? 'calc(l - 0.5)' : i === 1 ? 'a' : 'b';
     const wE = i === 0 ? 'calc(1 - a - b)' : i === 1 ? 'a' : 'b';
-    const g = `color-mix(in oklab, oklab(from var(${pre}W) l none ${wE} / 1), oklab(from var(${pre}K) none ${kE} none / none))`;
+    const g = `color-mix(in oklab, oklab(from var(${pre}sr) l none ${wE} / 1), oklab(from var(${pre}K) none ${kE} none / none))`;
     return `oklab(from oklab(from ${g} var(${pre}ms1)) var(${pre}ms2))`;
   };
   const mF = `color-mix(in oklab, color-mix(in oklab, ${mk(0)}, ${mk(1)}), ${mk(2)} calc(100% / 3))`;
   const mD = stageColor(mF, ['none', `(32 * l - 16) * a / ${safe('3 * a * a - (32 * l - 16) * b')}`, 'none'], { space: 'oklab', alpha: 'none' });
-  const mxS = `color-mix(in oklab, oklab(from var(${pre}sr) none none a / 1), ${mD})`;
+  const mxS = `color-mix(in oklab, oklab(from var(${pre}sr) none none calc(4 * l) / 1), ${mD})`;
   const sExpr = `oklab(from ${mxS} calc(b - a) none none / none)`;
 
   const gCusp = `color-mix(in oklab, oklab(from var(${pre}S) l none none / 1), oklab(from var(${pre}cb) none a b / none))`;
@@ -76,14 +77,13 @@ function sharedCuspSteps(pre = OPRE) {
   const lk2 = `1 + l * (${KA[2][0]} * a + ${KA[2][1]} * b)`.replace(/\+ -/g, '- ');
   const s1Cusp = stageColor(gCusp, [lk0, lk1, lk2], { space: 'oklab', alpha: 'l' });
   const qMaxExpr = `max(${RGB.map((w) => dot(w, ['64 * l * l * l', 'a * a * a', 'b * b * b'])).join(', ')}, 0) / 64`;
-  const mCol = `oklab(from ${s1Cusp} calc(exp(0 - log(max(1e-30, 64 * var(${pre}qmax))) / 3)) alpha none / none)`;
+  const mCol = `oklab(from ${s1Cusp} calc(pow(max(1e-30, 64 * var(${pre}qmax)), -1 / 3)) alpha none / none)`;
   const cuspExpr = `oklab(from ${mCol} l calc(l * a) none / none)`;
   const mtkExpr = `calc(0.5 + 0.25 * l * (${KA[0][0]} * a + ${KA[0][1]} * b)) calc(l * (${KA[1][0]} * a + ${KA[1][1]} * b)) calc(l * (${KA[2][0]} * a + ${KA[2][1]} * b)) / 1`.replace(/\+ -/g, '- ');
 
   return [
     { name: `${pre}K`, expr: kDecls },
     { name: `${pre}sr`, expr: srExpr },
-    { name: `${pre}W`, expr: wExpr },
     { name: `${pre}ms1`, expr: 'calc((1 + 4 * l * a) / 4) a b / 1' },
     { name: `${pre}ms2`, expr: 'calc(0.5 + 2 * b * l * l * l) calc(b * a * 16 * l * l) calc(b * a * a * 4 * l) / 1' },
     { name: `${pre}mtk`, expr: mtkExpr },
@@ -105,7 +105,7 @@ function getCsSharedMacros(pre = OPRE) {
   ];
 }
 
-// Emits unregistered pa/pv/pb and registered pm holding (Cmid, Cmax, C0) at lightness lSrc.l.
+// Emits pa/pv/pb and registered pm holding (Cmid, Cmax - Cmid, C0) at lightness lSrc.l.
 function getCsSteps(p, lSrc, pre = OPRE, qmaxFn = null) {
   const pa = `oklab(from oklab(from color-mix(in oklab, var(${pre}cusp), oklab(from ${lSrc} none none l / none)) clamp(0.000001, b, 0.999999) l a / none) l calc(b * (l - 1) / ${safe('a - 1')}) none / none)`;
   const tkMix = `color-mix(in oklab, oklab(from var(${pre}${p}a) a none none / 1), oklab(from var(${pre}cb) none a b / none))`;
@@ -124,10 +124,7 @@ function getCsSteps(p, lSrc, pre = OPRE, qmaxFn = null) {
   ];
 }
 
-// Shared chroma interpolation + output stage reused by BOTH .okhsl and .okhsl-from from (tgt, qm, cb, src).
-// Uses safe() on Cmid/C0 so l=0/l=1 never divide 0/0, keeps C directly in oklab.l (full f32 exponent range down to
-// 1e-38 for near-black DARK cases), and applies min(1, 1e6*l, 1e6*(1-l)) so lightness below 1e-6 or above 0.999999
-// scales chroma linearly to 0 (exact black/white poles and exact near-black chroma).
+// Shared chroma interpolation + output stage reused by .okhsl, .okhsl-from, and (output only) .okhsv!
 function okhslOutSteps(pre = OPRE) {
   const c1 = `oklab(from color-mix(in oklab, oklab(from var(${pre}qm) l b none / none), oklab(from var(${pre}tgt) none none a / none)) clamp(0, b, 1) calc(b * a / (1 - (1.25 - a / ${safe('l')}) * b)) calc(3.2 * (1 - b) * a / ${safe('(b - 0.8) * l * l')}) / none)`;
   const c2 = `oklab(from color-mix(in oklab, oklab(from var(${pre}qm) l a none / 1), oklab(from var(${pre}c1) none none b / none)) none none calc(l + 1 / ${safe(`b + 1 / ${safe('a - l')}`)}) / none)`;
@@ -164,8 +161,8 @@ function buildOkhsvTail(okPre = OKPRE, ovPre = '--gamut--ov-', oPre = OPRE, qmax
   const lv = `oklab(from ${n('p')} calc(0.5 + 0.25 * b) b b / 1)`;
   const qLms = `oklab(from color-mix(in oklab, ${tk}, ${lv}) var(${oPre}ml))`;
   const scCol = qmaxFn
-    ? `oklab(from ${qmaxFn}(${qLms}) none none calc(exp(0 - log(max(1e-30, 64 * l)) / 3)) / none)`
-    : `oklab(from ${qLms} none none calc(exp(0 - log(max(1e-30, 64 * var(${oPre}qmax))) / 3)) / none)`;
+    ? `oklab(from ${qmaxFn}(${qLms}) none none calc(pow(max(1e-30, 64 * l), -1 / 3)) / none)`
+    : `oklab(from ${qLms} none none calc(pow(max(1e-30, 64 * var(${oPre}qmax)), -1 / 3)) / none)`;
   const outMix = `color-mix(in oklab, oklab(from ${n('p')} l a none / 1), ${scCol})`;
   const qExpr = pipelineColor(
     outMix,
@@ -216,13 +213,17 @@ export function okhslPart() {
     rules: [
       {
         selector: '.okhsl, .okhsv, .okhsl-from',
-        decls: sharedCuspSteps(),
+        decls: [
+          ...sharedCuspSteps(),
+          { name: '--gamut-out', expr: out.outExpr },
+        ],
       },
       {
         selector: '.okhsl, .okhsv',
         decls: [
           { name: `${OKPRE}hc`, expr: 'oklch(from oklch(0.5 1 var(--gamut--ok-hi, 0)) 0.5 1 calc(h) / 1)' },
           { name: `${OPRE}cb`, expr: `oklab(from color-mix(in oklab, var(${OKPRE}hc), var(${OKPRE}hc)) 0 calc(alpha * a + 1 - alpha) calc(alpha * b) / none)` },
+          { name: `${OPRE}src`, expr: 'black' },
         ],
       },
       {
@@ -232,7 +233,6 @@ export function okhslPart() {
           ...getCsSharedMacros(),
           ...getCsSteps('q', `var(${OPRE}tgt)`),
           ...out.steps,
-          { name: '--gamut-out', expr: out.outExpr },
         ],
       },
       {
@@ -240,7 +240,6 @@ export function okhslPart() {
         decls: [
           { name: '--gamut--ok-hi', expr: 'var(--gamut-okhsl-h)' },
           ...splitDecls(I.decls),
-          { name: `${OPRE}src`, expr: 'black' },
           { name: `${OPRE}tgt`, expr: tgtExpr },
         ],
       },
@@ -248,7 +247,7 @@ export function okhslPart() {
   });
 }
 
-// Okhsv (#8659 names it with Okhsl) from three numbers: shares hue + native-oklab cusp with .okhsl and .okhsl-from.
+// Okhsv (#8659 names it with Okhsl) from three numbers: shares hue + native-oklab cusp + output with .okhsl and .okhsl-from.
 export function okhsvPart() {
   const I = numRegs(OKPRE, [['sn', '--gamut-okhsv-s', 0], ['ln', '--gamut-okhsv-v', 1]]);
   const tail = buildOkhsvTail();
@@ -262,8 +261,10 @@ export function okhsvPart() {
       { name: '--gamut--ok-hi', expr: 'var(--gamut-okhsv-h)' },
       ...splitDecls(I.decls),
       ...tail.steps,
+      { name: `${OPRE}tgt`, expr: 'var(--gamut--ov-q)' },
+      { name: `${OPRE}C`, expr: 'oklab(from var(--gamut--ov-q) a none none / none)' },
     ],
-    outExpr: tail.outExpr,
+    skipOutDecl: true,
     blocks: okGamutsBlocks(),
   });
 }
@@ -278,11 +279,9 @@ function okhslFromOwnSteps(pre = OPRE) {
   const s = `oklab(from color-mix(in oklab, ${sh}, oklab(from var(${pre}sa) l none none / none)) none calc(l + ${ge0('a')} * (b - l)) none / none)`;
   const given = (x) => `clamp(0, sign(var(${pre}${x}) - 0.5), 1)`;
   const or = (x, off, own) => `(${own}) + ${given(x)} * (var(${pre}${x}) - ${off} - (${own}))`;
-  // Skip toe(L) + toeInv(toe(L)) round-trip: when --gamut-okhsl-l is omitted (li=0), keep fix.l directly;
-  // when given (li>=1), compute toeInv(li - 1) directly (0 sqrt, 3 fewer oklab hops).
-  const lRep = `oklab(from oklab(max(0, var(${pre}li) - 1) 0 0) calc(${toeInv('l')}) none none / none)`;
-  const lMix = `color-mix(in oklab, oklab(from var(${pre}fix) none l none / none), ${lRep})`;
-  const lNode = `oklab(from ${lMix} calc(a + ${given('li')} * (l - a)) none none / none)`;
+  // Skip toe(L) + toeInv(toe(L)) round-trip AND eliminate lRep + lMix hops:
+  // when --gamut-okhsl-l is omitted (li=0), keep fix.l directly; when given (li>=1), compute toeInv(li - 1) inline.
+  const lNode = `oklab(from var(${pre}fix) calc(l + ${given('li')} * (${toeInv(`max(0, var(${pre}li) - 1)`)} - l)) none none / none)`;
   const tgt = `oklab(from color-mix(in oklab, ${lNode}, var(${pre}s)) l calc((${or('si', 3, 'a')}) * clamp(0, sign(min(l, 1 - l) - 0.0001), 1)) 0 / 1)`;
   return [
     { name: `${pre}cb`, expr: cb },

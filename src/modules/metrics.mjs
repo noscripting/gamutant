@@ -255,13 +255,13 @@ function contrastScoreIr({ useFn = false } = {}) {
   const ywExpr = `color-mix(in xyz, color(from ${vk('fg')} xyz y none 0 / 1), color(from ${vk('bg')} xyz none y 0 / 1))`;
   const softCh = (ch) => `max(.00448, ${ch}, .00448 + .741 * ${ch}, .00348 + .83 * ${ch})`;
   // Unified 5-gamut APCA c^2.4 transfer via xyz.y: probe color(tgt .1 .1 .1).y classifies the target EOTF
-  // (a98 .0063 < srgb/p3 .0100 < prophoto .0158 < rec2020 .0227) into nonzero alpha {.2, .4, .6, .8};
+  // (a98 .0063 -> .6, srgb/p3 .0100 -> .2, prophoto .0158 -> .8, rec2020 .0227 -> .4 — exact 51/255 multiples
+  // sorted monotonically in exponent P so the Horner cubic scP >= 0.5519 > 0 everywhere on [0, 1], with 0 max/sign);
   // then EOTF(max(0, A*c^p - B)) / 10^2.4 === c^2.4 across all 5 RGB gamuts with 0 extra @property.
-  const tpExpr = `color(from color(from color(${gt} .1 .1 .1) xyz 0 0 0 / calc(.2 + .2 * max(0, sign(y - .008)) + .2 * max(0, sign(y - .013)) + .2 * max(0, sign(y - .019)))) ${gt} none none none / alpha)`;
-  const j1 = 'max(0, sign(alpha - .3))', j2 = 'max(0, sign(alpha - .5))', j3 = 'max(0, sign(alpha - .7))';
-  const scA = `(12.3395 - 1.7895 * ${j1} + 10.9943 * ${j2} - 8.3257 * ${j3})`;
-  const scP = `(1.0913 - .0913 * ${j1} + .33333 * ${j2} - .25333 * ${j3})`;
-  const scB = `(.055 * (${j1} - ${j2}) + .0993 * ${j3})`;
+  const tpExpr = `color(from color(from color(${gt} .1 .1 .1) xyz 0 0 0 / calc(.6 - .4 * max(0, sign(y - .008)) + .6 * max(0, sign(y - .013)) - .4 * max(0, sign(y - .019)))) ${gt} none none none / alpha)`;
+  const scA = '(-9.2979 + alpha * (164.907083 + alpha * (-385.13625 + 283.991667 * alpha)))';
+  const scP = '(.55187 + alpha * (3.660025 + alpha * (-8.3445 + 6.238125 * alpha)))';
+  const scB = '(-.3758 + alpha * (3.525083 + alpha * (-7.8675 + 5.060417 * alpha)))';
   const apLum = (src) => `color(from color-mix(in ${gt}, color(from ${src} ${gt} r g b / none), ${vk('tp')}) ${gt} ${scTpl})`;
   const yaFg = `color(from ${apLum(vk('fg'))} xyz calc(${APCA_DIV} * y) none 0 / 1)`;
   const yaBg = `color(from ${apLum(vk('bg'))} xyz none calc(${APCA_DIV} * y) 0 / 1)`;

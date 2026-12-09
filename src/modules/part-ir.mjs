@@ -338,21 +338,27 @@ export function compileHelperFunction({
   for (const s of steps) {
     if (s.at) kept.push(s);
     else if (s.fnInline) inlines.set(s.name, inlineExpr(s.expr, inlines));
-    else kept.push({ name: s.name, expr: inlineExpr(s.expr, inlines), noEval: s.noEval });
+    else kept.push({ name: s.name, expr: inlineExpr(s.expr, inlines), noEval: s.noEval, param: s.param, syntax: s.syntax });
   }
   const resExpr = inlineExpr(result, inlines);
   const ret = returnType ? ` returns ${returnType}` : '';
-  if (paramSteps) {
-    const paramList = [...args];
-    for (const s of kept) {
-      if (s.at) continue;
+  const paramList = [...args];
+  const bodySteps = [];
+  for (const s of kept) {
+    if (s.at) { bodySteps.push(s); continue; }
+    if (paramSteps || s.param) {
       const r = regMap.get(s.name);
-      paramList.push(r && !s.noEval ? `${s.name} ${r.syntax}: ${s.expr}` : `${s.name}: ${s.expr}`);
+      const syn = s.syntax ?? (r && !s.noEval ? r.syntax : null);
+      paramList.push(syn ? `${s.name} ${syn}: ${s.expr}` : `${s.name}: ${s.expr}`);
+    } else {
+      bodySteps.push(s);
     }
+  }
+  if (!bodySteps.length && !containers.length && !media.length && !supports) {
     return `@function ${fnName}(${paramList.join(', ')})${ret} {\n  result: ${resExpr};\n}`;
   }
-  const depths = pool ? computeEvalDepths(kept.filter((s) => !s.at), regMap) : new Map();
-  const bodyLines = kept.map((s) => {
+  const depths = pool ? computeEvalDepths(bodySteps.filter((s) => !s.at), regMap) : new Map();
+  const bodyLines = bodySteps.map((s) => {
     if (s.at) {
       return emitBlock({
         ...s,
@@ -379,9 +385,9 @@ export function compileHelperFunction({
   }
   if (supports) {
     const fb = fallback !== null ? `  result: ${fallback};\n` : '';
-    return `@function ${fnName}(${args.join(', ')})${ret} {\n${fb}  ${supports} {\n    ${bodyLines.join('\n    ')}\n  }\n}`;
+    return `@function ${fnName}(${paramList.join(', ')})${ret} {\n${fb}  ${supports} {\n    ${bodyLines.join('\n    ')}\n  }\n}`;
   }
-  return `@function ${fnName}(${args.join(', ')})${ret} {\n  ${bodyLines.join('\n  ')}\n}`;
+  return `@function ${fnName}(${paramList.join(', ')})${ret} {\n  ${bodyLines.join('\n  ')}\n}`;
 }
 
 /**

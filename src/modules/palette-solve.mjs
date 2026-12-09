@@ -87,16 +87,15 @@ const mixW = (a, pa, b, pb, space = 'srgb-linear') => `color-mix(in ${space},${a
 const apPow = (x, p) => `pow(${x},${p})`;
 const pos = (x) => `max(0,sign(${x}))`;
 
-// Row-sum-1 Machado matrices have zero-sum delta rows (d_i = -(d_j + d_k)), so each row uses only 2 off-diagonal
-// floats: c_i + sev * (d_j*(c_j - c_i) + d_k*(c_k - c_i)) — exact to prec=3 with 9 fewer floats across o1..o3.
+// Match cvd-sim / solve.mjs exact 6-digit delta dot3 syntax so Brotli deduplicates all 3 Machado matrices across contrast.css.
 function obsMacroBody(mat, sevVar) {
   return 'srgb-linear ' + mat.map((row, i) => {
     const terms = [];
     for (let j = 0; j < 3; j++) {
-      if (j === i) continue;
-      const v = +row[j].toFixed(3);
-      if (Math.abs(v) < 1e-9) continue;
-      const t = `${n3(Math.abs(v))}*(${RGB[j]} - ${RGB[i]})`;
+      const v = +(row[j] - Number(i === j)).toFixed(6);
+      if (Math.abs(v) < 1e-12) continue;
+      const fmt = String(Math.abs(v)).replace(/^0\./, '.');
+      const t = `${fmt}*${RGB[j]}`;
       if (!terms.length) terms.push(v < 0 ? `-${t}` : t);
       else terms.push(v < 0 ? `- ${t}` : `+ ${t}`);
     }
@@ -114,11 +113,11 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   const def = (k, expr) => { steps.push({ name: `${P}${k}`, expr }); return V(k); };
   const def0 = (k, expr) => { steps.push({ name: `${P}${k}`, expr }); return V0(k); };
 
-  const sev = def('sv', 'clamp(0,var(--gamut-severity,1),1)');
+  const sev = def0('sv', 'clamp(0,var(--gamut-severity,1),1)');
   const lock = def('lk', 'clamp(0,var(--gamut-lock,0),1)');
   const lcPos = def('lp', 'max(0,sign(var(--gamut-lc,60)))');
   const bgIn = def('bi', 'var(--gamut-bg,#fff)');
-  const apwLin = def('yl', `calc(${dotCompact(APCA_WEIGHTS, 4)})`);
+  const apwLin = def('yl', 'calc(.2126*r + .7152*g + .0722*b)');
   const srgbClamp = def0('cl', `${S} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)`);
 
   const invMacro = def('iv', 'calc(1 - l) calc(-1*a) calc(-1*b)/alpha');
@@ -178,7 +177,7 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     aRegs.push(`var(${name})`);
     const inExpr = i === 0
       ? c1Raw
-      : `var(--gamut-c${i + 1},${mixW(col(ancRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '88%', c1Raw, '12%', 'oklab')})`;
+      : `var(--gamut-c${i + 1},${mixW(ancRegs[i], '88%', c1Raw, '12%', 'oklab')})`;
     steps.push({ name, expr: projectApca(inExpr, { locked: i === 0 }) });
   }
 
@@ -191,57 +190,22 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   const dp = `(abs(${dl} - .8*a - .4*b) + abs(1.9*b - .3*a) + ${s1}*abs(a))`;
   const dt = `(abs(${dl}) + abs(2.1*a + .9*b) + ${s1}*abs(b))`;
   const violScalar = def0('vs', `max(0,1.25*${sepEffExpr} - min(${dp},${dt}))`);
-  const violSlot = [
-    def('v0', `${violScalar} none none/alpha`),
-    def('v1', `none ${violScalar} none/alpha`),
-    def('v2', `none none ${violScalar}/alpha`),
-  ];
-  const violPair = (vi, vj, slot = 0) => `oklab(from ${mix(vi, invView(vj), 'oklab')} ${violSlot[slot]})`;
+  const violL = def('v0', `${violScalar} 0 0/alpha`);
+  const violPair = (vi, vj) => `oklab(from ${mix(vi, invView(vj), 'oklab')} ${violL})`;
 
-  // Uniform 4-triangle + 1-matching decomposition of K_6 into 5 <color> barriers (vp0..vp4):
-  // every vertex appears in EXACTLY 3 groups (18 total incidences, identical 3-term sumPeers for all 6 colors).
-  const pairList = [
-    [0, 1], [0, 2], [1, 2],
-    [0, 3], [0, 4], [3, 4],
-    [1, 3], [1, 5], [3, 5],
-    [2, 4], [2, 5], [4, 5],
-    [0, 5], [1, 4], [2, 3],
-  ];
-  const chOfSlot = ['l', 'a', 'b'];
-  const vpRegs = [];
-  const pairLoc = new Map();
-  for (let g = 0; g < 5; g++) {
-    const vpName = `${P}vp${g}`;
-    vpRegs.push(vpName);
-    const items = [];
-    for (let s = 0; s < 3; s++) {
-      const [i, j] = pairList[3 * g + s];
-      pairLoc.set(`${i}${j}`, [g, chOfSlot[s]]);
-      items.push(violPair(aRegs[i], aRegs[j], s));
-    }
-    steps.push({ name: vpName, expr: mix(mix(items[0], items[1], 'oklab'), items[2], 'oklab') });
-  }
+  // Direct 5-peer violation average via native color-mix averaging (0 vp registers, 0 slot/sum macros:
+  // 0.8 * 0.25*(v0+v1+v2+v3) + 0.2*v4 = 0.2*(v0+v1+v2+v3+v4)).
   const sumPeers = (i) => {
-    const byG = new Map();
-    for (let j = 0; j < 6; j++) {
-      if (j === i) continue;
-      const key = i < j ? `${i}${j}` : `${j}${i}`;
-      const [g, ch] = pairLoc.get(key);
-      if (!byG.has(g)) byG.set(g, []);
-      byG.get(g).push(ch);
-    }
-    const entries = [...byG.entries()].sort((a, b) => a[0] - b[0]);
-    const term = ([g, chs], sc) => `oklab(from var(${vpRegs[g]}) calc(${sc}*${chs.length > 1 ? `(${chs.join(' + ')})` : chs[0]}) 0 0/alpha)`;
-    return mix(mix(term(entries[0], '.8'), term(entries[1], '.8'), 'oklab'), term(entries[2], '.4'), 'oklab');
+    const ps = [];
+    for (let j = 0; j < 6; j++) if (j !== i) ps.push(j);
+    const v = ps.map((j) => violPair(aRegs[i], aRegs[j]));
+    return mixW(mix(mix(v[0], v[1], 'oklab'), mix(v[2], v[3], 'oklab'), 'oklab'), '80%', v[4], '20%', 'oklab');
   };
 
   const gateRawExpr = def('gr', `clamp(0,(45*l - .04*${sepEffExpr})/max(.015,.15*${sepEffExpr}),1)`);
   const betaGExpr = def0('bg2', `clamp(0,(1/max(.005,1 - ${gateRawExpr}) - 1)/99,1)`);
   const lockSteps = [];
-  const ldef = (k, expr) => { lockSteps.push({ name: `${P}${k}`, expr }); return V(k); };
   const ldef0 = (k, expr) => { lockSteps.push({ name: `${P}${k}`, expr }); return V0(k); };
-  const lockGateExpr = ldef('lg', `clamp(0,(6*l - .01)/max(.01,.12*${sepEffExpr}),1)`);
-  const betaLExpr = ldef0('bl', `clamp(0,(1/max(.005,1 - ${lockGateExpr}) - 1)/99,1)`);
   // In .palette-lock, out-1 is pinned to c1, leaving ancRegs[0] free for i in {1,2,5}; only one extra escape anchor is needed for {3,4}.
   const escAlt = ldef0('ec0', col(`var(${bgReg})`, [0, 1, 2].map((k) => lerpPole(PALETTE_ANCHORS.escapeLight[3][k], PALETTE_ANCHORS.escapeDark[3][k])), 'oklab', 'none'));
   const getEsc = (i) => (i === 3 || i === 4 ? escAlt : ancRegs[0]);
@@ -253,8 +217,8 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     const targVar = `${P}tg${i}`;
     steps.push({ name: targVar, expr: ancRegs[i] });
     if (i > 0) {
-      const lockV = violPair(ancRegs[i], aRegs[0], 0);
-      const escWithA = mix(getEsc(i), col(lockV, ['none', 'none', 'none'], 'oklab', `calc(${betaLExpr})`), 'oklab');
+      const lockV = col(violPair(ancRegs[i], aRegs[0]), ['.15*l', '0', '0'], 'oklab', 'alpha');
+      const escWithA = mix(getEsc(i), col(lockV, ['none', 'none', 'none'], 'oklab', `calc(${betaGExpr})`), 'oklab');
       const targRgb = mixW(col(ancRegs[i], ['l', 'a', 'b'], 'oklab', '1'), '1%', escWithA, '99%', 'oklab');
       lockSteps.push({ name: targVar, expr: col(targRgb, ['l', 'a', 'b'], 'oklab', 'none') });
     }
@@ -277,56 +241,52 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
     adef('o3', obsMacroBody(MACHADO.tritan, sev)),
   ];
   const outRegs = Array.from({ length: 6 }, (_, i) => `var(--gamut-out-${i + 1})`);
-  // Hoist the 12 protan + deutan observer views (6 outputs x 2 observers) into pinned OKLab <color> registers
-  // inside .palette-audit so each Machado matrix + sRGB->OKLab conversion evaluates ONCE instead of 5x across the
-  // 15 pairs while keeping dist/all.css strictly below 125 @property registrations.
+  // Pack (protan_i, deutan_i) into ONE SWAR oklab register per color (6 registers ov0..ov5 instead of 12):
+  // All 3 channels use identical [0, 0.998499] encoding ((2000*hi + lo)/1e6) so l/a/b share one pattern for Brotli.
+  // Clamped sRGB Machado views always satisfy l in [0,1], a+0.32 in [0.08,0.60], b+0.32 in [0.008,0.52] -> [0,499].
+  const pk0 = adef('p0', 'calc(.002*round(l*499)) calc(.002*round((a + .32)*800)) calc(.002*round((b + .32)*800))/1');
+  const pk1 = adef('p1', 'calc(1e-6*round(l*499)) calc(1e-6*round((a + .32)*800)) calc(1e-6*round((b + .32)*800))/1');
+  const swInv = adef('si', 'calc(.998699 - l) calc(.998699 - a) calc(.998699 - b)/1');
   const obsViewRegs = [];
-  for (let o = 1; o <= 2; o++) {
-    for (let i = 0; i < 6; i++) {
-      const vName = `${P}ov${o}${i}`;
-      obsViewRegs.push(vName);
-      auditSteps.push({ name: vName, expr: `oklab(from color(from ${outRegs[i]} ${obsKeys[o]}) l a b/1)` });
-    }
+  for (let i = 0; i < 6; i++) {
+    const vName = `${P}ov${i}`;
+    obsViewRegs.push(vName);
+    const pView = `oklab(from color(from ${outRegs[i]} ${obsKeys[1]}) ${pk0})`;
+    const dView = `oklab(from color(from ${outRegs[i]} ${obsKeys[2]}) ${pk1})`;
+    auditSteps.push({ name: vName, expr: `oklab(from ${mix(pView, dView, 'oklab')} calc(2*l) calc(2*a) calc(2*b)/1)` });
   }
-  const obsView = (i, o) => (o <= 2 ? `var(${P}ov${o}${i})` : `oklab(from color(from ${outRegs[i]} ${obsKeys[o]}) l a b/1)`);
-  // Uniformly halve d^2 so l, a, b share identical scale (<= 0.75, safe inside oklab l in [0,1]), killing 60 calc()/.5* wrappers.
-  const d2Expr = adef0('d2', 'calc(2*(l*l - l + a*a + b*b) + .5)');
-  const dL = adef('dl', `${d2Expr} none none/1`);
-  const dA = adef('da', `none ${d2Expr} none/1`);
-  const dB = adef('db', `none none ${d2Expr}/1`);
-  const distSlot = (i, j, o, slot) =>
-    `oklab(from ${mix(obsView(i, o), invView(obsView(j, o)), 'oklab')} ${slot === 0 ? dL : slot === 1 ? dA : dB})`;
+  const ovReg = (i) => `var(${P}ov${i})`;
+  const trSim = (i) => `color(from ${outRegs[i]} ${obsKeys[3]})`;
+  const dHi = 'hypot((round(down,l*1000) - 499)/499,(round(down,a*1000) - 499)/800,(round(down,b*1000) - 499)/800)';
+  const dLo = 'hypot((2*mod(l*1e6,1000) - 699)/499,(2*mod(a*1e6,1000) - 699)/800,(2*mod(b*1e6,1000) - 699)/800)';
+  const dPdExpr = adef0('dp', `min(${dHi},${dLo})`);
+  // Squared halved distance for tritan (<= 0.75, safe in oklab l): eliminates 15 hypot()/sqrt() calls, 1 final sqrt()!
+  const dTrExpr = adef0('dt', 'calc(2*(l*l - l + a*a + b*b) + .5)');
 
   const slotPack = (expr, slot) => {
     if (slot === 0) return `${expr} none none/1`;
     if (slot === 1) return `none ${expr} none/1`;
     return `none none ${expr}/1`;
   };
-  const m3L = adef('m3l', slotPack('min(l,a,b)', 0));
-  const m3A = adef('m3a', slotPack('min(l,a,b)', 1));
-  const m3B = adef('m3b', slotPack('min(l,a,b)', 2));
-  const m2B = adef('m2b', slotPack('min(a,b)', 2));
-  const m3Mac = [m3L, m3A, m3B];
+  const m3Mac = [adef('m3l', slotPack('min(l,a,b)', 0)), adef('m3a', slotPack('min(l,a,b)', 1)), adef('m3b', slotPack('min(l,a,b)', 2))];
 
-  // Pair minimum over protan, deutan, tritan in a single 3-ary hop into `targetSlot` (0=l, 1=a, 2=b).
-  const pairMin3 = (i, j, targetSlot) => {
-    const m123 = mix(mix(distSlot(i, j, 1, 0), distSlot(i, j, 2, 1), 'oklab'), distSlot(i, j, 3, 2), 'oklab');
-    return `oklab(from ${m123} ${m3Mac[targetSlot]})`;
-  };
-
-  // 15 pairs -> 5 triples (3-ary) -> 2 (3-ary + 2-ary) -> 1 (2-ary), zero extra wrapper hops!
+  // Pure 3-ary reduction tree on homogeneous 15 SWAR pd + 15 tritan distances (30 -> 10 -> 4 -> 2 -> 1,
+  // 38 fewer oklab(from) hops and 15 fewer sqrt() calls).
   const pairs = [];
   for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) pairs.push([i, j]);
-  const lvl1 = [];
-  for (let g = 0; g < 5; g++) {
-    const [p0, p1, p2] = [pairs[3 * g], pairs[3 * g + 1], pairs[3 * g + 2]];
-    const pack = mix(mix(pairMin3(p0[0], p0[1], 0), pairMin3(p1[0], p1[1], 1), 'oklab'), pairMin3(p2[0], p2[1], 2), 'oklab');
-    const dstSlot = g < 3 ? g : g - 2;
-    lvl1.push(`oklab(from ${pack} ${m3Mac[dstSlot]})`);
-  }
-  const g012 = `oklab(from ${mix(mix(lvl1[0], lvl1[1], 'oklab'), lvl1[2], 'oklab')} ${m3A})`;
-  const g34 = `oklab(from ${mix(lvl1[3], lvl1[4], 'oklab')} ${m2B})`;
-  const minAll = `oklab(from ${mix(g012, g34, 'oklab')} none sqrt(max(0,2*min(a,b))) none/none)`;
+  const pdLeaf = (i, j, s) => `oklab(from ${mix(ovReg(i), `oklab(from ${ovReg(j)} ${swInv})`, 'oklab')} ${slotPack(dPdExpr, s)})`;
+  const trLeaf = (i, j, s) => `oklab(from ${mix(trSim(i), invView(trSim(j)), 'oklab')} ${slotPack(dTrExpr, s)})`;
+  const minTriple = (a, b, c, dst) => `oklab(from ${mix(mix(a, b, 'oklab'), c, 'oklab')} ${m3Mac[dst]})`;
+  const min5 = (leafFn, outSlot) => {
+    const g = Array.from({ length: 5 }, (_, k) => {
+      const [p0, p1, p2] = [pairs[3 * k], pairs[3 * k + 1], pairs[3 * k + 2]];
+      return minTriple(leafFn(p0[0], p0[1], 0), leafFn(p1[0], p1[1], 1), leafFn(p2[0], p2[1], 2), k < 3 ? k : k - 2);
+    });
+    const g012 = minTriple(g[0], g[1], g[2], 1);
+    const g34 = `oklab(from ${mix(g[3], g[4], 'oklab')} none none min(a,b)/1)`;
+    return `oklab(from ${mix(g012, g34, 'oklab')} ${slotPack('min(a,b)', outSlot)})`;
+  };
+  const minAll = `oklab(from ${mix(min5(pdLeaf, 1), min5(trLeaf, 2), 'oklab')} none min(a,sqrt(max(0,2*b))) none/none)`;
   const auditJoined = mix(minAll, col(`var(${bgReg})`, ['none', 'none', 'none'], 'oklab', 'alpha'), 'oklab');
   auditSteps.push({
     name: '--gamut-palette-audit',
@@ -344,7 +304,6 @@ export function paletteSolvePart({ selector = '.palette-solve' } = {}) {
   const registers = [
     { name: bgReg, syntax: '<color>', initial: 'transparent', pin: true },
     ...Array.from({ length: 6 }, (_, i) => ({ name: `${P}a${i + 1}`, syntax: '<color>', initial: 'transparent', pin: true })),
-    ...vpRegs.map((name) => ({ name, syntax: '<color>', initial: 'transparent', pin: true })),
     ...obsViewRegs.map((name) => ({ name, syntax: '<color>', initial: 'transparent', pin: true })),
   ];
 

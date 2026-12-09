@@ -32,7 +32,7 @@ import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
 import { hctGamutTransformPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
 import { apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
 import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
-import { demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';
+import { scheduleBarriers } from './modules/css-linker.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
 import { compileFunctionsBundle } from './modules/fn-wiring.mjs';
 import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
@@ -50,15 +50,29 @@ export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ c
 const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'color-equal']);
 
 const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt']);
-const PINNED_BARRIER_EXACT = new Set([
-  '--gamut--wc-off', '--gamut--pu-k0', '--gamut--pu-det',
-  '--gamut--mt-yt', '--gamut--mt-s2', '--gamut--mt-j1', '--gamut--mt-gf',
-  '--gamut--mt-st0', '--gamut--mt-st1', '--gamut--mt-st2', '--gamut--mt-st3',
-  '--gamut--mt-ec1', '--gamut--mt-ec2', '--gamut--mt-ec3', '--gamut--mt-ec4',
-  '--gamut--gd', '--gamut--sv-ray-offx',
+// Minimal semantic barrier pins (FL5 input guards / alpha-channel packing / hue probes that static analysis cannot prove).
+const PINNED_BARRIER_SEMANTIC = new Set([
+  '--gamut--gd', '--gamut--aq-in', '--gamut--cx-qhi', '--gamut--pi', '--gamut--ht-tg',
+  '--gamut--sv-ray-offx', '--gamut--wc-off', '--gamut--jh-sh', '--gamut--ok-hc',
 ]);
 const PROP_OUT = "@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }";
-const DEFAULT_BARRIERS = { varBudget: 52000, calcDepthBudget: 50, maxDupBytes: 6000, maxDupUs: 250 };
+const DEFAULT_BARRIERS = {
+  varBudget: 52000,
+  calcDepthBudget: 50,
+  colorFromDepthBudget: 60,
+  minKeepFreeTerms: 2,
+  maxDemoteCeilingTerms: 15,
+  bankCaps: { o: 16, t: 14, g: 15 },
+  maxDemoteCapTerms: 145,
+  minPromoteTerms: 22,
+  maxPromote: 24,
+  allowSwap: true,
+  swapRatio: 1.5,
+  minSwapGainTerms: 14,
+  enableCse: true,
+  minCseTerms: 24,
+  maxCse: 24,
+};
 
 export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   const outputs = new Map();
@@ -208,7 +222,7 @@ function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCt
 }
 
 // Compile ONE bundle's raw pre-shipped CSS in complete isolation (zero reads from any other bundle).
-export function bundleRaw(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, coreCtx = null } = {}) {
+export function bundleRaw(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, coreCtx = null, onSchedule = null } = {}) {
   const { entries, afterBank } = rawBundleEntries(name, { mapping, gradientMapper, coreCtx });
   const textOf = (t) => (Array.isArray(t) ? t[1] : t);
   const bundleWhole = entries.map(textOf).join('\n');
@@ -222,29 +236,28 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
   if (!PLAIN) {
     const OUT_GROUP = Object.fromEntries(exclusiveGroupsFor(flat.join('\n'), ''));
     const pin = (n) => !n.startsWith('--gamut--') || PINNED_BANK_EXACT.has(n) || isFixedAbi(n);
-    const keepBarrier = (n) => pin(n) || PINNED_BARRIER_EXACT.has(n)
-      || /^--gamut--lk-s0[rgb]$/.test(n)
-      || n === '--gamut--jh-sh'
-      || /^--gamut--ov-[pq]$/.test(n) || /^--gamut--ic-[cmy]$/.test(n)
-      || /^--gamut--o-(cb|K|sr|cusp|pa|pv|pb|pm|qa|qv|qb|qm|tgt)$/.test(n) || n === '--gamut--ok-hc'
-      || /^--gamut--cc-(b|t|s0)$/.test(n)
-      || /^--gamut--ap-(pole|bound0|t0)$/.test(n)
-      || /^--gamut--sv-y[bf][01]$/.test(n)
+    const keepBarrier = (n) => pin(n) || PINNED_BARRIER_SEMANTIC.has(n)
       || /^--gamut--z\dsrc$/.test(n)
-      || n === '--gamut--ht-tg' || n === '--gamut--aq-in' || n === '--gamut--cx-qhi'
-      || /^--gamut--wc-(b[01]|off)$/.test(n)
-      || /^--gamut--br-pole$/.test(n)
-      || /^--gamut--th-pole$/.test(n)
-      || /^--gamut--(c|uc-)(p1|ut|e\d|t\d|w[0-4]|wt[0-4]|f\d|ft\d|pr[012]\d|[rgb][1-4])$/.test(n)
-      || /^--gamut--p(?:i|y|l|a[12]|b[12]|W[12]|k0|y[0-4]|d0[0k]|c0k|q[12cmy]|c1m|cn|ak|d[12][0cmy])$/.test(n)
-      || /^--gamut--(c16-v[12]|hv-s[012])$/.test(n)
-      || /^--gamut--pt-([1-6]|csum|n\d)$/.test(n)
-      || /^--gamut--(s31-k[ab]|s31-p\d+|fl-el)$/.test(n);
+      || /^--gamut--cpr\d\d$/.test(n)
+      || /^--gamut--cc-(b|t|s0)$/.test(n)
+      || /^--gamut--pt-([1-6]|csum|n\d)$/.test(n);
+    const skipPromote = (n, sel) => /^--gamut--c(?!p1$|e[1-4]$|t[2-4]$)/.test(n)
+      || /^--gamut--(?:uc-e0|hm-w[0-2])$/.test(n)
+      || /\.(?:ciede2000-fit|cam16-fit|minde-3d)(?![\w-])/.test(sel ?? '');
+    const skipCse = (_sub, sel) => /\.(?:ciede2000-fit|cam16-fit|minde-3d)(?![\w-])/.test(sel ?? '');
     if (barriers) {
       const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
-      const dem = demoteBarriers(flat.join(SEP), { ...barriers, pin: keepBarrier, groups: OUT_GROUP });
-      const prom = promoteHotBarriers(dem.css, { minWastedUs: 25, maxPromote: 16, freeBankOnly: true, groups: OUT_GROUP, skip: (n) => /^--gamut--c(?!p1$|e[1-4]$|t[2-4]$)/.test(n) });
-      const partsAfter = prom.css.split(SEP);
+      const sched = scheduleBarriers(flat.join(SEP), {
+        ...barriers,
+        allowUpToCap: name === 'mix',
+        pin: keepBarrier,
+        allowTaintedDemote: (n) => /^--gamut--(?:ps-ov[12]\d|aq-h|(?:c2|uc)q-h)$/.test(n),
+        skipPromote,
+        skipCse,
+        groups: OUT_GROUP,
+      });
+      if (onSchedule) onSchedule(name, sched);
+      const partsAfter = sched.css.split(SEP);
       if (partsAfter.length === flat.length) for (let i = 0; i < flat.length; i++) flat[i] = partsAfter[i];
     }
     const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag: BUNDLE_TAG[name], pin });

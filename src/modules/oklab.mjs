@@ -15,17 +15,19 @@ const OK_TRIM = Object.fromEntries(Object.entries(OK_SETS).map(([g, s]) => [g, {
   rt: s.rt.map((r) => r.map((x) => fmtOk(x, 5))),
   k: s.k.map((r) => r.map((x) => fmtOk(x, 3))),
 }]));
-// Cross-gamut shared cusp seed polynomials (exact within <= 0.7/255 across all 4 gamuts after 1 Halley step):
-// - k0 shared by srgb & display-p3; k1u shared by srgb, a98-rgb & rec2020 (*1.25); 3-term k2s shared by srgb, display-p3 & rec2020 (*1.25).
+// Cross-gamut shared cusp seed polynomials (exact within <= 1.0/255 across all 4 gamuts after 1 Halley step):
+// - k0 shared by srgb, display-p3 & rec2020 (*2.4); k1u shared by ALL 4 gamuts; 3-term k2s shared by ALL 4 gamuts!
+// - rgb at 6 sig figs on srgb & a98-rgb (5 on P3/Rec2020) keeps a98-rgb's no-toe gamma within tolerance and drops its row-1 override.
 const OK_K0_SRGB = [1.19, 1.77, 0.6, 0.76, 0.57];
-const OK_K1_UNI = [0.74, -0.45, 0.08, 0.12, -0.14];
+const OK_K1_UNI = [0.74, -0.46, 0.08, 0.12, -0.14];
 const OK_K2_SRGB = [1.36, 0, -1.15, -0.5, 0];
 const trimRgb = (rgb, p) => rgb.map((r) => r.map((x) => fmtOk(x, p)));
+const trimRt = (rt, p) => rt.map((r) => r.map((x) => fmtOk(x, p)));
 const OK_SHARED = {
-  srgb: { rgb: OK_TRIM.srgb.rgb, rt: OK_TRIM.srgb.rt, k: [OK_K0_SRGB, OK_K1_UNI, OK_K2_SRGB], s: 1 },
-  'display-p3': { rgb: trimRgb(OK_SETS['display-p3'].rgb, 4), rt: OK_TRIM['display-p3'].rt, k: [OK_K0_SRGB, [2.65, -3.76, 2.02, 1.56, -2.62], OK_K2_SRGB], s: 1 },
-  rec2020: { rgb: trimRgb(OK_SETS.rec2020.rgb, 4), rt: OK_TRIM.rec2020.rt, k: [[2.66, 3.99, 1.03, 1.73, 0.92], OK_K1_UNI, OK_K2_SRGB], s: 1.25 },
-  'a98-rgb': { rgb: OK_TRIM['a98-rgb'].rgb, rt: [OK_TRIM['a98-rgb'].rt[0], OK_TRIM.srgb.rt[1]], k: [[1.62, 2.05, 0.84, 0.75, 0.72], OK_K1_UNI, [1.45, -0.058, -1.23, -0.54, 0.055]], s: 1 },
+  srgb: { rgb: trimRgb(OK_SETS.srgb.rgb, 6), rt: trimRt(OK_SETS.srgb.rt, 5), k: [OK_K0_SRGB, OK_K1_UNI, OK_K2_SRGB], s0: 1, s: 1 },
+  'display-p3': { rgb: trimRgb(OK_SETS['display-p3'].rgb, 5), rt: trimRt(OK_SETS['display-p3'].rt, 5), k: [OK_K0_SRGB, OK_K1_UNI, OK_K2_SRGB], s0: 1, s: 1 },
+  rec2020: { rgb: trimRgb(OK_SETS.rec2020.rgb, 5), rt: trimRt(OK_SETS.rec2020.rt, 5), k: [OK_K0_SRGB, OK_K1_UNI, OK_K2_SRGB], s0: 2.4, s: 1.15 },
+  'a98-rgb': { rgb: trimRgb(OK_SETS['a98-rgb'].rgb, 6), rt: [trimRt(OK_SETS['a98-rgb'].rt, 5)[0], trimRt(OK_SETS.srgb.rt, 5)[1]], k: [[1.62, 2.05, 0.84, 0.75, 0.72], OK_K1_UNI, OK_K2_SRGB], s0: 1, s: 1.04 },
 };
 const OKN = { rgb: (i, j) => `--gamut--oc${3 * i + j}`, rt: (i, j) => `--gamut--oc${9 + 2 * i + j}`, k: (i, j) => `--gamut--oc${13 + 5 * i + j}` };
 export const OKC = Object.fromEntries(Object.entries(OKN).map(([x, f]) => [x, OK_TRIM.srgb[x].map((r, i) => r.map((_, j) => `var(${f(i, j)})`))]));
@@ -36,6 +38,7 @@ const okConstSteps = (set, base = null) => Object.entries(OKN).flatMap(([x, f]) 
 const eqArr = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const okPolyLit = (c) => {
   if (c[1] === 0 && c[4] === 0) return `(${c[0]} + ${c[2]} * b + ${c[3]} * a * a)`.replace(/\+ -/g, '- ');
+  if (c[4] === 0) return `(${c[0]} + a * (${c[1]} + ${c[3]} * a) + ${c[2]} * b)`.replace(/\+ -/g, '- ');
   return `(${c[0]} + a * (${c[1]} + ${c[3]} * a + ${c[4]} * b) + ${c[2]} * b)`.replace(/\+ -/g, '- ');
 };
 const okRt = (r) => `calc(0.4 + ${fmtOk(0.1 * r[0], 5)} * a + ${fmtOk(0.1 * r[1], 5)} * b)`.replace(/\+ -/g, '- ');
@@ -44,6 +47,7 @@ const okCompactSteps = (set, base = null) => [
   ...set.rgb.flatMap((r, i) => r.flatMap((v, j) => (j === 0 || (base && base.rgb[i][j] === v) ? [] : [{ name: OKN.rgb(i, j), expr: String(v) }]))),
   ...[0, 1].flatMap((i) => (base && eqArr(base.rt[i], set.rt[i]) ? [] : [{ name: `--gamut--ok-rt${i}`, expr: okRt(set.rt[i]) }])),
   ...[0, 1, 2].flatMap((i) => (base && eqArr(base.k[i], set.k[i]) ? [] : [{ name: `--gamut--ok-k${i}`, expr: okPolyLit(set.k[i]) }])),
+  ...(base && base.s0 === set.s0 ? [] : [{ name: '--gamut--ok-s0', expr: String(set.s0) }]),
   ...(base && base.s === set.s ? [] : [{ name: '--gamut--ok-s', expr: String(set.s) }]),
 ];
 export const okGamutsIr = () => ({

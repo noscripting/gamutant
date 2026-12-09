@@ -57,28 +57,27 @@ const inv3 = (m) => {
   return [[A / det, (c * h - b * i) / det, (b * f - c * e) / det], [B / det, (a * i - c * g) / det, (c * d - a * f) / det], [C / det, (b * g - a * h) / det, (a * e - b * d) / det]];
 };
 const X2S = inv3(LINEAR_TO_XYZ.srgb);
-const r6 = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(6));
+const r4 = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(4));
 function wideContrastSpec(dest) {
   const isSrgb = dest === 'srgb';
   const D2X = LINEAR_TO_XYZ[dest];
   const OUT = isSrgb ? null : mul3(X2S, D2X);
   const IN = isSrgb ? null : inv3(OUT);
-  const Y = isSrgb ? WCAG_WEIGHTS : D2X[1].map(r6);
-  const YAP = isSrgb ? APCA_WEIGHTS : D2X[1];
-  const apSc = YAP.map((w) => +(w / (1000 ** 2.4)).toPrecision(6));
+  const Y = isSrgb ? WCAG_WEIGHTS : D2X[1].map(r4);
   // c01 has no trailing `/ alpha` so linear() appends `/ 1` and observer() appends `/ alpha`.
   // Wide targets conjugate sRGB Machado via c01(obs(lin(x))) — zero wide-gamut Machado matrices and zero duplicate OUT matrices!
   const c01 = isSrgb
     ? 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1)'
-    : IN.map((row) => `clamp(0, ${dot3(row.map(r6), RGB, { dropZero: true })}, 1)`).join(' ');
+    : IN.map((row) => `clamp(0, ${dot3(row.map(r4), RGB, { dropZero: true })}, 1)`).join(' ');
   const dout = isSrgb
     ? 'srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1'
     : 'srgb-linear r g b / 1';
   const lin = isSrgb
     ? 'r g b / alpha'
-    : `${OUT.map((row) => `calc(${dot3(row.map(r6), RGB, { dropZero: true })})`).join(' ')} / alpha`;
-  const apw = `calc(${dot3(apSc, RGB)})`;
+    : `${OUT.map((row) => `calc(${dot3(row.map(r4), RGB, { dropZero: true })})`).join(' ')} / alpha`;
   const wy = `calc(${dot3(Y, RGB)})`;
+  // Reuse Y weights directly for APCA luminance (1000^-2.4 = 6.30957e-8) — eliminates 9 scientific-notation floats!
+  const apw = `calc((${dot3(Y, RGB)}) * 6.3096e-8)`;
   const wab0 = `calc(${dot3(Y, RGB, { dropZero: true })}) calc(${dot3([0, Y[1], Y[2]], RGB, { dropZero: true })}) none / 1`;
   const wf0 = `clamp(0, max(b / max(0.000001, 2 * r), (b - ${Y[0]}) / max(0.000001, 2 * g)), 1)`;
   return { dest, Y, IN, OUT, decls: { c01, dout, lin, apw, wy, wab0, wf0 } };
@@ -98,7 +97,7 @@ const linear = (src, rule = null) => (rule
 // (max |ΔY| = 1.0e-4, max |ΔLc| = 0.036 across [0, 1]; strictly >= 0.00448 so downstream pow() is interval-safe).
 const soften = (y) => `max(0.00448, ${y}, 0.00448 + 0.741 * ${y}, 0.00348 + 0.83 * ${y})`;
 // Exact linear toe inverse of APCA soft black clamp clamped >= 0 (raw(0.022)=0.022, raw(<=BLACK_Y)=0).
-const linRaw = (y) => `max(0, ${y} - 0.26183 * max(0, 0.022 - ${y}))`;
+const linRaw = (y) => `max(0, ${y} - 0.2618 * max(0, 0.022 - ${y}))`;
 // Unclamped sRGB-linear Machado perturbation (conjugation c01(obs(lin(x))) handles sRGB, P3, and Rec.2020 clamping!).
 function observedChannels(m, sevExpr = severity) {
   return m ? m.map((row, i) => {
@@ -124,7 +123,7 @@ const powExp = (rule, src, expHalf) => powAlpha(rule, rgb(src, RGB, 'srgb-linear
 const SHARED_APCA_KEYS = new Set([
   'sev', 'q', 'c01', 'dout', 'lin', 'obs1', 'obs2', 'obs3', 'apenc', 'apw', 'wy', 'apy0', 'apy1', 'apy2', 'apy3',
   'soft', 'pw', 'aims', 'rawb', 'm2', 'n2', 'rng', 'pass',
-  'inbl', 'yb0', 'yb1', 'infl', 'yf0', 'yf1', 'd3', 'd1', 'l3', 'l1', 'ext', 'pcol',
+  'inbl', 'ybe0', 'ybe1', 'yb0', 'yb1', 'infl', 'yf0', 'yf1', 'd3', 'd1', 'l3', 'l1', 'ext', 'pcol',
   'wflp', 'wab0', 'wf0',
   'ray-in', 'ray-bg', 'ray-pd', 'ray-offx', 'ray-offl', 'ray-q0', 'ray-q1', 'ray-q2', 'ray-q3', 'ray-u', 'ray-ub', 'ray-out',
 ]);
@@ -308,12 +307,16 @@ export function apcaSharedFunctions() {
 
 // Evaluate 4-observer luminance across normal + Machado CVD views. For APCA, use native 3-lane
 // srgb-linear -> srgb -> srgb-linear with 1055*c - 0.055 scaling (exact s^2.4 * 1000^2.4, 0 pow()).
-function luminances(rule, name, src, apca, { soft = false, register = true, obs = null, useFn = rule.apcaFn, sharedSlot = null } = {}) {
+function luminances(rule, name, src, apca, { soft = false, register = true, obs = null, useFn = rule.apcaFn, sharedSlot = null, sharedExprOnly = false } = {}) {
   const space = 'srgb-linear';
   const wrap = (raw, i) => {
     const isSharedReg = Boolean(sharedSlot && apca && rule.shared);
     const expr = soft ? rgbTpl(rule, 'soft', raw, RGB.map(soften), space, '1', { keep: Boolean(rule.shared) }) : raw;
     if (isSharedReg) {
+      if (sharedSlot === 'yb') {
+        const eRef = rule.tpl(`ybe${i}`, expr, { keep: true });
+        return sharedExprOnly ? eRef : rule.tpl(`${sharedSlot}${i}`, eRef, { register: true });
+      }
       return rule.tpl(`${sharedSlot}${i}`, expr, { register: true });
     }
     const regHere = Array.isArray(register) ? register[i] : register;
@@ -337,7 +340,7 @@ function luminances(rule, name, src, apca, { soft = false, register = true, obs 
     srcLin = obs ? null : rule.unreg(name + 'l', destLin(srcRef, rule));
   }
   if (apca) {
-    const apw = rule.tpl('apw', `calc(${APCA_DOT})`);
+    const apw = rule.tpl('apw', `calc((${dot3(WCAG_WEIGHTS, RGB)}) * 6.3096e-8)`);
     const masks = [
       [apw, 'none', '0'],
       ['none', apw, '0'],
@@ -408,7 +411,7 @@ function apcaAimFromPole(rule, srcWithPoleAlpha, q) {
   const space = 'srgb-linear';
   const p1 = powAlpha(rule, rgb(srcWithPoleAlpha, RGB, space, 'calc(0.235 + 0.09 * alpha)'));
   const s = 'sign(alpha - 0.3)';
-  const shifted = rgbTpl(rule, 'aims', p1, RGB.map((c) => `${c} + ${s} * ${q}`), space, `calc(0.8418223 - 0.0353707 * ${s})`, { keep: Boolean(rule.shared) });
+  const shifted = rgbTpl(rule, 'aims', p1, RGB.map((c) => `${c} + ${s} * ${q}`), space, `calc(0.8418 - 0.0354 * ${s})`, { keep: Boolean(rule.shared) });
   const p2 = powAlpha(rule, shifted);
   return rgbTpl(rule, 'rawb', p2, RGB.map(linRaw), space, 'calc(0.75 - 0.25 * sign(alpha - 0.84))', { keep: Boolean(rule.shared) });
 }
@@ -416,11 +419,22 @@ function apcaAimFromPole(rule, srcWithPoleAlpha, q) {
 function apcaPole(rule, ys, target, { pinPole = false, wantHard = false, sharePole = true } = {}) {
   const space = 'srgb-linear';
   const q = apcaBarRef(rule, target);
-  const extExpr = rgb(rangeOf(ys, space, rule), ['min(r, b)', 'max(g, b)', 0], space);
-  const extRef = rule.shared && sharePole ? rule.tpl('ext', extExpr, { keep: true }) : rule.unreg('ext', extExpr);
-  const r56 = powExp(rule, rgb(extRef, ['r', 0, 0], space), '0.28');
-  const g65 = powExp(rule, rgb(extRef, ['g', 0, 0], space), '0.325');
-  const sumHalf = mix(rgb(r56, ['r', 0, 0], space, '1'), rgb(g65, ['r', 0, 0], space, '1'), space);
+  let yRefs = ys;
+  if (rule.shared && sharePole) {
+    rule.write('--gamut--sv-b0', ys[0]);
+    rule.write('--gamut--sv-b1', ys[1]);
+    yRefs = ['var(--gamut--sv-b0)', 'var(--gamut--sv-b1)'];
+  }
+  const extExpr = rgb(rangeOf(yRefs, space, rule), ['min(r, b)', 'max(g, b)', 0], space);
+  const extRaw = rule.shared && sharePole ? rule.tpl('ext', extExpr, { keep: true }) : rule.unreg('ext', extExpr);
+  let extRef = extRaw;
+  if (rule.shared && sharePole) {
+    rule.write('--gamut--sv-er', wantHard && pinPole ? rule.pin('ext', extRaw) : extRaw);
+    extRef = 'var(--gamut--sv-er)';
+  }
+  const r56 = powExp(rule, extRef, '0.28');
+  const g65 = powExp(rule, extRef, '0.325');
+  const sumHalf = mix(rgb(r56, ['r', 0, 0], space, '1'), rgb(g65, ['g', 0, 0], space, '1'), space);
   const pExpr = rgb(sumHalf, [positive(`${+((1 + BLACK_POW57) / 2).toPrecision(6)} - r`), 0, 0], space);
   const pCol = rule.shared && sharePole ? rule.tpl('pcol', pExpr, { keep: true }) : pExpr;
   if (!wantHard) return (pinPole ? rule.pin : rule.unreg)('pole', pCol);
@@ -469,12 +483,18 @@ function solveLinearRay(rule, seed, pole, limits, keep, uRegName = 'off') {
     const seedFlipped = rgbTpl(rule, 'wflp', mix(rgb(seed, RGB, space, 'none'), pd, space), RGB.map(flipCh), space, '1', { keep: true });
     const offRef = rule.tpl('ray-offx', rgb(seedFlipped, ['0.5 * r', '0.5 * g', '0.5 * b'], space), { register: true });
     const offLin = rule.tpl('ray-offl', destLin(offRef, rule), { keep: true });
-    const yqs = OBSERVERS.map((m, i) => rule.tpl(`ray-q${i}`, mkYq(offRef, offLin, m, i), { keep: true }));
+    const yqs = OBSERVERS.map((m, i) => {
+      const qExpr = rule.tpl(`ray-q${i}`, mkYq(offRef, offLin, m, i), { keep: true });
+      if (i === 0) return qExpr;
+      const ref = typeof keep === 'function' ? rule.pin(`q${i}`, qExpr) : qExpr;
+      rule.write(`--gamut--sv-rq${i}`, ref);
+      return ref;
+    });
     const keepExpr = typeof keep === 'function' ? keep(yqs) : keep;
     rule.write('--gamut--sv-keep', keepExpr);
     const candidates = yqs.map((yq, i) => {
       const [src, lane] = i < 3 ? ['var(--gamut--sv-lim0)', RGB[i]] : ['var(--gamut--sv-lim1)', 'r'];
-      return invertWcagRay(rule, yq, src, lane);
+      return invertWcagRay(rule, i === 0 ? yq : `var(--gamut--sv-rq${i})`, src, lane);
     });
     const u012 = packTriple(candidates, space);
     const uTriple = packTriple([
@@ -536,17 +556,17 @@ export function wcagCvdPart({ shared = null, returnRule = false } = {}) {
   const space = 'srgb-linear';
   const rule = solverRule('.wcag-cvd', 'wc', shared);
   const { unreg } = rule;
-  const ratio = unreg('rat', 'max(1, var(--gamut-ratio, 4.5))');
+  const ratio = unreg('rat', 'max(1, var(--gamut-ratio, 4.5))', true);
   const seed = shared ? rule.tpl('ray-in', linear('var(--gamut-fg, #eb2d2d)', rule)) : unreg('in', linear('var(--gamut-fg, #eb2d2d)', rule));
   const bg = shared ? rule.tpl('ray-bg', linear('var(--gamut-bg, #12161e)', rule)) : unreg('bg', linear('var(--gamut-bg, #12161e)', rule));
   const b = luminances(rule, 'b', bg, false, { register: 'pin', sharedSlot: 'wb' });
-  const pole = unreg('pole', rgb(rangeOf(b, space, rule), [
+  const pole = (returnRule ? unreg : rule.pin)('pole', rgb(rangeOf(b, space, rule), [
     positive('1.05 / (max(g, b) + 0.05) - 20 * min(r, b) - 1'), 0, 0,
   ], space));
   const pd = shared ? 'var(--gamut--sv-ray-pd)' : poleDirOf(rule, pole, space);
   const limCh = (ch) => `${readDirection} * (1.05 - (${ch} + 0.05) * ${ratio}) + (2 - 2 * alpha) * ((${ch} + 0.05) / ${ratio} - 0.05)`;
-  const mkLim = (src, dir, name) => unreg(name, rgbTpl(rule, 'wlim', mix(rgb(src, RGB, space, 'none'), dir, space), RGB.map(limCh), space));
-  const limits = b.map((src, i) => mkLim(src, pd, 'limit' + i));
+  const mkLim = (src, dir, name, pinIt = false) => (pinIt ? rule.pin : unreg)(name, rgbTpl(rule, 'wlim', mix(rgb(src, RGB, space, 'none'), dir, space), RGB.map(limCh), space));
+  const limits = b.map((src, i) => mkLim(src, pd, 'limit' + i, i === 0 && !returnRule));
   // Dual-limit identity: oppLimit(pole) = 1 - limit(1 - pole), and 2*Y(q_i) = seed distance from pole across all 4 CVD observers
   // (Machado rows sum to 1), reusing ray-q0..3, wab0, wlim, and --gamut--sv-pole to avoid duplicating pole!
   const keepFn = (yqs) => {

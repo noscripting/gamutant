@@ -48,6 +48,9 @@ const ENTRIES = {
   postcss: [
     `export { gamutantPostcss } from './modules/postcss-plugin.mjs';`,
   ].join('\n'),
+  'static-fold': [
+    `export { CSS4_NAMED, PROFILE_TARGETS, paletteYellow, tryStaticFold, tryProfileFold } from './modules/static-fold.mjs';`,
+  ].join('\n'),
 };
 
 const INDEX_BARREL = Object.entries(COMPILER_EXPORTS)
@@ -186,6 +189,15 @@ export async function compilerBundles({ metafile = false } = {}) {
             if (cutCli >= 0) { text = `${text.slice(0, cutCli)}\n`; changed = true; }
             const noSupportedIn = text.replace(/export async function supportedIn\([\s\S]*?\n  return \(e, c\) => m\.get\(e\)\?\.get\(c\) \?\? true; \}/, '');
             if (noSupportedIn !== text) { text = noSupportedIn; changed = true; }
+          }
+
+          // 1c. Route syntax.mjs lazy static-fold loader directly to the sibling bundled chunk in dist/compiler/.
+          if (args.path.endsWith('/syntax.mjs')) {
+            const directFold = text.replace(
+              /const spec = existsSync\(new URL\('\.\/static-fold\.mjs'[\s\S]*?'(?:\.\.\/modules\/static-fold\.mjs)'\);\n\s*return \(_staticFold = __req\(spec\)\);/,
+              "return (_staticFold = __req('./static-fold.mjs'));",
+            );
+            if (directFold !== text) { text = directFold; changed = true; }
           }
 
           // 2. Route eager require()/need() parser loaders through lazy-peer ESM proxies so 0 peers load at import time.

@@ -16,8 +16,8 @@ import { stageColor } from './color-ir.mjs';
 import { compilePartClass } from './part-ir.mjs';
 
 const RGB = ['r', 'g', 'b'];
-// Exact scalar APCA polarity crossover where y^0.56 + y^0.65 = 1 + (0.022^1.414)^0.57 (0 pow()).
-const APCA_POLE_Y = '.34196';
+// Scalar APCA polarity crossover where y^0.56 + y^0.65 = 1 + (0.022^1.414)^0.57 (0 pow()).
+const APCA_POLE_Y = '.342';
 
 export const RAMP_STOPS = Object.freeze([
   [50,  0.97, 0.16],
@@ -51,7 +51,7 @@ const mix = (a, b, space = 'srgb-linear') => `color-mix(in ${space},${a},${b})`;
 const pos = (x) => `max(0,sign(${x}))`;
 
 // Shared luminance-locked hue-preserving sRGB gamut-fit body (1 hardware hop via alpha = CIE Y).
-const Y_EXPR = 'clamp(0,.212639*r + .715169*g + .072192*b,1)';
+const Y_EXPR = 'clamp(0,.2126*r + .7152*g + .0722*b,1)';
 const G_FIT = 'min(1,alpha/max(1e-6,alpha - min(r,g,b)),(1 - alpha)/max(1e-6,max(r,g,b) - alpha))';
 
 export function rampPart({ selector = '.ramp' } = {}) {
@@ -64,10 +64,10 @@ export function rampPart({ selector = '.ramp' } = {}) {
 
   const dk = def('dk', 'clamp(0,var(--gamut-ramp-dark,0),1)');
   const lcTxt = def('lt', 'clamp(45,var(--gamut-contrast,75),100)');
-  const lcMut = def('lm', `max(60,${lcTxt} - 15)`);
   const yAlpha = def('ya', `${S} r g b/calc(${Y_EXPR})`);
   const yAlphaRef = `var(${P}ya,0)`;
-  const gFit = def('gf', `${S} ${RGB.map((c) => `calc(alpha + ${G_FIT}*(${c} - alpha))`).join(' ')}/1`);
+  const gScale = def('ft', G_FIT);
+  const gFit = def('gf', `${S} ${RGB.map((c) => `calc(alpha + ${gScale}*(${c} - alpha))`).join(' ')}/1`);
   const fitSrgb = (src) => `color(from color(from ${src} ${yAlphaRef}) ${gFit})`;
   const clampSrgb = (src) => `color(from ${src} srgb clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`;
 
@@ -77,7 +77,7 @@ export function rampPart({ selector = '.ramp' } = {}) {
   const sdReg = `${P}sd`;
   const sdC = col('var(--gamut-seed,#3b82f6)', ['0', 'a', 'b'], 'oklab', 'hypot(a,b)');
   const sdP = col(sdC, [
-    'min(.28,max(1.15*alpha,.14*clamp(0,(alpha - .03)/.05,1)))',
+    'min(.28,max(1.15*alpha,clamp(0,2.8*alpha - .084,.14)))',
     'a/max(1e-5,alpha)',
     'b/max(1e-5,alpha)',
   ], 'oklab', 'min(1,alpha/.035)');
@@ -89,7 +89,9 @@ export function rampPart({ selector = '.ramp' } = {}) {
 
   // ---- 11 Perceptual Gamut-Fitted Scale Stops (--gamut-50 .. --gamut-950) ----
   for (const [stop, L, bell] of RAMP_STOPS) {
-    const cand = col(sdRef, [n4(L), `${n4(bell)}*a`, `${n4(bell)}*b`], 'oklab', '1');
+    const chA = bell === 1 ? 'a' : `${n4(bell)}*a`;
+    const chB = bell === 1 ? 'b' : `${n4(bell)}*b`;
+    const cand = col(sdRef, [n4(L), chA, chB], 'oklab', '1');
     steps.push({ name: `--gamut-${stop}`, expr: fitSrgb(cand) });
   }
 
@@ -106,14 +108,14 @@ export function rampPart({ selector = '.ramp' } = {}) {
   const bgPow = col(`color(from ${bgRef} ${yAlphaRef})`, [
     `pow(max(.005,alpha),.56 + .09*${bgP})`,
     `${lcTxt}/114 + .062`,
-    `${lcMut}/114 + .062`,
+    '0',
   ], S, `calc(.5 + .5*${bgP})`);
   const apReg = `${P}ap`;
   steps.push({
     name: apReg,
     expr: col(bgPow, [
       'clamp(0,pow(max(0,r + (4*alpha - 3)*g),1.896 - .283*alpha),1)',
-      'clamp(0,pow(max(0,r + (4*alpha - 3)*b),1.896 - .283*alpha),1)',
+      'clamp(0,pow(max(0,r + (4*alpha - 3)*max(.5883,g - .1316)),1.896 - .283*alpha),1)',
       '2*alpha - 1',
     ], S, '1'),
   });
