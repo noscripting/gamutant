@@ -434,11 +434,17 @@ export function buildPipeDag() {
     node: d.raw(opToken(i), { kind: 'color' }),
   }));
 
-  const gateRgb = (cRef, wRef) => d.mix(
-    'srgb-linear',
-    d.rel(cRef, 'srgb-linear', ['r', 'g', 'b'], null),
-    d.rel(wRef, 'srgb-linear', [null, null, null], 'r'),
-  );
+  const gateRgb = (cRef, wRef) => {
+    const cNode = d.nodes[cRef.id];
+    const noA = (cNode.op === 'rel' && cNode.space === 'srgb-linear' && cNode.alpha === null)
+      ? cRef
+      : d.rel(cRef, 'srgb-linear', ['r', 'g', 'b'], null);
+    return d.mix(
+      'srgb-linear',
+      noA,
+      d.rel(wRef, 'srgb-linear', [null, null, null], 'r'),
+    );
+  };
   const gateAlpha = (cRef, wRef) => d.mix(
     'srgb-linear',
     d.rel(cRef, 'srgb-linear', ['alpha', 0, 0], null),
@@ -476,8 +482,8 @@ export function buildPipeDag() {
       srcRef, // 0: pass
       d.rel(srcRef, 'srgb', [d.clamp(0, r, 1), d.clamp(0, g, 1), d.clamp(0, b, 1)], 'alpha'), // 1: fit-srgb
       d.rel(srcRef, 'display-p3', [d.clamp(0, r, 1), d.clamp(0, g, 1), d.clamp(0, b, 1)], 'alpha'), // 2: fit-p3
-      d.rel(srcRef, 'srgb-linear', [d.div(r, rhDen), d.div(g, rhDen), d.div(b, rhDen)], 'alpha'), // 3: hdr-reinhard
-      d.rel(srcRef, 'srgb-linear', deutanChs, 'alpha'), // 4: cvd-deutan
+      d.rel(srcRef, 'srgb-linear', [d.div(r, rhDen), d.div(g, rhDen), d.div(b, rhDen)], null), // 3: hdr-reinhard
+      d.rel(srcRef, 'srgb-linear', deutanChs, null), // 4: cvd-deutan
       d.mat3(srcRef, RELIGHT_MATRICES.a.eye, { space: 'xyz-d65', alpha: 'alpha', minSf: 5 }), // 5: relight-a
       // 6: tint (reads percentage --gamut-pipe-amount, default 25%)
       d.raw(`color-mix(in oklab, white var(--gamut-pipe-amount, 25%), ${srcCssStr})`, {
@@ -624,10 +630,14 @@ export function buildCheckDag() {
 // ---------------------------------------------------------------------------
 // 5. alpha — CSS Color 5 alpha() + HDR-safe WebKit Q3 guard
 // ---------------------------------------------------------------------------
-export function buildAlphaDag() {
+export function buildAlphaDag({ forFn = false } = {}) {
   const d = new Dag('alpha');
   const rawIn = d.input('--gamut-in', { kind: 'color', noneSafe: false, symbolic: true });
-  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
+  if (!forFn) {
+    d.addModifier('.gamut-alpha', [{ name: '--gamut--cq-in', node: rawIn }]);
+  }
+  const inForGuard = forFn ? rawIn : d.input('--gamut--cq-in', { kind: 'color', fallback: rawIn, noneSafe: false, symbolic: true });
+  const inSafe = d.guardNoneHue(inForGuard, { preserveAlpha: true, preserveHdr: true });
   const alphaVal = d.input('--gamut-alpha-value', { kind: 'num', fallback: d.ch('alpha') });
 
   const nativeAlpha = d.alphaFn(rawIn, alphaVal);
@@ -689,7 +699,6 @@ export function buildColorEqualDag() {
   const pb2 = andFlags(EQ_PROBES.map(([sp, cs]) => fill2(eqB, sp, cs)));
   const selectFf = (ffVal, stdVal) => d.select([
     { cond: { kind: 'supports', feature: 'firefox' }, value: ffVal },
-    { cond: { kind: 'supports', feature: 'not-firefox' }, value: stdVal },
   ], stdVal);
   const oa = selectFf(fill3(eqA, 'oklab', pOk), oa2);
   const ob = selectFf(fill3(eqB, 'oklab', pOk), ob2);
@@ -739,7 +748,7 @@ export function buildLightDarkDag() {
 // ---------------------------------------------------------------------------
 // 8. adapt — CIE Bradford chromatic adaptation (with optional shared WebKit guard)
 // ---------------------------------------------------------------------------
-export function buildAdaptDag({ sharedGuard = false } = {}) {
+export function buildAdaptDag({ sharedGuard = false, forFn = false } = {}) {
   const d = new Dag('adapt');
 
   const wpNodes = {};
@@ -751,13 +760,20 @@ export function buildAdaptDag({ sharedGuard = false } = {}) {
   }
 
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'black', noneSafe: false, symbolic: true });
+  if (!forFn) {
+    d.addModifier('.gamut-adapt', [{ name: '--gamut--cq-in', node: rawIn }]);
+  }
+  const inForGuard = forFn ? rawIn : d.input('--gamut--cq-in', { kind: 'color', fallback: d.input('--gamut-in', { kind: 'color', noneSafe: false, symbolic: true }), noneSafe: false, symbolic: true });
   const inSafe = sharedGuard
     ? d.select([{ cond: { kind: 'supports', feature: 'not-alpha' }, value: d.raw('var(--gamut--cq-in)', { kind: 'color', symbolic: true }) }], rawIn)
-    : d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
+    : d.guardNoneHue(inForGuard, { preserveAlpha: true, preserveHdr: true });
   const fromIn = d.input('--gamut-from', { kind: 'color', fallback: wpNodes.d65, noneSafe: true, symbolic: false });
   const toIn = d.input('--gamut-to', { kind: 'color', fallback: wpNodes.d50, noneSafe: true, symbolic: false });
 
-  const cone = d.mat3(inSafe, BRADFORD_FWD, { space: 'xyz-d65', alpha: 1, minSf: 6 });
+  const cone = d.pin(
+    d.mat3(inSafe, BRADFORD_FWD, { space: 'xyz-d65', alpha: 1, minSf: 6 }),
+    { name: '--gamut--c1', reason: 'adapt-cone' },
+  );
 
   const coneRow = (row) => {
     const kw = SPACE_CHANNELS['xyz-d65'];
@@ -787,7 +803,7 @@ export function buildAdaptDag({ sharedGuard = false } = {}) {
   ], 1);
 
   const xyzOut = d.mat3(d.mix('xyz-d65', sp, sm), BRADFORD_INV, { space: 'xyz-d65', alpha: null, minSf: 6 });
-  d.output('--gamut-out', d.keepAlpha(xyzOut, inSafe, { space: 'xyz-d65' }));
+  d.output('--gamut-out', d.keepAlpha(xyzOut, rawIn, { space: 'xyz-d65' }));
   return d;
 }
 
@@ -919,6 +935,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
           fnName: '--gamut-alpha',
           args: ['--gamut-in', '--gamut-alpha-value none'],
           fallback: 'var(--gamut-in)',
+          fnDag: buildAlphaDag({ forFn: true }),
         },
       },
     ],
@@ -962,7 +979,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
       'adapt',
       {
         dag: buildAdaptDag({ sharedGuard }),
-        scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 1 },
+        scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 2 },
         clsOpts: {
           selector: '.gamut-adapt',
           prefix: '--gamut--ad-',
@@ -972,6 +989,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
           fnName: '--gamut-adapt',
           args: ['--gamut-in', '--gamut-from none', '--gamut-to none'],
           fallback: 'var(--gamut-in)',
+          fnDag: buildAdaptDag({ forFn: true }),
         },
       },
     ],
@@ -1034,7 +1052,32 @@ function assembleBundleCss(partCssList) {
     if (trimmed) bodies.push(trimmed);
   }
 
-  return [...topProps, ...topMediaProps, ...topKeyframes, ...bodies].join('\n');
+  // Share `.gamut-fit-screen` + `.gamut-screen-edge` `.gamut-current` rules
+  // and `.gamut-alpha` + `.gamut-adapt` HDR-safe WebKit Q3 guard into single comma-separated rules.
+  const q3Norm = (s) => s
+    .replace(/--gamut--(?:al|ad)-qg0/g, '--gamut--cq-hg0');
+
+  let merged = [...topProps, ...topMediaProps, ...topKeyframes, ...bodies.map(q3Norm)].join('\n')
+    // Merge identical `.gamut-fit-screen.gamut-current` and `.gamut-screen-edge.gamut-current` blocks
+    .replace(
+      /(@supports not \(-moz-orient: inline\) \{\n  )\.gamut-fit-screen\.gamut-current( \{ animation: gamut-current-in 1s linear paused; --gamut--sd: var\(--gamut--res\); \}\n  :where\()\.gamut-fit-screen\.gamut-current(\) \{ color: inherit; \}\n\})/,
+      '$1.gamut-fit-screen.gamut-current, .gamut-screen-edge.gamut-current$2.gamut-fit-screen.gamut-current, .gamut-screen-edge.gamut-current$3',
+    )
+    .replace(
+      /@supports not \(-moz-orient: inline\) \{\n  \.gamut-screen-edge\.gamut-current \{ animation: gamut-current-in 1s linear paused; --gamut--sd: var\(--gamut--res\); \}\n  :where\(\.gamut-screen-edge\.gamut-current\) \{ color: inherit; \}\n\}\n?/,
+      '',
+    );
+  // Merge identical WebKit Q3 guard for (alpha, adapt)
+  merged = merged
+    .replace(
+      /(@supports not \(color: alpha\(from red \/ 0\.5\)\) \{\n  )\.gamut-alpha( \{ --gamut--cq-hg0: [^}]+\}\n\})/,
+      '$1.gamut-alpha, .gamut-adapt$2',
+    )
+    .replace(
+      /@supports not \(color: alpha\(from red \/ 0\.5\)\) \{\n  \.gamut-adapt \{ --gamut--cq-hg0: [^}]+\}\n\}\n?/,
+      '',
+    );
+  return merged;
 }
 
 export function compileCoreBundle({ pool = new DagFnPool('--gamut--d') } = {}) {

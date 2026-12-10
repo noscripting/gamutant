@@ -1,6 +1,6 @@
 // Pure PostCSS AST optimization, compaction, @supports coalescing, and @layer wrapping passes for build.mjs.
 import { brotliCompressSync, constants as zc } from 'node:zlib';
-import { extractParamNames, optimizeFnSheet, orderFnForBrotli, runAstHopOpt, stripNestedCalc } from './functions.mjs';
+import { extractParamNames, materializeTypedFnLocals, optimizeFnSheet, orderFnForBrotli, runAstHopOpt, stripNestedCalc } from './functions.mjs';
 import { hoistPostInlineColorCse } from './css-linker.mjs';
 
 export const topRules = (body) => {
@@ -712,6 +712,7 @@ export function minifyAst(root) {
       if (s.includes('rec2100') || s.includes('bt2390') || s.includes('ictcp') || s.includes('jzazbz') || s.includes('jzczhz') || s.includes('contrast-score')) return 7;
       if (s.includes('okhsl') || s.includes('okhsv') || s.includes('--gamut--ok-') || s.includes('fit-screen') || s.includes('screen-edge') || s.includes('--gamut--fit-') || s.includes('--gamut--ray-') || s.includes('--gamut--ad-') || s.includes('--gamut--step-')) return 6;
     }
+    if (n.value && (n.value.includes('.39633') || n.value.includes('-.10556'))) return 6;
     return 5;
   };
   const minifyExpr = (raw, { prec = 5 } = {}) => {
@@ -967,6 +968,91 @@ function renameFnLocalGroup(group, { fnNames, classNames, propNames, localPrefix
   }
 }
 
+// Graph-align strictly-local `--<a..z0..9>` declaration names across standalone `@function` definitions
+// by structural RHS signature so shared math across function families uses identical local names for Brotli.
+function alignFnLocalsForBrotli(root, fnNames) {
+  const sigUsers = new Map();
+  const fnInfos = [];
+  root.walkAtRules('function', (a) => {
+    const nm = a.params.match(/^(--[\w-]+)/)?.[1];
+    if (!nm || nm.startsWith('--gamut--')) return;
+    const pNames = new Set();
+    const open = a.params.indexOf('(');
+    const close = a.params.lastIndexOf(')');
+    if (open >= 0 && close > open) {
+      for (const m of a.params.slice(open + 1, close).matchAll(/(--[\w-]+)/g)) pNames.add(m[1]);
+    }
+    // Collect all custom properties declared unconditionally or conditionally inside this function
+    const declProps = new Set();
+    const localSig = new Map();
+    const declOrder = [];
+    const seenRead = new Set();
+    a.walkDecls((d) => {
+      if (d.prop.startsWith('--')) declProps.add(d.prop);
+      for (const m of d.value.matchAll(/(--[\w-]+)(?![\w-(])/g)) seenRead.add(m[1]);
+    });
+    // Only rename strictly-local short `--[a-z0-9]+` names (never params, never `--_*` cross-call free vars, never `--gamut-*`)
+    const eligible = new Set();
+    for (const p of declProps) {
+      if (/^--[a-z0-9]+$/.test(p) && !pNames.has(p) && !fnNames.has(p)) eligible.add(p);
+    }
+    const used = new Set([...pNames]);
+    for (const r of seenRead) if (!eligible.has(r)) used.add(r);
+    a.walkDecls((d) => {
+      if (!eligible.has(d.prop) || localSig.has(d.prop)) return;
+      const norm = d.value
+        .replace(/--gamut--d[cn]\d+\(/g, '--gamut--d(')
+        .replace(/var\((--[\w-]+)(?=[,)])/g, (_, v) => (pNames.has(v) ? `P${v}` : localSig.has(v) ? `L${localSig.get(v).slice(0, 24)}` : `V${v}`));
+      localSig.set(d.prop, norm);
+      declOrder.push(d.prop);
+      if (!sigUsers.has(norm)) sigUsers.set(norm, new Set());
+      sigUsers.get(norm).add(nm);
+    });
+    if (declOrder.length) fnInfos.push({ a, nm, localSig, declOrder, used, map: new Map() });
+  });
+  const infoByName = new Map(fnInfos.map((x) => [x.nm, x]));
+  const sharedSigs = [...sigUsers.entries()]
+    .filter(([, s]) => s.size >= 2)
+    .sort((a, b) => b[1].size - a[1].size || b[0].length - a[0].length || (a[0] < b[0] ? -1 : 1));
+  for (const [sig, fnSet] of sharedSigs) {
+    for (let sl = 0; ; sl++) {
+      const cand = `--${encFnLocal(sl)}`;
+      if (cand.startsWith('--_') || cand === '--store-fn-invalid') continue;
+      let ok = true;
+      for (const fnName of fnSet) {
+        if (infoByName.get(fnName).used.has(cand)) { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (const fnName of fnSet) {
+        const inf = infoByName.get(fnName);
+        for (const prop of inf.declOrder) {
+          if (inf.localSig.get(prop) === sig && !inf.map.has(prop)) {
+            inf.map.set(prop, cand);
+            inf.used.add(cand);
+            break;
+          }
+        }
+      }
+      break;
+    }
+  }
+  for (const inf of fnInfos) {
+    let sl = 0;
+    for (const prop of inf.declOrder) {
+      if (inf.map.has(prop)) continue;
+      let cand;
+      do { cand = `--${encFnLocal(sl++)}`; } while (inf.used.has(cand) || cand.startsWith('--_') || cand === '--store-fn-invalid');
+      inf.map.set(prop, cand);
+      inf.used.add(cand);
+    }
+    const rep = (t) => t.replace(/--[a-z0-9]+(?![\w-(])/g, (m) => inf.map.get(m) ?? m);
+    inf.a.walkDecls((d) => {
+      d.prop = inf.map.get(d.prop) ?? d.prop;
+      d.value = rep(d.value);
+    });
+  }
+}
+
 // Compact purely function-local private variables to a shared per-function pool.
 export function compactFnLocals(root, { localPrefix = '--gamut---', samePrefix = '--gamut---_', hintMap = null, classProps = null } = {}) {
   optimizeFnSheet(root);
@@ -989,6 +1075,8 @@ export function compactFnLocals(root, { localPrefix = '--gamut---', samePrefix =
     stripNestedCalc(root);
     runAstHopOpt(root);
     minifyAst(root);
+    alignFnLocalsForBrotli(root, fnNames);
+    materializeTypedFnLocals(root);
     orderFnForBrotli(root, (s) => compactPrivates(s, { outPrefix: '--gamut--_' }));
   }
 }

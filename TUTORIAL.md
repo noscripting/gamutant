@@ -179,6 +179,13 @@ On `#00C248`, `.l-out` computes `--l` to `0.709` (OkLab lightness); changing `--
 
 Where native CSS `@function` parses, link `dist/fn.css` (`import "gamutant.css/fn"`) to call any of the 47 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
 
+### Keeping hover and layout restyles fast
+
+Heavy solvers compute their custom properties during style recalculation. Two layout patterns keep unrelated hover, `opacity`, or state updates near zero cost across Chrome 158, WebKit 26.4, and Firefox 161:
+
+- **Prefer stylesheet rules over inline `style=""` for inputs on elements whose `opacity` changes.** Moving `--gamut-in` from inline `style` to a class or attribute selector keeps the matched-properties cache warm on `opacity` toggles (measured at 1.04 µs/element against 69.53 µs inline on a 12-stage color chain).
+- **Split compute parent from interactive child when mutating unrelated custom properties or `z-index`.** Because `--gamut-out` and `--gamut-text` inherit, placing the gamutant class on a wrapper and applying hover classes or unrelated `--*` mutations on its child avoids recomputing the color chain (measured at 2.08–2.60 µs per element across all three engines).
+
 ## Next
 
 - [CSS Color 4 §14: Gamut Mapping](https://drafts.csswg.org/css-color-4/#gamut-mapping)

@@ -112,9 +112,16 @@ const ZCAM_CONE = camMmul(
 for (const [name, m] of [
   ['CAM16 M16', CAM_M16],
   ['CAM16 M16^-1', inv(CAM_M16)],
+  ['Jzazbz CONE^-1', inv(ZCAM_CONE)],
   ['ZCAM CONE * M16^-1', camMmul(ZCAM_CONE, inv(CAM_M16))],
   ['ZCAM M16 * CONE^-1', camMmul(CAM_M16, inv(ZCAM_CONE))],
 ]) m.forEach((r, i) => REF.push([`${name}, row ${i + 1}`, r]));
+// JzCzhz oklab(0.99, +-0.002 cos/sin) -> xyz-d65 inverse Jacobian: 1/(3 * 0.99^2 * 0.002) * LMS_TO_OK * XYZ_TO_LMS_OK
+{
+  const jzHueScale = 1 / (3 * 0.99 * 0.99 * 0.002);
+  const jzHueM = camMmul(LMS_TO_OK, XYZ_TO_LMS_OK);
+  for (const i of [1, 2]) REF.push([`JzCzhz oklab(0.99, +-0.002) hue Jacobian, row ${i + 1}`, jzHueM[i].map((v) => v * jzHueScale)]);
+}
 // Multi-substrate FOGRA39 / Uncoated / Newsprint Yule-Nielsen Neugebauer Jacobian warm-start inverses (.gamut-soft-proof)
 for (const [id, prof] of Object.entries(PRESS_PROFILES)) {
   prof.Minv.forEach((r, i) => {
@@ -216,7 +223,10 @@ for (let i = 0; i < 31; i++) {
   cieRows.push([`CIE 31-band D65 sRGB basis at ${400 + 10 * i} nm`, [SPECTRAL_31_BASIS[0][i], SPECTRAL_31_BASIS[1][i], SPECTRAL_31_BASIS[2][i]]]);
   cieRows.push([`CIE 31-band D65 metamer null-space at ${400 + 10 * i} nm`, [SPECTRAL_31_METAMERS[0][i], SPECTRAL_31_METAMERS[1][i], SPECTRAL_31_METAMERS[2][i]]]);
 }
-for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) REF.push([`Bradford LMS->sRGB-linear, row ${i + 1}`, r]);
+for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) {
+  REF.push([`Bradford LMS->sRGB-linear, row ${i + 1}`, r]);
+  REF.push([`2 * Bradford LMS->sRGB-linear, row ${i + 1}`, r.map((v) => v * 2)]);
+}
 // CSS Color 4 exact rational XYZ-D65->sRGB-linear numerator rows (denominators 7918, 878810, 12673 in extract.mjs)
 const SRGB_RAT_DEN = [7918, 878810, 12673];
 X2S_M.forEach((r, i) => REF.push([`CSS Color 4 XYZ->sRGB-linear x ${SRGB_RAT_DEN[i]}, row ${i + 1}`, r.map((x) => Math.round(x * SRGB_RAT_DEN[i]))]));

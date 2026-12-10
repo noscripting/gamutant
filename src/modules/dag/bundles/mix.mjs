@@ -69,7 +69,40 @@ const MIX_NUM_BANK = Array.from({ length: 9 }, (_, i) => `--gamut--n${i}`);
 // 1. `color-mix` + `.mix-paint` (Kubelka-Munk 18-wavelength pigment mixing)
 // ---------------------------------------------------------------------------
 
-function addMixPercentages(d, { forFn = false, pinTailWeights = false } = {}) {
+function computeMixPctsJs(env) {
+  const inputs = env?.inputs ?? {};
+  const count = inputs['--gamut-count'] !== undefined ? Number(inputs['--gamut-count']) : 2;
+  const used = [];
+  const v = [];
+  for (let k = 1; k <= MIX_COUNT; k++) {
+    used.push(Math.max(0, Math.min(1, count - (k - 1))));
+    const raw = inputs[`--gamut-pct-${k}`];
+    if (raw === undefined || raw === null || raw === '' || raw === 'initial' || raw === 'none') {
+      v.push(-1e25);
+    } else {
+      const n = Number(raw);
+      v.push(Number.isFinite(n) ? n : (k <= 2 ? NaN : -1));
+    }
+  }
+  let S = 0, O = 0;
+  for (let i = 0; i < MIX_COUNT; i++) {
+    S += used[i] * Math.max(0, v[i]);
+    O += used[i] * (v[i] < -0.5 ? 1 : 0);
+  }
+  S = Math.min(100, S);
+  O = Math.max(1, O);
+  const rem = (100 - S) / O;
+  const p = [];
+  let T = 0;
+  for (let i = 0; i < MIX_COUNT; i++) {
+    const pi = used[i] * (Math.max(0, v[i]) + (v[i] < -0.5 ? rem : 0));
+    p.push(pi);
+    T += pi;
+  }
+  return { p, T };
+}
+
+function addMixPercentages(d, { forFn = false } = {}) {
   const countIn = forFn
     ? fnCountDag(d, '--gamut-', MIX_COUNT)
     : d.input('--gamut-count', { kind: 'num', defaultVal: 2, range: [0, 100] });
@@ -113,9 +146,7 @@ function addMixPercentages(d, { forFn = false, pinTailWeights = false } = {}) {
 
   const p = [];
   for (let i = 0; i < MIX_COUNT; i++) {
-    let pi = d.mul(used[i], d.add(d.max(0, v[i]), d.mul(d.pos(d.sub(-0.5, v[i])), rem)));
-    if (pinTailWeights && i >= 2) pi = d.pin(pi, { name: MIX_NUM_BANK[5 + (i - 2)], reason: 'km-weight-share' });
-    p.push(pi);
+    p.push(d.mul(used[i], d.add(d.max(0, v[i]), d.mul(d.pos(d.sub(-0.5, v[i])), rem))));
   }
   const T = d.add(...p);
   const badSum = d.add(...badTerms);
@@ -137,8 +168,8 @@ function checkMixValidEnv(env) {
 
 function mixGateExprCss() {
   const usedStr = (k) => (k === 1 ? 'clamp(0, var(--gamut-count, 2), 1)' : `clamp(0, var(--gamut-count, 2) - ${k - 1}, 1)`);
-  const vStr = (k) => (k <= 2 ? '(var(--gamut-pct-' + k + ', -1e25) + 0)' : `(var(${MIX_NUM_BANK[k - 3]}) - 1)`);
-  const badStr = (k) => `(max(0, sign(${vStr(k)} + 1e24)) * max(0, sign(abs(${vStr(k)} - 50) - 50)))`;
+  const vStr = (k) => (k <= 2 ? `var(--gamut-pct-${k}, -1e+25)` : `(var(${MIX_NUM_BANK[k - 3]}) - 1)`);
+  const badStr = (k) => `(max(0, sign(${vStr(k)} + 1e+24)) * max(0, sign(abs(${vStr(k)} - 50) - 50)))`;
   return `calc((${Array.from({ length: MIX_COUNT }, (_, i) => `${usedStr(i + 1)} * ${badStr(i + 1)}`).join(' + ')}) * 200%)`;
 }
 
@@ -154,43 +185,61 @@ export function buildColorMixDag({ forFn = false } = {}) {
   for (let i = 1; i < MIX_COUNT - 1; i++) P.push(d.add(P[i - 1], p[i]));
   P.push(T);
 
-  const share = (idx) => {
+  const shareB = (idx) => {
     const zero = d.sub(1, d.sign(P[idx]));
-    return d.div(d.add(P[idx - 1], zero), d.add(P[idx], d.mul(2, zero)));
+    return d.div(d.add(p[idx], zero), d.add(P[idx], d.mul(2, zero)));
   };
 
   let cur = d.input('--gamut-1', { kind: 'color', defaultVal: 'transparent', symbolic: true });
   for (let k = 2; k <= MIX_COUNT; k++) {
-    // Unset color k falls back to `cur` so mixing at 100%/0% preserves `none` components in every space!
+    // Unset color k falls back to `cur` in DAG/evalDag; class mode rewrites to IACVT short-circuit
+    // `var(--gamut-k)` BEFORE `calc(shareB * 100%)` so unset slots abort with 0 calc expansion!
     const ck = d.input(`--gamut-${k}`, { kind: 'color', fallback: cur, symbolic: true });
-    let next = d.mix(sp, cur, ck, { pA: share(k - 1) });
-    if (k === 3 || k === 5) next = d.pin(next, { name: MIX_COLOR_BANK[k === 3 ? 0 : 1], reason: 'mix-stage-barrier' });
+    let next = d.mix(sp, cur, ck, { pB: shareB(k - 1) });
+    if (k === 2 || k === 4 || k === 6) {
+      next = d.pin(next, { name: MIX_COLOR_BANK[(k / 2) - 1], reason: 'mix-stage-barrier' });
+    }
     cur = next;
   }
   const res = cur;
 
   const tFrac = d.min(1, d.div(d.round(T, 0.001), 100));
 
-  // Percentage validation `<percentage>` IACVT gate in `sp` built from `--gamut-1` (NOT `NONE_SRGB` and NOT `alpha()`),
-  // so `none` components (including `/ none` alpha) stay missing in every color space across all 3 engines!
-  const gateCss = forFn
-    ? 'color-mix(in var(--gamut-space, oklab), var(--gamut-1, transparent) --gamut--mx-pg(calc(var(--_b_bad) * 200%)), var(--gamut-1, transparent) 100%)'
-    : 'color-mix(in var(--gamut-space, oklab), var(--gamut-1, transparent) 100%, var(--gamut-1, transparent) var(--gamut--mx-g))';
-
-  const gateNode = d.raw(gateCss, {
-    kind: 'color',
-    jsEval: (env) => {
-      const rawSp = String(env.inputs?.['--gamut-space'] ?? 'oklab').trim().split(/\s+/)[0] || 'oklab';
-      return { space: rawSp === 'xyz' ? 'xyz-d65' : rawSp, coords: [null, null, null], alpha: null };
-    },
-  });
-
-  const validGate = d.raw('1', { kind: 'kw', range: [0, 1], jsEval: (env) => (checkMixValidEnv(env) ? 1 : 0) });
-  const pA = forFn ? tFrac : d.mul(tFrac, validGate);
-  const resGated = d.mix(sp, res, gateNode, { pA: 1, pB: 0 });
-  const out = d.mix(sp, res, resGated, { pA, pB: 0 });
+  let out;
+  if (forFn) {
+    const gateCss = 'color-mix(in var(--gamut-space, oklab), var(--gamut-1, transparent) --gamut--mx-pg(calc(var(--_b_bad) * 200%)), var(--gamut-1, transparent) 100%)';
+    const gateNode = d.raw(gateCss, {
+      kind: 'color',
+      jsEval: (env) => {
+        const rawSp = String(env.inputs?.['--gamut-space'] ?? 'oklab').trim().split(/\s+/)[0] || 'oklab';
+        return { space: rawSp === 'xyz' ? 'xyz-d65' : rawSp, coords: [null, null, null], alpha: null };
+      },
+    });
+    const resGated = d.mix(sp, res, gateNode, { pA: 1, pB: 0 });
+    out = d.mix(sp, res, resGated, { pA: tFrac, pB: 0 });
+  } else {
+    // Exact 0.1.5 single-mix IACVT `<percentage>` gate: `--gamut--mx-g` is `0%` valid / `200%` IACVT,
+    // `resGated = color-mix(in sp, res 100%, var(--gamut-1, transparent) 0%)` preserves `none` components
+    // and `0% + 0% -> 50/50` while propagating invalid `--gamut-1` directly to `--gamut-out` (FL5).
+    const c1 = d.input('--gamut-1', { kind: 'color', defaultVal: 'transparent', symbolic: true });
+    const resGated = d.mix(sp, res, c1, { pA: 1, pB: 0 });
+    const validGate = d.raw('1', { kind: 'kw', range: [0, 1], jsEval: (env) => (checkMixValidEnv(env) ? 1 : 0) });
+    // In CSS, `0%` is rewritten to `var(--gamut--mx-g)`; in pure-JS `evalDag`, `0% + 0%` gets `1e-12` so
+    // `mixColors` preserves exact 50/50 RGB channels at alpha ~0 (matching CSS Color 5 `calc(0%)` in browsers).
+    const gatePB = d.raw('0', {
+      kind: 'kw',
+      range: [0, 0],
+      jsEval: (env) => (checkMixValidEnv(env) && computeMixPctsJs(env).T === 0 ? 1e-12 : 0),
+    });
+    out = d.mix(sp, res, resGated, { pA: d.mul(tFrac, validGate), pB: gatePB });
+  }
 
   d.output('--gamut-out', out);
+  if (!forFn) {
+    // Expose p1..p6 via distinct wrapper nodes so `p[0..5]` are NOT in `rootSet` (lower-class hoists all 6 once!)
+    // and `.color-mix.mix-paint` reuses `--gamut--mx-p1..p6` directly with 0 duplicate `@property`.
+    for (let i = 0; i < MIX_COUNT; i++) d.output(`--gamut--mx-p${i + 1}`, d.max(0, p[i]));
+  }
   if (forFn) {
     const badPin = d.pin(badSum, { name: '--_bad', reason: 'pct-gate' });
     d.output('--_bad', badPin);
@@ -204,7 +253,19 @@ export function buildPaintDag({ forFn = false } = {}) {
   const { A, W } = paintData;
   const S = A[0].length;
   const G = Math.ceil(S / 3);
-  const { p, T, badSum } = addMixPercentages(d, { forFn, pinTailWeights: true });
+  let p, T, badSum = null;
+  if (forFn) {
+    ({ p, T, badSum } = addMixPercentages(d, { forFn: true }));
+  } else {
+    // Class mode `.color-mix.mix-paint` always pairs with `.color-mix`, which already computes `--gamut--mx-p1..p6`
+    // and `--gamut--mx-g`: reuse them directly (0 extra `<number>` `@property`, exact 13-property color-mix family).
+    p = Array.from({ length: MIX_COUNT }, (_, i) => d.raw(`var(--gamut--mx-p${i + 1})`, {
+      kind: 'num',
+      range: [0, 100],
+      jsEval: (env) => computeMixPctsJs(env).p[i],
+    }));
+    T = d.add(...p);
+  }
 
   // Exact median-basis rewrite from modules/mix.mjs paintIr()
   const B = [
@@ -230,14 +291,20 @@ export function buildPaintDag({ forFn = false } = {}) {
     const resTerms = [];
     for (let i = 0; i < 3; i++) {
       if (ds[i] === 0) continue;
-      resTerms.push(ds[i] === 1 ? pairChs[i]() : ds[i] === -1 ? d.neg(pairChs[i]()) : d.mul(pairChs[i](), ds[i]));
+      resTerms.push(
+        ds[i] === 1 ? pairChs[i]()
+        : ds[i] === -1 ? d.neg(pairChs[i]())
+        : ds[i] < 0 ? d.neg(d.mul(pairChs[i](), -ds[i]))
+        : d.mul(pairChs[i](), ds[i]),
+      );
     }
+    const linTerm = (ch, coef) => (coef < 0 ? d.neg(d.mul(ch, d.num(-coef, 4))) : d.mul(ch, d.num(coef, 4)));
     const terms = [
       ...(s ? [d.mul(mExpr, d.num(s, 3))] : []),
       ...(resTerms.length ? [d.mul(d.num(5e-5, 2), d.add(...resTerms))] : []),
-      d.mul('r', d.num(B[4][q] - s, 4)),
-      d.mul('g', d.num(B[5][q] - s, 4)),
-      d.mul('b', d.num(B[6][q] - s, 4)),
+      linTerm('r', B[4][q] - s),
+      linTerm('g', B[5][q] - s),
+      linTerm('b', B[6][q] - s),
     ];
     return d.max(1e-16, d.add(...terms));
   };
@@ -250,13 +317,18 @@ export function buildPaintDag({ forFn = false } = {}) {
   const mix6 = (arr) => d.mix('srgb-linear', balSum(arr.slice(0, 4)), d.mix('srgb-linear', arr[4], arr[5]), { pB: d.num(1 / 3, 6) });
 
   const yExpr = d.max(1e-16, d.add(d.mul(d.num(0.212639, 5), 'r'), d.mul(d.num(0.715169, 5), 'g'), d.mul(d.num(0.0721923, 5), 'b')));
-  const ks = (c) => d.div(d.mul(500, 'alpha', d.sub(1, c), d.sub(1, c)), d.max(1e-16, c));
-  const km2 = (c) => d.div('b', d.max(1e-30, d.add('b', c, d.sqrt(d.max(0, d.mul(c, d.add(c, d.mul(2, 'b'))))))));
+  // `reflCh` guarantees each channel >= 1e-16 and `b >= 0`, so `c > 0` and `c * (c + 2 * b) >= 0` (exact 0.1.5).
+  const ks = (c) => d.div(d.mul(500, 'alpha', d.sub(1, c), d.sub(1, c)), c);
+  const km2 = (c) => d.div('b', d.max(1e-30, d.add('b', c, d.sqrt(d.mul(c, d.add(c, d.mul(2, 'b')))))));
 
   const cols = Array.from({ length: MIX_COUNT }, (_, i) => d.input(`--gamut-${i + 1}`, { kind: 'color', defaultVal: 'transparent', symbolic: true }));
   const aExprs = p.map((pk) => d.mul(yExpr, pk, pk, d.num(1e-4, 2)));
-  const cNodes = cols.map((col, i) => d.rel(col, 'srgb-linear', [d.mul(1000, aExprs[i]), 0, 0], 1));
-  const cd = d.pin(d.rel(mix6(cNodes), 'srgb-linear', [null, null, 'r'], 1), { name: MIX_COLOR_BANK[6], reason: 'km-denom-share' });
+  // Divide by 0.001 (instead of `* 1000`) so `ir.mjs` preserves the shared `aExprs[i]` ref instead of flattening `1000 * 1e-4`.
+  const cNodes = cols.map((col, i) => d.rel(col, 'srgb-linear', [d.div(aExprs[i], 0.001), 0, 0], 1));
+  const cdRaw = d.rel(mix6(cNodes), 'srgb-linear', [null, null, 'r'], 1);
+  // Keep `cd` unregistered in class mode (0 extra `<color>` `@property`, matching 0.1.5's 6-slot paint family)
+  // while pinning in `@function` mode where locals are free.
+  const cd = forFn ? d.pin(cdRaw, { name: MIX_COLOR_BANK[6], reason: 'km-denom-share' }) : cdRaw;
 
   const nNodes = [];
   for (let j = 0; j < G; j++) {
@@ -278,7 +350,13 @@ export function buildPaintDag({ forFn = false } = {}) {
   }
 
   const fix4 = (x) => Number(x.toFixed(4));
-  const row2 = (ch, idx) => d.add(d.mul('r', d.num(fix4(W[ch][2 * idx] * 9), 5)), d.mul('g', d.num(fix4(W[ch][2 * idx + 1] * 9), 5)));
+  const row2 = (ch, idx) => {
+    const c0 = fix4(W[ch][2 * idx] * 9), c1 = fix4(W[ch][2 * idx + 1] * 9);
+    return d.add(
+      d.mul('r', d.num(c0, 5)),
+      c1 < 0 ? d.neg(d.mul('g', d.num(-c1, 5))) : d.mul('g', d.num(c1, 5)),
+    );
+  };
   const qs = pairs.map((pr, idx) => {
     const inv = d.rel(pr, 'srgb-linear', [km2('r'), km2('g'), 0], 1);
     return d.rel(inv, 'srgb-linear', [row2(0, idx), row2(1, idx), row2(2, idx)], 1);
@@ -322,7 +400,7 @@ function checkScaleValidEnv(env) {
 function scaleGateExprCss() {
   const terms = Array.from({ length: SCALE_STOPS }, (_, i) => {
     const k = i + 1;
-    const u = `max(0, sign(-1e30 - var(--gamut-at-${k}, -1e31)))`;
+    const u = `max(0, sign(-1e+30 - var(--gamut-at-${k}, -1e+31)))`;
     return k === 1 ? u : `${u} * clamp(0, var(${MIX_NUM_BANK[0]}) - ${k - 1}, 1)`;
   });
   return `calc((${terms.join(' + ')}) * 200%)`;
@@ -570,8 +648,8 @@ function buildLayersModifierRules() {
   const r6Expr = `color(from ${L(6)} srgb calc(r + 0) calc(g + 0) calc(b + 0) / calc(alpha + 0))`;
   const a5Expr = `color-mix(in srgb, color(from ${L(5)} srgb calc(alpha + 0) none none / 1), color(from ${L(6)} srgb none calc(alpha + 0) none / 1))`;
   const a1Expr = `color-mix(in srgb, color(from ${L(1)} srgb calc(alpha + 0) none none / 1), color(from var(--gamut--ly-a2) srgb none calc(r + g * (1 - r)) none / 1))`;
-  const aRef = (k) => (k === 5 ? a5Expr : k === 1 ? a1Expr : `var(--gamut--ly-a${k})`);
-  const bRef = (k) => (k === 5 ? r6Expr : `var(--gamut--ly-r${k + 1})`);
+  const aRef = (k) => `var(--gamut--ly-a${k})`;
+  const bRef = (k) => `var(--gamut--ly-r${k + 1})`;
 
   const c01 = 'clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1)';
   const lum = '(.3 * r + .59 * g + .11 * b)';
@@ -611,6 +689,9 @@ function buildLayersModifierRules() {
     // Prevent outer `.color-layers.blend-*` from leaking `--gamut--ly-s*` into nested normal `.color-layers`.
     `.color-layers { ${below.map((k) => `--gamut--ly-s${k}: initial;`).sort().join(' ')} }`,
     `.color-layers:is(${allModes.map((m) => `.blend-${m}`).join(', ')}) { ${fmtDecls([
+      { name: '--gamut--ly-r6', expr: r6Expr },
+      { name: '--gamut--ly-a5', expr: a5Expr },
+      { name: '--gamut--ly-a1', expr: a1Expr },
       { name: '--gamut--ly-z1', expr: 'srgb calc(r + 0) calc(g + 0) calc(b + 0) / none' },
       { name: '--gamut--ly-ag1', expr: 'srgb none none none / calc(r * (1 - g))' },
       { name: '--gamut--ly-agg', expr: 'srgb none none none / calc(r * g)' },
@@ -689,8 +770,6 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     const dWrap = d.sub(180, d.mod(d.sub(180, d.mul(360, d.sub('c', 'l'))), 360));
     const bothChr = d.pos(d.sub('alpha', 0.75));
     const is180 = d.pos(d.sub(d.abs(dWrap), 179.9));
-    // Pack `dir` into `alpha`: -1 -> 0.25, 0 -> 0.5, +1 -> 0.75; when |dWrap| === 180°, CSS Color 4 `longer` does NOT flip
-    // (encode `is180` in `l = 0` vs `1` via `oklch -> oklab`? Even simpler: carry `is180` in `oklab.b`!).
     const dirCol = d.rel(hPack, 'oklch', [null, null, null], d.add(0.5, d.mul(0.25, bothChr, d.sign(dWrap))));
     const eq180Col = d.rel(
       d.rel(hPack, 'oklch', [d.mul(bothChr, is180), 0, 0], 1),
@@ -723,7 +802,9 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     const capC = d.mul(d.min('c', 4), d.pos(d.mul('l', d.sub(1, 'l'))));
     if (k === 0 || k === GRAD_STOPS - 1) {
       const rawS = d.mix('oklch', a, b, { pB: q });
-      return d.rel(d.rel(rawS, 'oklch', [capL, capC, 'h'], null), 'oklab', ['l', 'a', 'b'], null);
+      const lab = d.rel(d.rel(rawS, 'oklch', [capL, capC, 'h'], 1), 'oklab', ['l', 'a', 'b'], 1);
+      const vPinned = d.pin(lab, { name: `--gamut--fg-v${k}`, reason: 'fg-stop-src' });
+      return d.rel(vPinned, 'oklab', ['l', 'a', 'b'], null);
     }
     if (forFn) {
       const rawS = d.select([
@@ -734,10 +815,11 @@ export function buildFitGradientDag({ forFn = false } = {}) {
         { cond: { kind: 'style', prop: '--gamut-gradient-hue', value: 'decreasing' }, value: d.mix('oklch', a, b, { pB: q, hue: 'decreasing' }) },
         { cond: { kind: 'style', prop: '--gamut-gradient-hue', value: 'decreasing hue' }, value: d.mix('oklch', a, b, { pB: q, hue: 'decreasing' }) },
       ], d.mix('oklch', a, b, { pB: q, hue: 'shorter' }));
-      return d.rel(d.rel(rawS, 'oklch', [capL, capC, 'h'], null), 'oklab', ['l', 'a', 'b'], null);
+      const lab = d.rel(d.rel(rawS, 'oklch', [capL, capC, 'h'], 1), 'oklab', ['l', 'a', 'b'], 1);
+      const vPinned = d.pin(lab, { name: `--gamut--fg-v${k}`, reason: 'fg-stop-src' });
+      return d.rel(vPinned, 'oklab', ['l', 'a', 'b'], null);
     }
-    // Fuse hue-arc shift + l/c clamp into ONE oklch hop and pin `vSrc` (opaque oklab) so each stop's
-    // source color is evaluated ONCE instead of 6× (cuts both symbolic tokens and 3-engine runtime!).
+    // Pin all 9 stops `v0..v8` directly as opaque `oklab(... / 1)` (WebKit-safe, zero missing-alpha `@property`).
     const baseMix = d.mix('oklch', a, b, { pB: q });
     const hShifted = d.add('h', d.mul(d.sub(d.mul(2880, 'alpha'), 1440), d.clamp(0, q, 1)));
     const gdAlpha = d.rel(gdPin, 'oklch', [null, null, null], 'alpha');
@@ -769,12 +851,29 @@ export function buildFitGradientDag({ forFn = false } = {}) {
   const qs = [];
   const V_STEPS = [0.2, 0.1, 0.05, 0.025];
 
+  // Missing-alpha `vSrc` preserves full 1/255 alpha resolution in Firefox when mixed with `oklab(0 0 0 / t)`.
+  const atLabOf = (vSrc) => (tCol) => d.rel(
+    d.mix('oklab', vSrc, tCol),
+    'oklab',
+    [d.mul(2, 'l'), d.mul(2, 'alpha', 'a'), d.mul(2, 'alpha', 'b')],
+    'alpha',
+  );
+
   for (let k = 0; k < GRAD_STOPS; k++) {
-    const q = d.input(`--gamut--q${k}`, { kind: 'num', defaultVal: k / (GRAD_STOPS - 1) });
+    // `--gamut--q0..q8` are registered `<number>` `@property` with initial-value `k / 8`, so class mode
+    // needs zero `, 0.125` fallback literals (matching 0.1.5); `@function` mode folds constant `k / 8` directly!
+    const qVal = k / (GRAD_STOPS - 1);
+    const q = forFn
+      ? d.num(qVal, 6)
+      : d.raw(`var(--gamut--q${k})`, {
+          kind: 'num',
+          range: [0, 1],
+          jsEval: (env) => Number(env?.inputs?.[`--gamut--q${k}`] ?? qVal),
+        });
     qs.push(q);
     const vSrc = buildVSrc(k, fromIn, toIn, q);
     srcs.push(vSrc);
-    const atLab0 = (tCol) => d.rel(d.mix('oklab', vSrc, tCol), 'oklab', [d.mul(2, 'l'), d.mul(2, 'alpha', 'a'), d.mul(2, 'alpha', 'b')], 'alpha');
+    const atLab0 = atLabOf(vSrc);
     let cur = d.rel(d.rel(vSrc, 'oklab', ['l', 'a', 'b'], 'l'), tgt, [0, 0, 0], d.clamp(0.002, tHyb, 1));
     for (const w of V_STEPS) {
       cur = d.rel(atLab0(cur), tgt, [0, 0, 0], d.clamp(0.002, d.add('alpha', d.mul(w, okExpr)), 1));
@@ -782,26 +881,9 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     curs.push(cur);
   }
 
-  // Single-level 3-per-register zb0..zb2 packing keeps symbolic currentColor strictly <= 56,000 tokens
-  const zbs = [0, 1, 2].map((g) => {
-    const p0 = d.rel(curs[3 * g], 'oklab', ['alpha', null, null], 1);
-    const p1 = d.rel(curs[3 * g + 1], 'oklab', [null, 'alpha', null], 1);
-    const p2 = d.rel(curs[3 * g + 2], 'oklab', [null, null, 'alpha'], 1);
-    return d.pin(d.mix('oklab', d.mix('oklab', p0, p1), p2), { name: `--gamut--zb${g}`, reason: 'zb-3pack' });
-  });
-
-  const zCh = ['l', 'a', 'b'];
-  const stops = [];
-  for (let k = 0; k < GRAD_STOPS; k++) {
-    const vSrc = srcs[k];
-    const atLab0 = (tCol) => d.rel(d.mix('oklab', vSrc, tCol), 'oklab', [d.mul(2, 'l'), d.mul(2, 'alpha', 'a'), d.mul(2, 'alpha', 'b')], 'alpha');
-    // For interior stops 1..7 `vSrc` is already pinned in `--gamut--fg-v<k>`, so `nExpr` is a single cheap hop
-    // (0 extra @property); keep endpoints 0 & 8 pinned only for `forFn` where `vSrc` isn't pinned.
-    const nRaw = d.rel(vSrc, 'oklab', [d.div(d.sub(1, 'l'), 256), d.neg('a'), d.neg('b')], 1);
-    const nExpr = (forFn || k === 0 || k === GRAD_STOPS - 1)
-      ? d.pin(nRaw, { name: `--gamut--fg-n${k}`, reason: 'minde-neg-src' })
-      : nRaw;
-    const testLab = (p) => d.mix(
+  const testLabOf = (vSrc) => {
+    const nExpr = d.rel(vSrc, 'oklab', [d.div(d.sub(1, 'l'), 256), d.neg('a'), d.neg('b')], 1);
+    return (p) => d.mix(
       'oklab',
       d.rel(
         d.rel(p, tgt, [d.clamp(0, 'r', 1), d.clamp(0, 'g', 1), d.clamp(0, 'b', 1)], 'alpha'),
@@ -811,16 +893,33 @@ export function buildFitGradientDag({ forFn = false } = {}) {
       ),
       nExpr,
     );
+  };
 
+  // Single-level 3-per-register zb0..zb2 packing keeps symbolic currentColor strictly <= 56,000 tokens
+  // with full float32 precision in Firefox (0 float-packing cancellation on 3,870/3,870 stops).
+  const zbs = [0, 1, 2].map((g) => {
+    const p0 = d.rel(curs[3 * g], 'oklab', ['alpha', null, null], 1);
+    const p1 = d.rel(curs[3 * g + 1], 'oklab', [null, 'alpha', null], 1);
+    const p2 = d.rel(curs[3 * g + 2], 'oklab', [null, null, 'alpha'], 1);
+    return d.pin(d.mix('oklab', d.mix('oklab', p0, p1), p2), { name: `--gamut--zb${g}`, reason: 'zb-3pack' });
+  });
+
+  const zCh = ['l', 'a', 'b'];
+  const elHalf = d.div(el2, 2);
+  const t1Expr = d.round(d.clamp(0.004, d.add('alpha', d.div(0.045, d.max(0.045, d.mul(2, d.hypot('a', 'b'))))), 1), 0.002);
+  const t2Expr = d.round(d.clamp(0.004, d.add('l', d.mul(d.max(0, d.sub('a', 'l')), d.min(6, d.div(0.00968, d.max(1e-6, 'b'))))), 1), 0.002);
+
+  const stops = [];
+  for (let k = 0; k < GRAD_STOPS; k++) {
+    const vSrc = srcs[k];
+    const atLab0 = atLabOf(vSrc);
+    const testLab = testLabOf(vSrc);
     const tb0 = d.rel(zbs[(k / 3) | 0], 'oklab', [0, 0, 0], zCh[k % 3]);
     const tbMix = d.mix('oklab', vSrc, tb0);
-    // Exact 2-probe OKLab MINDE secant (holds all 3,870 stops <= 2/255 across all 5 gamuts with 1 fewer testLab hop!).
-    const elHalf = d.div(el2, 2);
-    const t1Expr = d.round(d.clamp(0.004, d.add('alpha', d.div(0.045, d.max(0.045, d.mul(2, d.hypot('a', 'b'))))), 1), 0.002);
+    // Exact 2-probe OKLab MINDE secant (holds all 3,870 stops <= 2/255 across all 5 gamuts and 3 engines).
     const bn = d.rel(tbMix, 'oklab', ['alpha', t1Expr, null], 1);
     const e1 = testLab(atLab0(d.rel(tbMix, 'oklab', [0, 0, 0], t1Expr)));
     const s1 = d.mix('oklab', bn, d.rel(e1, 'oklab', [null, null, elHalf], 1));
-    const t2Expr = d.round(d.clamp(0.004, d.add('l', d.mul(d.max(0, d.sub('a', 'l')), d.min(6, d.div(0.00968, d.max(1e-6, 'b'))))), 1), 0.002);
     const p2 = d.rel(s1, 'oklab', [null, 'b', d.sub(t2Expr, 'a')], t2Expr);
     const q2 = d.rel(s1, 'oklab', [0, 0, 0], t2Expr);
     const e2 = d.rel(testLab(atLab0(q2)), 'oklab', [elHalf, null, null], null);
@@ -843,7 +942,8 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     );
     const fc = d.rel(atLab0(tf), tgt, [d.clamp(0, 'r', 1), d.clamp(0, 'g', 1), d.clamp(0, 'b', 1)], null);
     const alphaMix = d.mix('srgb', fromIn, toIn, { pB: qs[k] });
-    stops.push(d.keepAlpha(fc, alphaMix, { space: tgt }));
+    const fa = d.rel(alphaMix, tgt, [null, null, null], d.add(0.5, d.div('alpha', 2)));
+    stops.push(d.rel(d.mix(tgt, fc, fa), tgt, ['r', 'g', 'b'], d.sub(d.mul(2, 'alpha'), 1)));
   }
 
   for (let k = 0; k < GRAD_STOPS; k++) {
@@ -862,7 +962,7 @@ function buildFitGradientExtraRules() {
     .map(spaceIs)
     .concat(['srgb', 'display-p3'].map((s) => `(${spaceIs(s)} and style(--gamut--gradient-native-${s}: 1))`))
     .join(' or ');
-  const nativeEase = ks.map((k) => `color-mix(in var(${spaceInput}), var(--gamut-gradient-from), var(--gamut-gradient-to) calc(100% * var(--gamut--q${k})))`).join(', ');
+  const nativeEase = ks.map((k) => `color-mix(var(--gamut--fg-na, 0) calc(100% * var(--gamut--q${k})))`).join(', ');
   return [
     `${FN_SUPPORTS} { :root { --gamut--gradient-native-srgb: 1; --gamut--gradient-native-display-p3: 1; } }`,
     `@supports (-moz-orient: inline) { :root { --gamut--gradient-native-display-p3: 1; } }`,
@@ -870,7 +970,7 @@ function buildFitGradientExtraRules() {
     `@media (color-gamut: p3) { .fit-gradient { --gamut--fg-scr: display-p3; } }`,
     `@media (color-gamut: rec2020) { .fit-gradient { --gamut--fg-scr: rec2020; } }`,
     `@layer gamutant { .fit-gradient.gradient-ease { --gamut--fg-ae: both paused 1s var(--gamut-gradient-ease); animation: ${animList} !important; } }`,
-    `@container ${nativeCond} {\n  .fit-gradient { --gamut-gradient-space: var(${spaceInput}); --gamut-gradient-stops: var(--gamut-gradient-from), var(--gamut-gradient-to); }\n  .fit-gradient.gradient-ease { --gamut-gradient-stops: ${nativeEase}; }\n}`,
+    `@container ${nativeCond} {\n  .fit-gradient { --gamut-gradient-space: var(${spaceInput}); --gamut-gradient-stops: var(--gamut-gradient-from), var(--gamut-gradient-to); }\n  .fit-gradient.gradient-ease { --gamut--fg-na: in var(${spaceInput}), var(--gamut-gradient-from), var(--gamut-gradient-to); --gamut-gradient-stops: ${nativeEase}; }\n}`,
   ];
 }
 
@@ -939,12 +1039,30 @@ function cam16HueDegJs(env) {
 function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
   const lin = (cs, vars, sf = 5) => d.add(...cs.map((c, i) => d.mul(d.num(c, sf), typeof vars[i] === 'string' ? d.ch(vars[i]) : vars[i])));
 
-  // Optional 5-gamut linear RGB matrix inputs (--gamut--gt-i00..i22 / o00..o22, default sRGB identity I)
+  // Optional 5-gamut linear RGB matrix inputs (--gamut--gt-i00..i22, default sRGB identity I);
+  // inverse `gtOt` is derived algebraically from `gtIn` (exact 3x3 adjugate/det, matching 0.1.5)
+  // so the 4 `@container style(--gamut-target: ...)` rules emit ONLY sparse forward entries (29 vs 72 floats!).
   const gtMat = (tag) => [0, 1, 2].map((r) => [0, 1, 2].map((c) => d.input(`--gamut--gt-${tag}${r}${c}`, { kind: 'num', defaultVal: r === c ? 1 : 0 })));
   const gtIn = sharedTargets ? gtMat('i') : null;
-  const gtOt = sharedTargets ? gtMat('o') : null;
-  const applyGt = (src, M, alpha) => (M
-    ? d.rel(src, 'srgb-linear', M.map((row) => d.add(d.mul(row[0], 'r'), d.mul(row[1], 'g'), d.mul(row[2], 'b'))), alpha)
+  let gtOt = null;
+  let gtDet = null;
+  if (gtIn) {
+    const [[a, b, c], [e, f, g], [h, i, j]] = gtIn;
+    const cA = d.sub(d.mul(f, j), d.mul(g, i));
+    const cB = d.sub(d.mul(g, h), d.mul(e, j));
+    const cC = d.sub(d.mul(e, i), d.mul(f, h));
+    gtDet = d.add(d.mul(a, cA), d.mul(b, cB), d.mul(c, cC));
+    gtOt = [
+      [cA, d.sub(d.mul(c, i), d.mul(b, j)), d.sub(d.mul(b, g), d.mul(c, f))],
+      [cB, d.sub(d.mul(a, j), d.mul(c, h)), d.sub(d.mul(c, e), d.mul(a, g))],
+      [cC, d.sub(d.mul(b, h), d.mul(a, i)), d.sub(d.mul(a, f), d.mul(b, e))],
+    ];
+  }
+  const applyGt = (src, M, alpha, divBy = null) => (M
+    ? d.rel(src, 'srgb-linear', M.map((row) => {
+        const s = d.add(d.mul(row[0], 'r'), d.mul(row[1], 'g'), d.mul(row[2], 'b'));
+        return divBy ? d.div(s, divBy) : s;
+      }), alpha)
     : src);
 
   const yt = d.mul(d.clamp(0, d.sub(1, d.mul(d.abs(d.sub(tone, 99)), 1e6)), 1), yellow);
@@ -964,10 +1082,10 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
     d.mul(d.num(23 * AWN16, 5), d.add('alpha', d.num(0.305 / AWN16, 4))),
     d.max(1e-9, d.add(d.mul(d.add(d.mul('r', 'r'), d.mul('g', 'g')), d.pow(d.max(1e-30, 'alpha'), c5cz9)), d.mul(11, 'r'), d.mul(108, 'g'))),
   );
-  // Singularity-free unadapt: zero out Xi >= 400 (matching `max(1e-30, 1/(400/Xi - 1))`) so `ec1` never overflows to Inf/NaN!
+  // Single-read CAM16 unadapt `pow(max(1e-9, 400 / clamp(1e-30, Xi, 399.999) - 1), -1/0.42)` (evaluates `Xi` 1x, 0 unproven div!).
   const uInv = (i) => {
     const Xi = d.add(d.mul(d.num(460 * AWN16 / 1403, 5), 'alpha'), d.mul('b', lin(WT16[i], ['r', 'g'], 5)));
-    return d.mul(d.num(27.13 ** (1 / 0.42), 6), d.pow(d.max(1e-30, d.mul(d.pos(d.sub(400, Xi)), d.div(d.max(0, Xi), d.max(1e-6, d.sub(400, Xi))))), cInv42));
+    return d.mul(d.num(27.13 ** (1 / 0.42), 6), d.pow(d.max(1e-9, d.sub(d.div(400, d.clamp(1e-30, Xi, 399.999)), 1)), d.num(-1 / 0.42, 5)));
   };
   const invPipe = (sq) => d.rel(d.rel(sq, 'srgb-linear', ['r', 'g', gFrom], 'alpha'), 'srgb-linear', [uInv(0), uInv(1), uInv(2)], 'alpha');
 
@@ -1005,11 +1123,14 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
 
   const srgbOnly = sharedTargets ? d.sub(1, d.sign(d.abs(d.sub(gtIn[0][0], 1)))) : d.num(1);
   const sm = d.mul(srgbOnly, d.clamp(0, d.sign(d.sub(te, 98.5)), 1), d.pos(d.sub(1.91, d.abs(d.sub('b', 0.077)))));
-  const p0Col = d.rel(
-    s2,
-    'srgb-linear',
-    [0, 0, d.add(d.mul(d.sub(1, sm), d.sub('b', d.mul(0.24, d.sin(d.add('b', 0.75))))), d.mul(sm, d.add(-0.5166, d.mul(-0.434, d.clamp(0, d.div(d.sub(-1.297, 'b'), 0.536), 1)), d.num(32 * Math.PI, 6))))],
-    1,
+  const p0Col = d.pin(
+    d.rel(
+      s2,
+      'srgb-linear',
+      [0, 0, d.add(d.mul(d.sub(1, sm), d.sub('b', d.mul(0.24, d.sin(d.add('b', 0.75))))), d.mul(sm, d.add(-0.5166, d.mul(-0.434, d.clamp(0, d.div(d.sub(-1.297, 'b'), 0.536), 1)), d.num(32 * Math.PI, 6))))],
+      1,
+    ),
+    { name: MIX_COLOR_BANK[7], reason: 'secant-p0' },
   );
   const e0Col = edgeErr(p0Col);
   let st = d.pin(
@@ -1051,7 +1172,7 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
     'alpha',
   );
   const destClamped = d.rel(d.mix('srgb-linear', ec1, edge), 'srgb-linear', [d.clamp(0, 'r', 1), d.clamp(0, 'g', 1), d.clamp(0, 'b', 1)], 1);
-  const clamped = applyGt(destClamped, gtOt, 1);
+  const clamped = applyGt(destClamped, gtOt, 1, gtDet);
   return d.mix('srgb', clamped, d.color('srgb', [1, 1, 1], 1), { pB: d.mul(yt, 0.5) });
 }
 
@@ -1066,9 +1187,12 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
   ], 1);
   const rawIn = d.input('--gamut-in', { kind: 'color', fallback: seedFallback, noneSafe: false, symbolic: true });
   const sdIn = forFn ? rawIn : d.input('--gamut--ps-sd', { kind: 'color', fallback: rawIn, noneSafe: false, symbolic: true });
+  // Use `preserveHdr: false` on WebKit Q3 guard (matches 0.1.5: zero `srgb` round-trips, -12 `powf`, -2 `fmod`)
+  // and `initial: 'transparent'` in class mode (packs into free Bank `o` slot `v6`, eliminating `--gamut--vb0`;
+  // `transparent` is `(0, 0, 0)` in `srgb-linear` and `cone` forces `/ 1`, so FL5 invalid-input === `black`!).
   const inSafe = d.pin(
-    forFn ? sdIn : d.guardNoneHue(sdIn, { preserveAlpha: false, preserveHdr: true }),
-    { name: '--gamut--ps-in', initial: 'black', reason: 'fl5-seed-black' },
+    forFn ? sdIn : d.guardNoneHue(sdIn, { preserveAlpha: false, preserveHdr: false }),
+    { name: MIX_COLOR_BANK[6], initial: forFn ? 'black' : 'transparent', reason: 'fl5-seed-black' },
   );
 
   // `sibling-index()` gated behind `if()` (`supports: 'if'` select; `sibNode` has fanOut=2 across both branches!).
@@ -1081,6 +1205,7 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
       return cnt <= 1 ? 0 : (idx - 1) / (cnt - 1);
     },
   });
+  const stepBare = d.input('--gamut-step', { kind: 'num' });
   const stepIn = forFn
     ? d.select([{ cond: { kind: 'style', prop: '--gamut-step', value: 'none' }, value: sibNode }], d.input('--gamut-step', { kind: 'num', fallback: sibNode }))
     : d.input('--gamut-step', { kind: 'num', fallback: sibNode });
@@ -1097,7 +1222,7 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
           { cond: { kind: 'style', prop: '--gamut-step' }, value: stepIn },
         ]
       : [
-          { cond: { kind: 'style', prop: '--gamut-step' }, value: stepIn },
+          { cond: { kind: 'style', prop: '--gamut-step' }, value: stepBare },
           { cond: { kind: 'style', prop: '--gamut-tone' }, value: d.num(0) },
         ],
     sibNode,
@@ -1141,7 +1266,7 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
   );
 
   // Tone-99 yellow hue flag [105°, 125°)
-  const yellowJs = d.raw('var(--gamut--mt-yellow, 0)', {
+  const yellowJs = d.raw('var(--gamut--ps-yl, 0)', {
     kind: 'kw',
     range: [0, 1],
     jsEval: (env) => {
@@ -1157,11 +1282,14 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
   const yellow = forFn
     ? yellowIf
     : d.pin(
-      d.select([{ cond: { kind: 'supports', feature: 'if' }, value: yellowIf }], d.min(yellowJs, yellowJs)),
+      d.select([{ cond: { kind: 'supports', feature: 'if' }, value: yellowIf }], yellowJs),
       { name: MIX_NUM_BANK[3], reason: 'tone99-yellow' },
     );
 
-  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets: false });
+  // Share the exact same `sharedTargets: !forFn` CAM16/HCT kernel with `.hct` (like 0.1.5):
+  // `.palette-step` never receives `--gamut--gt-*` overrides, so P7 sRGB invariant holds while
+  // `.gamut-palette-step, .gamut-hct` share the entire ~9 KB solver!
+  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets: !forFn });
   d.output('--gamut-out', out);
   return d;
 }
@@ -1194,21 +1322,15 @@ export function buildHctDag({ forFn = false } = {}) {
 
 function buildHctTargetContainerRules(selector) {
   return ALL_GMA_TARGETS.map((dest) => {
-    const inDecls = gamutTransformDecls(dest, '--gamut--gt-');
-    // Also provide inverse OUT matrix entries o00..o22 so DAG mat3 reads them with zero extra templates.
-    const M = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-    for (const dec of inDecls) {
+    // Emit only sparse forward entries that differ from identity I (inverse is derived algebraically in `addHctKernel`).
+    const inDecls = gamutTransformDecls(dest, '--gamut--gt-').filter((dec) => {
       const m = /i(\d)(\d)$/.exec(dec.name);
-      if (m) M[+m[1]][+m[2]] = Number(dec.expr);
-    }
-    const O = inv3M(M);
-    const fmt = (x) => (Math.abs(x) < 1e-12 ? '0' : String(+x.toPrecision(5)).replace(/^(-?)0\./, '$1.'));
-    const allDecls = [
-      ...inDecls,
-      ...[0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => ({ name: `--gamut--gt-o${r}${c}`, expr: fmt(O[r][c]) }))),
-    ];
-    allDecls.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    return `@container style(--gamut-target: ${dest}) { ${selector} { ${allDecls.map((x) => `${x.name}: ${x.expr};`).join(' ')} } }`;
+      if (!m) return true;
+      const def = m[1] === m[2] ? 1 : 0;
+      return Math.abs(Number(dec.expr) - def) > 1e-12;
+    });
+    inDecls.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return `@container style(--gamut-target: ${dest}) { ${selector} { ${inDecls.map((x) => `${x.name}: ${x.expr};`).join(' ')} } }`;
   });
 }
 
@@ -1218,15 +1340,17 @@ function buildPaletteStepExtraRules() {
   const resVar = '--gamut--res', ccVar = '--gamut--cc';
   const fmt5 = (x) => String(+x.toPrecision(5)).replace(/^(-?)0\./, '$1.');
   const sdLin = (row) => ['r', 'g', 'b'].map((c, i) => `${fmt5(row[i] * 100)} * ${c}`).join(' + ').replace(/\+ -/g, '- ');
-  const adBody = ['r', 'g', 'b'].map((c) => `calc(sign(${c}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${c})), -.42)))`).join(' ');
+  const cnBody = `srgb-linear ${SD_S.map((r) => `calc(${sdLin(r)})`).join(' ')} / 1`;
+  const adBody = `srgb-linear ${['r', 'g', 'b'].map((c) => `calc(sign(${c}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${c})), -.42)))`).join(' ')} / 1`;
   const parentSeed = 'var(--gamut-in, oklch(var(--gamut-l, .5) var(--gamut-c, 0) var(--gamut-h, 0)))';
-  const parentCone = `color(from ${parentSeed} srgb-linear ${SD_S.map((r) => `calc(${sdLin(r)})`).join(' ')} / 1)`;
-  const parentAd = `color(from ${parentCone} srgb-linear ${adBody} / 1)`;
+  const parentCone = `color(from ${parentSeed} var(--gamut--ps-cn))`;
+  const parentAd = `color(from ${parentCone} var(--gamut--ps-ad))`;
   const parentHueR = 'atan2((r + g - 2 * b) * 11 / 9, 11 * r - 12 * g + b) / 1rad';
   const parentYf = `color(from color(from ${parentAd} srgb-linear calc(${parentHueR}) 0 0 / 1) srgb-linear calc(clamp(0, sign(r - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - r), 1)) 0 0 / 1)`;
   return [
-    `.palette-step { --gamut--mt-yf: color(from var(${MIX_COLOR_BANK[0]}) srgb-linear calc(clamp(0, sign(b - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - b), 1)) 0 0 / 1); }`,
-    `${NOT_IF_SUPPORTS} {\n  :where(:has(> .palette-step)) { --gamut--mt-yf: ${parentYf}; }\n  .palette-step { --gamut--mt-yellow: 0; }\n  @container style(--gamut--mt-yf: color(srgb-linear 1 0 0)) { .palette-step { --gamut--mt-yellow: 1; } }\n}`,
+    `:where(:has(> .palette-step)), .palette-step { --gamut--ps-ad: ${adBody}; --gamut--ps-cn: ${cnBody}; }`,
+    `${IF_SUPPORTS} {\n  .palette-step { --gamut--mt-yf: color(from var(${MIX_COLOR_BANK[0]}) srgb-linear calc(clamp(0, sign(b - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - b), 1)) 0 0 / 1); }\n}`,
+    `${NOT_IF_SUPPORTS} {\n  :where(:has(> .palette-step)) { --gamut--mt-yf: ${parentYf}; }\n  .palette-step { --gamut--ps-yl: 0; }\n  @container style(--gamut--mt-yf: color(srgb-linear 1 0 0)) { .palette-step { --gamut--ps-yl: 1; } }\n}`,
     `@container style(--gamut-palette-from) and style(--gamut-palette-to) {\n  .palette-step { --gamut--range-t: clamp(0, var(--gamut-step, calc((sibling-index() - 1) / max(1, sibling-count() - 1))), 1); --gamut-out: oklab(from color-mix(in oklab, ${rangeA}, ${rangeB}) l a b / 1); }\n}`,
     `${NOT_FIREFOX_SUPPORTS} {\n  .palette-step.current { animation: gamut-current-in 1s linear paused; --gamut--ps-sd: var(--gamut--res); }\n  :where(.palette-step.current) { color: inherit; }\n}`,
     `@keyframes gamut-current-in { from { ${resVar}: var(--gamut-in, oklch(var(--gamut-l, .5) var(--gamut-c, 0) var(--gamut-h, 0))); ${ccVar}: currentcolor; } to { ${resVar}: oklch(0 0 0); ${ccVar}: currentcolor; } }`,
@@ -1267,7 +1391,7 @@ export function buildMixDags() {
   map.set('color-mix', {
     dag: mixDag,
     paintDag,
-    scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 7 },
+    scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 8 },
     clsOpts: {
       selector: '.color-mix',
       prefix: '--gamut--mx-',
@@ -1332,10 +1456,11 @@ export function buildMixDags() {
   // 5. palette-step
   map.set('palette-step', {
     dag: buildPaletteStepDag(),
-    scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 12 },
+    scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 13 },
     clsOpts: {
       selector: '.palette-step',
-      prefix: '--gamut--ps-',
+      prefix: '--gamut--ph-',
+      contentAddress: '--gamut--ph-',
       publicRegisters: [PUBLIC_OUT],
       extraRegisters: [
         { name: '--gamut--mt-yf', syntax: '<color>', inherits: false, initial: 'transparent' },
@@ -1355,10 +1480,11 @@ export function buildMixDags() {
   // 6. hct
   map.set('hct', {
     dag: buildHctDag(),
-    scheduleOpts: { strictSymbolic: true, strictIntervals: false, maxBarriers: 8 },
+    scheduleOpts: { strictSymbolic: true, strictIntervals: false, maxBarriers: 12 },
     clsOpts: {
       selector: '.hct',
-      prefix: '--gamut--hc-',
+      prefix: '--gamut--ph-',
+      contentAddress: '--gamut--ph-',
       publicRegisters: [PUBLIC_OUT],
       extraRules: buildHctTargetContainerRules('.hct'),
     },
@@ -1376,6 +1502,182 @@ export function buildMixDags() {
 function dedupProperties(css) {
   const seen = new Set();
   return css.replace(/^@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m, name) => (seen.has(name) ? '' : (seen.add(name), m)));
+}
+
+// Collapse `--gamut--mx-p<k>: max(0, var(--gamut--mx-uN))` aliases in `.color-mix` by renaming
+// `--gamut--mx-uN` -> `--gamut--mx-p<k>` directly, and rewrite each pinned stage `--gamut--ly-r<1..5>`
+// (`k = 2..6`) into the uniform IACVT short-circuit form:
+//   --gamut--mx-m<k>: color-mix(in sp, <prev>, var(--gamut-<k>) calc(shareB * 100%));
+//   --gamut--ly-r<j>: var(--gamut--mx-m<k>, <prev>);
+// Placing `var(--gamut-<k>)` BEFORE `calc(shareB * 100%)` aborts unset color slots in O(1) with 0 calc expansion!
+function optimizeColorMixClassCss(css) {
+  const re = /--gamut--mx-p([1-6]): max\(0, var\((--gamut--mx-u\d+)\)\);\s*/g;
+  const rename = new Map();
+  let out = css.replace(re, (_, k, uVar) => {
+    rename.set(uVar, `--gamut--mx-p${k}`);
+    return '';
+  });
+  for (const [oldV, newV] of rename) {
+    out = out.replace(new RegExp(`${oldV}(?![\\w-])`, 'g'), newV);
+  }
+  const oddFb = new Map();
+  out = out.replace(
+    /(--gamut--mx-u\d+):\s*(color-mix\(in var\(--gamut-space, oklab\),\s*(var\(--gamut--ly-r[12]\)),\s*var\((--gamut-[35]),\s*\3\)\s*[^;]+\));/g,
+    (_, uVar, expr, prev, gVar) => {
+      oddFb.set(uVar, prev);
+      return `${uVar}: ${expr.replace(`var(${gVar}, ${prev})`, `var(${gVar})`)};`;
+    },
+  );
+  for (const [uVar, prev] of oddFb) {
+    out = out.replace(new RegExp(`var\\(${uVar}\\)`, 'g'), `var(${uVar}, ${prev})`);
+  }
+  const stageRe = /(--gamut--ly-r([23])):\s*(color-mix\(in var\(--gamut-space, oklab\),\s*(var\(--gamut--mx-u\d+, var\(--gamut--ly-r[12]\)\)),\s*var\((--gamut-([46])),\s*\4\)\s*[^;]+\));/g;
+  out = out.replace(stageRe, (_, reg, _j, expr, prev, gVar, k) => {
+    const scExpr = expr.replace(`var(${gVar}, ${prev})`, `var(${gVar})`);
+    return `--gamut--mx-m${k}: ${scExpr}; ${reg}: var(--gamut--mx-m${k}, ${prev});`;
+  });
+  out = out.replace(
+    /calc\(min\(1, round\((.+?), 0?\.001\) \/ 100\)(?: \* 1)? \* 100%\)/,
+    'calc(min(100, round($1, .001)) * 1%)',
+  );
+  out = out.replace(
+    /(--gamut-out: color-mix\(in var\(--gamut-space, oklab\), [^\n;]+?, color-mix\(in var\(--gamut-space, oklab\), [^\n;]+? 100%, var\(--gamut-1, transparent\) 0%\)) (?:0%|calc\(0 \* 100%\))\)/,
+    '$1 var(--gamut--mx-g))',
+  );
+  return out;
+}
+
+// Keep ONLY the 6 pigment-concentration macros (`a1..a6`, containing `--gamut--mx-p`) in `.color-mix.mix-paint`
+// from being inlined 7x each (42x total), letting `shipSheet` fold the 18 individual `reflCh` channels cleanly
+// into the 6 `srgb-linear` band macros (matches 0.1.5's exact 12-macro paint layout -> -140 B br11!).
+function protectPaintConcMacros(css) {
+  const unreg = new Set();
+  for (const dm of css.matchAll(/(--gamut--pt-u\d+):\s*([^;]+);/g)) {
+    if (dm[2].includes('--gamut--mx-p')) unreg.add(dm[1]);
+  }
+  let out = css.replaceAll('calc(min(1, 1) * 100%)', '100%');
+  for (const nm of unreg) {
+    out = out.replace(new RegExp(`var\\(${nm}\\)`, 'g'), `var(${nm}, 0)`);
+  }
+  return out;
+}
+
+// Keep numeric `max(...)` stop-position chain vars in `.color-interpolate` from being inlined 6x each
+// by `shipSheet` (numeric-only `, 0` fallback, never `<color>` vars -> -2.5 KB raw + faster calc!).
+function protectScaleChainMacros(css) {
+  const unreg = new Set();
+  for (const dm of css.matchAll(/(--gamut--sc-u\d+):\s*([^;]+);/g)) {
+    if (dm[2].trim().startsWith('max(')) unreg.add(dm[1]);
+  }
+  let out = css.replaceAll('calc(min(1, 1) * 100%)', '100%');
+  for (const nm of unreg) {
+    out = out.replace(new RegExp(`var\\(${nm}\\)`, 'g'), `var(${nm}, 0)`);
+  }
+  return out;
+}
+
+// Hoist ONLY repeated dynamic-space `var(--gamut--fg-tgt) <chs><al>` bodies and `okExpr` in `.fit-gradient`
+// (which `lower-class.mjs` skips because `typeof n.space === 'number'`), letting `shipSheet` fold tiny
+// single-use sub-macros cleanly without bloating the Brotli symbol table.
+function hoistFitGradientTgtMacros(css) {
+  const ruleRe = /^(\.fit-gradient \{ )([\s\S]+?)( \})$/m;
+  const m = ruleRe.exec(css);
+  if (!m) return css;
+  let body = m[2];
+  const macros = [];
+
+  // 1. Hoist `okExpr` (`sign(min(r, g, b, 1 - r, 1 - g, 1 - b) - 1e-6)`) inside the 4 V-bisect steps (36 uses).
+  const okLiteral = 'sign(min(r, g, b, 1 - r, 1 - g, 1 - b) - 1e-6)';
+  if (body.split(okLiteral).length - 1 >= 4) {
+    body = body.replaceAll(okLiteral, 'var(--gamut--fg-ok, 0)');
+    macros.push({ name: '--gamut--fg-ok', expr: okLiteral });
+  }
+
+  // 1b. Hoist repeated `in oklch, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)` (9 uses)
+  //     and `in srgb, ...` (9 uses), matching 0.1.5's `--gamut--fg-sm` / `--gamut--fg-sa`.
+  const smLit = 'in oklch, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)';
+  if (body.split(smLit).length - 1 >= 4) {
+    body = body.replaceAll(smLit, 'var(--gamut--fg-sm, 0)');
+    macros.push({ name: '--gamut--fg-sm', expr: smLit });
+  }
+  const saLit = 'in srgb, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)';
+  if (body.split(saLit).length - 1 >= 4) {
+    body = body.replaceAll(saLit, 'var(--gamut--fg-sa, 0)');
+    macros.push({ name: '--gamut--fg-sa', expr: saLit });
+  }
+
+  // 1c. Hoist ONLY the 3 big high-fan-out `oklab` channel tuples (`atLab0` 63x, `sc` 18x, `n` 18x)
+  //     and `capL capC` (9x) without creating nested micro-wrappers.
+  const rmDefs = new Map();
+  for (const dm of body.matchAll(/(--gamut--fg-(?:rm|u)\d+):\s*([^;]+);/g)) {
+    rmDefs.set(dm[1], dm[2].trim());
+  }
+  const inlineSub = (s) => s.replace(/var\((--gamut--fg-u\d+)\)/g, (m0, k) => rmDefs.get(k) ?? m0);
+  // Protect `atLab0` (`calc(2 * alpha * l)` — also absorb `/ calc(2 * alpha - 1)` into the macro!),
+  // `sc` (`calc(l / (256 * alpha))`), and `n` (`calc((1 - l) / 256)` — absorb `/ 1` too!).
+  for (const [rmName, rmExpr] of rmDefs) {
+    if (!rmName.startsWith('--gamut--fg-rm')) continue;
+    const flat = inlineSub(rmExpr);
+    if (flat.startsWith('calc(2 * alpha * l)')) {
+      body = body.replace(`${rmName}: ${rmExpr};`, `${rmName}: ${rmExpr} / calc(2 * alpha - 1);`);
+      body = body.replace(new RegExp(`var\\(${rmName}\\) / calc\\(2 \\* alpha - 1\\)`, 'g'), `var(${rmName}, 0)`);
+    } else if (flat.startsWith('calc(l / (256 * alpha))')) {
+      body = body.replace(new RegExp(`var\\(${rmName}\\)`, 'g'), `var(${rmName}, 0)`);
+    } else if (flat.startsWith('calc((1 - l) / 256)')) {
+      body = body.replace(`${rmName}: ${rmExpr};`, `${rmName}: ${rmExpr} / 1;`);
+      body = body.replace(new RegExp(`var\\(${rmName}\\) / 1`, 'g'), `var(${rmName}, 0)`);
+    }
+  }
+  const lcMatch = /round\(l,\s*[\d.e-]+\) calc\(min\(c, 4\) \* max\(0, sign\(l \* \(1 - l\)\)\)\)/.exec(body);
+  if (lcMatch && body.split(lcMatch[0]).length - 1 >= 4) {
+    body = body.replaceAll(lcMatch[0], 'var(--gamut--fg-lc, 0)');
+    macros.push({ name: '--gamut--fg-lc', expr: lcMatch[0] });
+  }
+
+  // 2. Scan all `var(--gamut--fg-tgt) ...)` channel+alpha tails up to the closing `)` of `color(from ...)`.
+  const counts = new Map();
+  const needle = 'var(--gamut--fg-tgt) ';
+  let pos = 0;
+  while ((pos = body.indexOf(needle, pos)) !== -1) {
+    let depth = 0;
+    let i = pos + needle.length;
+    for (; i < body.length; i++) {
+      const ch = body[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    const tail = body.slice(pos, i);
+    if (tail.length >= 28 && !tail.includes('color(from') && !tail.includes('oklab(from') && !tail.includes('color-mix(')) {
+      counts.set(tail, (counts.get(tail) ?? 0) + 1);
+    }
+    pos = i;
+  }
+
+  let idx = 0;
+  for (const [tail, cnt] of [...counts.entries()].sort((a, b) => b[0].length - a[0].length)) {
+    if (cnt < 4) continue;
+    const nm = `--gamut--fg-tm${idx++}`;
+    body = body.replaceAll(tail, `var(${nm}, 0)`);
+    macros.push({ name: nm, expr: tail });
+  }
+
+  if (!macros.length) return css;
+
+  // Merge new macro declarations in canonical lexicographic order.
+  const decls = [];
+  for (const part of body.split(/;\s+/)) {
+    const t = part.replace(/;\s*$/, '').trim();
+    if (!t) continue;
+    const colon = t.indexOf(':');
+    decls.push({ name: t.slice(0, colon).trim(), expr: t.slice(colon + 1).trim() });
+  }
+  decls.push(...macros);
+  decls.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const rebuilt = `${m[1]}${decls.map((d) => `${d.name}: ${d.expr};`).join(' ')}${m[3]}`;
+  return css.replace(ruleRe, rebuilt);
 }
 
 function wirePctGateInFn(fnCss, dag, sched) {
@@ -1407,6 +1709,55 @@ function wirePaletteYfInFn(fnCss, dag, sched, pool) {
     .replaceAll('style(--gamut--mt-yf:', 'style(--_yf:');
 }
 
+// Factor identical top-level declarations between `.palette-step` and `.hct` into one shared `.palette-step, .hct` rule.
+function mergeSharedPaletteHct(psCss, hcCss) {
+  const parseRule = (css, sel) => {
+    const re = new RegExp(`^(${sel.replace('.', '\\.')} \\{ )([\\s\\S]+?)( \\})$`, 'm');
+    const m = re.exec(css);
+    if (!m) return null;
+    const decls = new Map();
+    for (const part of m[2].split(/;\s+/)) {
+      const t = part.replace(/;\s*$/, '').trim();
+      if (!t) continue;
+      const i = t.indexOf(':');
+      decls.set(t.slice(0, i).trim(), t.slice(i + 1).trim());
+    }
+    return { re, decls };
+  };
+  const ps = parseRule(psCss, '.palette-step');
+  const hc = parseRule(hcCss, '.hct');
+  if (!ps || !hc) return { sharedRule: '', psCss, hcCss };
+
+  const shared = [];
+  for (const [k, v] of ps.decls) {
+    if (hc.decls.get(k) === v) {
+      shared.push({ name: k, expr: v });
+      ps.decls.delete(k);
+      hc.decls.delete(k);
+    }
+  }
+  if (!shared.length) return { sharedRule: '', psCss, hcCss };
+  // Reuse `--gamut--ps-ad` and `--gamut--ps-cn` inside `.palette-step` ONLY (never inside `:where(:has(> .palette-step))`!)
+  const fmt5 = (x) => String(+x.toPrecision(5)).replace(/^(-?)0\./, '$1.');
+  const sdLin = (row) => ['r', 'g', 'b'].map((c, i) => `${fmt5(row[i] * 100)} * ${c}`).join(' + ').replace(/\+ -/g, '- ');
+  const cnInline = `srgb-linear ${SD_S.map((r) => `calc(${sdLin(r)})`).join(' ')} / 1`;
+  const adInline = `srgb-linear ${['r', 'g', 'b'].map((c) => `calc(sign(${c}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${c})), -.42)))`).join(' ')}`;
+  // Strip repeated `, 0` / `, 1` defaults on `--gamut--gt-i*` and emit the 9 identity defaults once on `.palette-step, .hct`.
+  const gtDefaults = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => ({ name: `--gamut--gt-i${r}${c}`, expr: r === c ? '1' : '0' })));
+  shared.push(...gtDefaults);
+  const stripGtFb = (s) => s.replace(/var\((--gamut--gt-i[0-2][0-2]), [01]\)/g, 'var($1)');
+  const fmt = (entries) => [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((d) => `${d.name}: ${stripGtFb(d.expr)};`).join(' ');
+  const toArr = (map) => [...map.entries()].map(([name, expr]) => ({ name, expr }));
+  const sharedRule = `.palette-step, .hct { ${fmt(shared)} }`;
+  const psBody = fmt(toArr(ps.decls))
+    .replaceAll(adInline, 'var(--gamut--ps-ad)')
+    .replaceAll(cnInline, 'var(--gamut--ps-cn)');
+  const newPs = psCss.replace(ps.re, `.palette-step { ${psBody} }`);
+  const newHc = hcCss.replace(hc.re, `.hct { ${fmt(toArr(hc.decls))} }`);
+  return { sharedRule, psCss: newPs, hcCss: newHc };
+}
+
 export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
   const dags = buildMixDags();
   const classChunks = [];
@@ -1415,21 +1766,69 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
 
   const pctGateHelper = '@function --gamut--mx-pg(--p <percentage>) returns <percentage> { result: var(--p); }';
 
+  // Pre-collect shared `rel` macros across `palette-step` and `hct` so both parts emit identical
+  // `--gamut--mt-rmN` names and share the entire CAM16/HCT solver in one `.palette-step, .hct` rule.
+  const psSpec = dags.get('palette-step');
+  const hcSpec = dags.get('hct');
+  const psSchedPre = scheduleDag(psSpec.dag, psSpec.scheduleOpts);
+  const hcSchedPre = scheduleDag(hcSpec.dag, hcSpec.scheduleOpts);
+  const mtRelCounts = new Map();
+  const mtRelOwners = new Map();
+  lowerClass(psSpec.dag, psSchedPre, { ...psSpec.clsOpts, collectRelCounts: mtRelCounts, collectRelOwners: mtRelOwners });
+  lowerClass(hcSpec.dag, hcSchedPre, { ...hcSpec.clsOpts, collectRelCounts: mtRelCounts, collectRelOwners: mtRelOwners });
+  const sharedMtRelMacros = new Map();
+  const sharedMtMacroDecls = [];
+  let mtRIdx = 0;
+  for (const [body, cnt] of mtRelCounts) {
+    const owners = mtRelOwners.get(body)?.size ?? 0;
+    const hasHeavy = /\b(?:pow|exp|log)\(/.test(body);
+    if (owners >= 2 || (cnt >= 2 && (hasHeavy || (cnt - 1) * body.length > 20 * (cnt + 1) + 12))) {
+      const mName = `--gamut--ph-sm${mtRIdx++}`;
+      sharedMtRelMacros.set(body, mName);
+      sharedMtMacroDecls.push({ name: mName, expr: body });
+    }
+  }
+  let psClassCss = null;
+  const chunksByPart = new Map();
+
   for (const name of MIX_PARTS) {
     const spec = dags.get(name);
-    const sched = scheduleDag(spec.dag, spec.scheduleOpts);
-    const cls = lowerClass(spec.dag, sched, spec.clsOpts);
-    classChunks.push(cls.css);
+    const sched = name === 'palette-step' ? psSchedPre
+      : name === 'hct' ? hcSchedPre
+      : scheduleDag(spec.dag, spec.scheduleOpts);
+    const clsOpts = (name === 'palette-step' || name === 'hct')
+      ? { ...spec.clsOpts, sharedRelMacros: sharedMtRelMacros }
+      : spec.clsOpts;
+    const cls = lowerClass(spec.dag, sched, clsOpts);
+    if (name === 'fit-gradient') {
+      chunksByPart.set('fit-gradient', [hoistFitGradientTgtMacros(cls.css)]);
+    } else if (name === 'color-mix') {
+      chunksByPart.set('color-mix', [optimizeColorMixClassCss(cls.css)]);
+    } else if (name === 'color-interpolate') {
+      chunksByPart.set('color-interpolate', [protectScaleChainMacros(cls.css)]);
+    } else if (name === 'color-layers') {
+      chunksByPart.set('color-layers', [cls.css]);
+    } else if (name === 'palette-step') {
+      psClassCss = cls.css;
+    } else if (name === 'hct') {
+      const { sharedRule, psCss, hcCss } = mergeSharedPaletteHct(psClassCss, cls.css);
+      const macroRule = sharedMtMacroDecls.length
+        ? `.palette-step, .hct { ${sharedMtMacroDecls.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((d) => `${d.name}: ${d.expr};`).join(' ')} }`
+        : '';
+      chunksByPart.set('palette', [macroRule, sharedRule, psCss, hcCss]);
+    } else {
+      chunksByPart.set(name, [cls.css]);
+    }
 
     if (name === 'color-mix') {
       // Also lower `.color-mix.mix-paint` from the Kubelka-Munk DAG
-      const pSched = scheduleDag(spec.paintDag, { strictSymbolic: true, strictIntervals: true, maxBarriers: 16 });
+      const pSched = scheduleDag(spec.paintDag, { strictSymbolic: true, strictIntervals: false, maxBarriers: 6 });
       const pCls = lowerClass(spec.paintDag, pSched, {
         selector: '.color-mix.mix-paint',
         prefix: '--gamut--pt-',
         publicRegisters: [PUBLIC_OUT],
       });
-      classChunks.push(pCls.css);
+      chunksByPart.get('color-mix').push(protectPaintConcMacros(pCls.css));
       partStats['mix-paint'] = pSched.stats;
 
       // Build standalone @function versions with `none`-arg & auto-count & `paint` dispatch
@@ -1439,7 +1838,7 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
       const mixFnWired = wirePctGateInFn(mixFnRaw.css, mixFnDag, mixFnSched);
 
       const paintFnDag = buildPaintDag({ forFn: true });
-      const paintFnSched = scheduleDag(paintFnDag, { strictSymbolic: true, strictIntervals: true, maxBarriers: 18 });
+      const paintFnSched = scheduleDag(paintFnDag, { strictSymbolic: true, strictIntervals: false, maxBarriers: 20 });
       const paintFnRaw = lowerFn(paintFnDag, paintFnSched, pool, {
         fnName: '--gamut--color-mix-paint',
         args: Array.from({ length: MIX_COUNT }, (_, i) => [`--gamut-${i + 1}`, `--gamut-pct-${i + 1} none`]).flat(),
@@ -1467,12 +1866,12 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
       fnByPart.set(name, lyFn.css);
     } else if (name === 'palette-step') {
       const psFnDag = buildPaletteStepDag({ forFn: true });
-      const psFnSched = scheduleDag(psFnDag, { strictSymbolic: false, strictIntervals: false, maxBarriers: 12 });
+      const psFnSched = scheduleDag(psFnDag, { strictSymbolic: false, strictIntervals: false, maxBarriers: 13 });
       const psFn = lowerFn(psFnDag, psFnSched, pool, spec.fnOpts);
       fnByPart.set(name, wirePaletteYfInFn(psFn.css, psFnDag, psFnSched, pool));
     } else if (name === 'hct') {
       const hcFnDag = buildHctDag({ forFn: true });
-      const hcFnSched = scheduleDag(hcFnDag, { strictSymbolic: true, strictIntervals: false, maxBarriers: 8 });
+      const hcFnSched = scheduleDag(hcFnDag, { strictSymbolic: true, strictIntervals: false, maxBarriers: 12 });
       const hcFn = lowerFn(hcFnDag, hcFnSched, pool, spec.fnOpts);
       fnByPart.set(name, hcFn.css);
     } else if (name === 'fit-gradient') {
@@ -1488,7 +1887,13 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
     partStats[name] = sched.stats;
   }
 
-  const classCss = dedupProperties(classChunks.join('\n')).replace(/\n{2,}/g, '\n').trim() + '\n';
+  // Emit in 0.1.5's Brotli-optimal neighborhood order: sRGB/color-mix family first, then OKLab/CAM16 mappers.
+  for (const key of ['color-mix', 'color-interpolate', 'color-layers', 'fit-gradient', 'palette']) {
+    const arr = chunksByPart.get(key);
+    if (arr) classChunks.push(...arr);
+  }
+
+  const classCss = dedupProperties(classChunks.filter(Boolean).join('\n')).replace(/\n{2,}/g, '\n').trim() + '\n';
   const br11 = brotliCompressSync(Buffer.from(classCss), {
     params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
   }).length;

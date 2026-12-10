@@ -729,6 +729,57 @@ function factorLiveSubroutines(root) {
     }
   }
 
+  // 5B. DAG color-interpolate: native if(style(--i:...)) stop selector
+  if (ci && !fns.has('--gamut--fn-pk') && ci.toString().includes('--gamut--mx-pg(')) {
+    const box = getSupportsBox(ci);
+    const hasAllStops = [1, 2, 3, 4, 5, 6, 7, 8].every((k) => ci.params.includes(`--gamut-${k}`) && ci.params.includes(`--gamut-at-${k}`));
+    if (hasAllStops && box !== ci) {
+      ci.before(makeFnRule(
+        '--gamut--fn-pk',
+        ['--gamut--fn-i <number>', '--gamut--fn-a', '--gamut--fn-b', '--gamut--fn-c', '--gamut--fn-d', '--gamut--fn-e', '--gamut--fn-f', '--gamut--fn-g'],
+        'if(style(--gamut--fn-i:1):var(--gamut--fn-a);style(--gamut--fn-i:2):var(--gamut--fn-b);style(--gamut--fn-i:3):var(--gamut--fn-c);style(--gamut--fn-i:4):var(--gamut--fn-d);style(--gamut--fn-i:5):var(--gamut--fn-e);style(--gamut--fn-i:6):var(--gamut--fn-f);else:var(--gamut--fn-g))',
+      ));
+      const pVar = (i) => `--gamut--ci-p${i}`;
+      const cVar = (i) => `--gamut--ci-c${i}`;
+      const nnVar = (i) => `--gamut--ci-q${i}`;
+      const newDecls = [];
+      for (let k = 1; k <= 8; k++) {
+        newDecls.push([nnVar(k - 1), `--gamut--fn-nn(var(--gamut-at-${k}))`]);
+      }
+      const nTerms = [1, 2, 3, 4, 5, 6, 7, 8].map((k) => `if(style(--gamut-${k}):1;else:0)`).join(' + ');
+      newDecls.push(['--gamut--ci-n', `--gamut--dn0(clamp(1,${nTerms},8))`]);
+      newDecls.push([cVar(0), 'var(--gamut-1,#808080)']);
+      for (let k = 2; k <= 8; k++) newDecls.push([cVar(k - 1), `var(--gamut-${k},var(${cVar(k - 2)}))`]);
+      newDecls.push([pVar(0), `var(${nnVar(0)},0)`]);
+      newDecls.push([pVar(1), `--gamut--dn0(max(var(${pVar(0)}),var(${nnVar(1)},-1e30)))`]);
+      newDecls.push([pVar(2), `max(var(${pVar(1)}),var(${nnVar(2)},-1e30))`]);
+      newDecls.push([pVar(3), `--gamut--dn1(max(var(${pVar(2)}),var(${nnVar(3)},-1e30)))`]);
+      newDecls.push([pVar(4), `max(var(${pVar(3)}),var(${nnVar(4)},-1e30))`]);
+      newDecls.push([pVar(5), `--gamut--dn2(max(var(${pVar(4)}),var(${nnVar(5)},-1e30)))`]);
+      newDecls.push([pVar(6), `max(var(${pVar(5)}),var(${nnVar(6)},-1e30))`]);
+      newDecls.push([pVar(7), `max(var(${pVar(6)}),var(${nnVar(7)},-1e30))`]);
+      const badTerms = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+        i === 0
+          ? `max(0,sign(-1e30 - var(${nnVar(0)},-1e31)))`
+          : `max(0,sign(-1e30 - var(${nnVar(i)},-1e31)))*clamp(0,var(--gamut--ci-n) - ${i},1)`
+      )).join(' + ');
+      newDecls.push(['--gamut--ci-bad', `--gamut--dn1(calc(${badTerms}))`]);
+      const idxTerms = [1, 2, 3, 4, 5, 6].map((i) => `min(1,sign(var(--gamut-t,0) - var(${pVar(i)})) + 1)*clamp(0,var(--gamut--ci-n) - ${i + 1},1)`).join(' + ');
+      newDecls.push(['--gamut--ci-i', `calc(1 + ${idxTerms})`]);
+      const cArgs = (off) => [0, 1, 2, 3, 4, 5, 6].map((i) => `var(${cVar(i + off)})`).join(',');
+      const pArgs = (off) => [0, 1, 2, 3, 4, 5, 6].map((i) => `var(${pVar(i + off)})`).join(',');
+      newDecls.push(['--gamut--ci-ca', `--gamut--fn-pk(var(--gamut--ci-i),${cArgs(0)})`]);
+      newDecls.push(['--gamut--ci-cb', `--gamut--fn-pk(var(--gamut--ci-i),${cArgs(1)})`]);
+      newDecls.push(['--gamut--ci-pa', `--gamut--fn-pk(var(--gamut--ci-i),${pArgs(0)})`]);
+      newDecls.push(['--gamut--ci-pb', `--gamut--fn-pk(var(--gamut--ci-i),${pArgs(1)})`]);
+      const sp = 'in var(--gamut-space,oklab)';
+      const fin = `color-mix(${sp},color-mix(${sp},var(--gamut--ci-ca),var(--gamut--ci-cb) 0%),var(--gamut--ci-cb) calc(clamp(0,(var(--gamut-t,0) - var(--gamut--ci-pa))/max(1e-30,max(0,var(--gamut--ci-pb) - var(--gamut--ci-pa))) + 1 - sign(max(0,var(--gamut--ci-pb) - var(--gamut--ci-pa))),1)*clamp(0,var(--gamut--ci-n) - var(--gamut--ci-i),1)*100%))`;
+      newDecls.push(['result', `color-mix(${sp},${fin} 100%,color-mix(in srgb,color(srgb none none none/none) --gamut--mx-pg(calc(var(--gamut--ci-bad)*200%)),color(srgb none none none/none)) 0%)`]);
+      box.removeAll();
+      for (const [prop, value] of newDecls) box.append(postcss.decl({ prop, value }));
+    }
+  }
+
   // 6. Factor 6x pt-n0..pt-n5 inside --gamut--color-mix-paint into ONE --gamut--fn-ptn(--r) helper
   const cmp = fns.get('--gamut--color-mix-paint');
   if (cmp) {
@@ -746,6 +797,36 @@ function factorLiveSubroutines(root) {
       cmp.before(makeFnRule('--gamut--fn-ptn', ['--gamut--fn-r'], ptnBody, { returnType: '<color>' }));
     }
   }
+
+  // 6C. DAG --gamut--color-mix-paint: factor 6 identical sibling KM band decls (--gamut--dc4(color-mix(...var(--_rK)...)))
+  if (cmp && !fns.has('--gamut--fn-ptn')) {
+    const groups = new Map();
+    cmp.walkDecls((d) => {
+      if (!d.prop.startsWith('--_b')) return;
+      const m = /^(--gamut--dc\d+)\((color-mix\(in srgb-linear,[\s\S]+)\)$/.exec(d.value.trim());
+      if (!m || m[2].length < 400) return;
+      const rRefs = [...new Set([...m[2].matchAll(/var\((--_r\d+)\)/g)].map((x) => x[1]))];
+      if (rRefs.length !== 2) return;
+      // One --_r is the band basis (unique per decl), the other is shared ks (--_r1)
+      for (const rVar of rRefs) {
+        const key = `${m[1]}\0${m[2].replaceAll(`var(${rVar})`, 'var(--gamut--fn-r)')}`;
+        if (!groups.has(key)) groups.set(key, { wrap: m[1], body: m[2].replaceAll(`var(${rVar})`, 'var(--gamut--fn-r)'), hits: [] });
+        groups.get(key).hits.push({ decl: d, rVar });
+      }
+    });
+    let bestG = null;
+    for (const g of groups.values()) {
+      if (g.hits.length >= 4 && (!bestG || g.hits.length > bestG.hits.length)) bestG = g;
+    }
+    if (bestG) {
+      cmp.before(makeFnRule('--gamut--fn-ptn', ['--gamut--fn-r'], bestG.body));
+      for (const { decl, rVar } of bestG.hits) {
+        decl.value = `${bestG.wrap}(--gamut--fn-ptn(var(${rVar})))`;
+      }
+    }
+  }
+
+  // 9. Keep --gamut-fit-gradient lowered from its own 4-step V-bisect DAG for exact parity with .gamut-fit-gradient under --gamut-method.
 
   // 6B. Factor 3x cross8 in --gamut-paint-unmix into ONE --gamut--fn-pux helper
   const pu = fns.get('--gamut-paint-unmix');
@@ -1181,7 +1262,7 @@ function inlineFnLocals(root, { budget = 2800, maxUses = 12, maxDeclLen = 12000,
         const callNames = [...def.matchAll(/(--gamut--[\w-]+)\(/g)].map((x) => x[1]);
         const hasCall = callNames.length > 0;
         const u = matches.length;
-        if (u > maxUses || (u > 1 && (hasCall || u * def.length > budget))) continue;
+        if (u > maxUses || (u > 1 && (hasCall || (u - 1) * def.length > (u + 1) * 10 || u * def.length > budget))) continue;
         if (hasCall && callNames.some((cn) => (fullTxt.match(new RegExp(`${cn.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}\\(`, 'g')) || []).length > 1)) continue;
         const repRe = new RegExp(`var\\(${esc}\\)`, 'g');
         let blocked = false;
@@ -1235,7 +1316,7 @@ function inlineFnLocals(root, { budget = 2800, maxUses = 12, maxDeclLen = 12000,
         if (new RegExp(`var\\(${esc}\\b`).test(d.value) || new RegExp(`var\\(${esc}\\b`).test(a.params.slice(nm.length))) continue;
         const hasCall = /--gamut--[\w-]+\(/.test(d.value);
         const u = matches.length;
-        if (u > 1 && (hasCall || u * d.value.length > budget)) continue;
+        if (u > 1 && (hasCall || (u - 1) * d.value.length > (u + 1) * 10 || u * d.value.length > budget)) continue;
         const val = d.value;
         const repRe = new RegExp(`var\\(${esc}\\)`, 'g');
         const targets = [];
@@ -1499,6 +1580,538 @@ export function orderFnForBrotli(root, compactFn = quickCompactPrivs) {
   for (const i of bestOrd) root.append(fns[i]);
 }
 
+// ---- Pass 5B: Safe Pure Micro-Macro Inlining + Spectral 11-Bank Quadrature + Brotli-Gated Kernel Factorer ----
+
+function maxFlatCalcTerms(s) {
+  let maxT = 0;
+  for (const m of s.matchAll(/\b(?:calc|min|max|clamp)\(/g)) {
+    const start = m.index + m[0].length;
+    let d = 1, terms = 1;
+    for (let i = start; i < s.length && d > 0; i++) {
+      const ch = s[i];
+      if (ch === '(') d++;
+      else if (ch === ')') d--;
+      else if (d === 1 && (ch === '+' || ch === '-') && s[i - 1] === ' ' && s[i + 1] === ' ') terms++;
+    }
+    if (terms > maxT) maxT = terms;
+  }
+  return maxT;
+}
+
+// Inline pure non-barrier `--_r*` and non-`if` `--_u*` token macros inside DAG-lowered `@function` rules
+// so Brotli LZ77 matches span full expressions and shared computational kernels expose exact structural identity.
+function inlinePureFnMacros(root) {
+  const freeAcross = collectFreeAcross(root);
+  root.walkAtRules('function', (a) => {
+    const nm = fnNameOf(a);
+    const params = extractParamNames(a.params);
+    for (let pass = 0; pass < 16; pass++) {
+      let changed = false;
+      const decls = [], counts = new Map();
+      a.walkDecls((d) => {
+        if (d.prop.startsWith('--')) counts.set(d.prop, (counts.get(d.prop) ?? 0) + 1);
+        if (d.prop.startsWith('--_r') || d.prop.startsWith('--_u')) decls.push(d);
+      });
+      const full = a.toString();
+      for (const d of decls) {
+        if (counts.get(d.prop) !== 1 || params.has(d.prop) || freeAcross.has(d.prop)) continue;
+        if (d.parent !== a && !(d.parent.type === 'atrule' && d.parent.name === 'supports')) continue;
+        if (/\bif\(|style\(|--gamut--/.test(d.value)) continue;
+        if (full.includes(`style(${d.prop}`)) continue;
+        const esc = d.prop.replace(/-/g, '\\-');
+        const ms = [...full.matchAll(new RegExp(`var\\(${esc}([,)])`, 'g'))];
+        if (!ms.length || ms.some((x) => x[1] === ',')) continue;
+        if (new RegExp(`var\\(${esc}\\b`).test(d.value) || new RegExp(`var\\(${esc}\\b`).test(a.params.slice(nm.length))) continue;
+        const re = new RegExp(`var\\(${esc}\\)`, 'g');
+        let ok = true;
+        a.walkDecls((o) => {
+          if (o !== d && o.value.includes(`var(${d.prop})`)) {
+            const nxt = o.value.replace(re, () => d.value);
+            if (nxt.length > 16000 || calcExprDepth(nxt) > 31 || maxFlatCalcTerms(nxt) >= 75) ok = false;
+          }
+        });
+        if (!ok) continue;
+        a.walkDecls((o) => {
+          if (o !== d && o.value.includes(`var(${d.prop})`)) o.value = o.value.replace(re, () => d.value);
+        });
+        d.remove();
+        changed = true;
+      }
+      if (!changed) break;
+    }
+  });
+}
+
+// Share the 11-bank Bradford-fused CIE 1931 quadrature tree (`sum11(cmfBank(b_k))`) across
+// lrD65, lrGen, and lwKelvin inside `--gamut-spectral-31` (3 copies of 99 float constants -> 1 helper!).
+function parseSum11Cmf(s) {
+  const splitMix2 = (expr) => {
+    const t = expr.trim();
+    if (!t.startsWith('color-mix(') || findClose(t, 9) !== t.length - 1) return null;
+    const parts = splitTopLevel(t.slice(10, -1), ',').map((x) => x.trim());
+    if (parts.length !== 3 || parts[0] !== 'in srgb-linear') return null;
+    return [parts[1], parts[2]];
+  };
+  const top = splitMix2(s);
+  if (!top) return null;
+  const ab = splitMix2(top[0]);
+  const c = splitMix2(top[1]);
+  if (!ab || !c) return null;
+  const a01 = splitMix2(ab[0]), b01 = splitMix2(ab[1]), c0 = splitMix2(c[0]);
+  if (!a01 || !b01 || !c0) return null;
+  const l01 = splitMix2(a01[0]), l23 = splitMix2(a01[1]), l45 = splitMix2(b01[0]), l67 = splitMix2(b01[1]);
+  if (!l01 || !l23 || !l45 || !l67) return null;
+  const leaves = [...l01, ...l23, ...l45, ...l67, ...c0, c[1]];
+  const origins = [], cmfs = [];
+  for (const leaf of leaves) {
+    if (!leaf.startsWith('color(') || findClose(leaf, 5) !== leaf.length - 1) return null;
+    const parsed = parseColorFrom(leaf.slice(6, -1));
+    if (!parsed || parsed.space !== 'srgb-linear' || !parsed.rest) return null;
+    origins.push(parsed.origin);
+    cmfs.push(parsed.rest);
+  }
+  return { origins, cmfs };
+}
+
+function factorSpectralIntegrate(root) {
+  const s31 = fnMap(root).get('--gamut-spectral-31');
+  if (!s31 || fnMap(root).has('--gamut--fn-s31')) return;
+  const hits = [];
+  s31.walkDecls((d) => {
+    const txt = d.value;
+    let i = 0;
+    while (i < txt.length) {
+      const j = txt.indexOf('color-mix(in srgb-linear,color-mix(in srgb-linear,color-mix(in srgb-linear,color-mix(in srgb-linear,', i);
+      if (j < 0) break;
+      const close = findClose(txt, j + 9);
+      if (close < 0) break;
+      const sub = txt.slice(j, close + 1);
+      const parsed = parseSum11Cmf(sub);
+      if (parsed) {
+        hits.push({ decl: d, start: j, end: close + 1, ...parsed });
+        i = close + 1;
+      } else {
+        i = j + 10;
+      }
+    }
+  });
+  if (hits.length < 2) return;
+  const refKey = hits[0].cmfs.join('\0');
+  const matching = hits.filter((h) => h.cmfs.join('\0') === refKey);
+  if (matching.length < 2) return;
+  const pNames = Array.from({ length: 11 }, (_, k) => `--gamut--s31-b${k}`);
+  const leaves = pNames.map((p, k) => `color(from var(${p}) srgb-linear ${hits[0].cmfs[k]})`);
+  const m = (a, b) => `color-mix(in srgb-linear,${a},${b})`;
+  const body = m(
+    m(m(m(leaves[0], leaves[1]), m(leaves[2], leaves[3])), m(m(leaves[4], leaves[5]), m(leaves[6], leaves[7]))),
+    m(m(leaves[8], leaves[9]), leaves[10]),
+  );
+  // Compute Blink-safe trampoline levels within --gamut-spectral-31 (e.g. lrSel depends on lrGen)
+  const { decls, deps } = computeDeclDepGraph(s31);
+  const declToKey = new Map();
+  for (const [k, d] of decls) declToKey.set(d, k);
+  const hitKeys = new Set(matching.map((h) => declToKey.get(h.decl)));
+  const maxAnc = new Map();
+  const getMaxAnc = (k, stack = new Set()) => {
+    if (maxAnc.has(k)) return maxAnc.get(k);
+    if (stack.has(k)) return -1;
+    stack.add(k);
+    let bestA = -1;
+    for (const dep of deps.get(k) ?? []) {
+      const aBest = getMaxAnc(dep, stack);
+      const depLvl = hitKeys.has(dep) ? aBest + 1 : aBest;
+      if (depLvl > bestA) bestA = depLvl;
+    }
+    stack.delete(k);
+    maxAnc.set(k, bestA);
+    return bestA;
+  };
+  let maxLvl = 0;
+  const hitLvl = new Map();
+  for (const h of matching) {
+    const lvl = getMaxAnc(declToKey.get(h.decl)) + 1;
+    hitLvl.set(h, lvl);
+    if (lvl > maxLvl) maxLvl = lvl;
+  }
+  s31.before(makeFnRule('--gamut--fn-s31', pNames, body));
+  for (let l = 1; l <= maxLvl; l++) {
+    s31.before(makeFnRule(`--gamut--fn-s31t${l}`, pNames, `--gamut--fn-s31(${pNames.map((p) => `var(${p})`).join(',')})`));
+  }
+  const byDecl = new Map();
+  for (const h of matching) {
+    if (!byDecl.has(h.decl)) byDecl.set(h.decl, []);
+    byDecl.get(h.decl).push(h);
+  }
+  for (const [decl, list] of byDecl) {
+    list.sort((x, y) => y.start - x.start);
+    let v = decl.value;
+    for (const h of list) {
+      const l = hitLvl.get(h);
+      const cname = l === 0 ? '--gamut--fn-s31' : `--gamut--fn-s31t${l}`;
+      v = v.slice(0, h.start) + `${cname}(${h.origins.join(',')})` + v.slice(h.end);
+    }
+    decl.value = v;
+  }
+}
+
+// Strict global + per-function Blink cycle safety validator (checks acyclicity, nested self-calls, and transitive hash-order cycles incl. result).
+function sheetHasBlinkHazard(root) {
+  const fns = new Map();
+  root.walkAtRules('function', (a) => {
+    const nm = fnNameOf(a);
+    if (!nm) return;
+    const decls = new Map(), calls = new Set();
+    const parsed = parseParamEntries(a.params);
+    if (parsed) {
+      for (const e of parsed.entries) {
+        if (!e.name || !e.hasDefault) continue;
+        let dp = 0, colon = -1;
+        for (let i = 0; i < e.raw.length; i++) {
+          if (e.raw[i] === '(') dp++;
+          else if (e.raw[i] === ')') dp--;
+          else if (dp === 0 && e.raw[i] === ':') { colon = i; break; }
+        }
+        if (colon >= 0) decls.set(e.name, e.raw.slice(colon + 1).trim());
+      }
+    }
+    let resIdx = 0;
+    a.walkDecls((d) => {
+      const k = d.prop === 'result' ? `__res_${resIdx++}` : d.prop;
+      decls.set(k, d.value);
+    });
+    for (const expr of decls.values()) {
+      for (const m of expr.matchAll(/(?<![\w-])(--[\w-]+)\(/g)) {
+        const cn = m[1], close = findClose(expr, m.index + cn.length);
+        calls.add(cn);
+        if (close >= 0) {
+          const inner = expr.slice(m.index + cn.length + 1, close);
+          if (new RegExp(`(?<![\\w-])${cn.replace(/-/g, '\\-')}\\(`).test(inner)) return true;
+        }
+      }
+    }
+    fns.set(nm, { decls, calls });
+  });
+
+  // Check global call graph acyclicity
+  const vis = new Map();
+  const hasCycle = (nm) => {
+    vis.set(nm, 1);
+    for (const c of fns.get(nm)?.calls ?? []) {
+      if (!fns.has(c)) continue;
+      if (vis.get(c) === 1 || (!vis.get(c) && hasCycle(c))) return true;
+    }
+    vis.set(nm, 2);
+    return false;
+  };
+  for (const nm of fns.keys()) if (!vis.get(nm) && hasCycle(nm)) return true;
+
+  // Transitive callees per function
+  const trans = new Map();
+  const getTrans = (nm) => {
+    if (trans.has(nm)) return trans.get(nm);
+    const out = new Set();
+    for (const c of fns.get(nm)?.calls ?? []) {
+      out.add(c);
+      if (fns.has(c)) for (const tc of getTrans(c)) out.add(tc);
+    }
+    trans.set(nm, out);
+    return out;
+  };
+  for (const nm of fns.keys()) getTrans(nm);
+
+  // Per-function transitive hash-order cycle check (including result)
+  for (const info of fns.values()) {
+    const directCalls = new Map(), deps = new Map();
+    for (const [k, expr] of info.decls) {
+      directCalls.set(k, new Set([...expr.matchAll(/(?<![\w-])(--[\w-]+)\(/g)].map((m) => m[1])));
+      deps.set(k, new Set([...expr.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)].map((m) => m[1]).filter((v) => v !== k && info.decls.has(v))));
+    }
+    const memo = new Map();
+    const reachCalls = (k, stack = new Set()) => {
+      if (memo.has(k)) return memo.get(k);
+      const out = new Set();
+      if (stack.has(k)) return out;
+      stack.add(k);
+      for (const d of deps.get(k) ?? []) {
+        for (const c of directCalls.get(d) ?? []) {
+          out.add(c);
+          for (const tc of trans.get(c) ?? []) out.add(tc);
+        }
+        for (const c of reachCalls(d, stack)) out.add(c);
+      }
+      stack.delete(k);
+      memo.set(k, out);
+      return out;
+    };
+    for (const [k] of info.decls) {
+      const up = reachCalls(k);
+      for (const c of directCalls.get(k) ?? []) if (up.has(c)) return true;
+    }
+  }
+  return false;
+}
+
+const KERNEL_REL_FNS = new Set(['color', 'oklab', 'oklch', 'lab', 'lch', 'hsl', 'hwb', 'alpha']);
+const KERNEL_CAND_FNS = new Set(['color', 'oklab', 'oklch', 'lab', 'lch', 'hsl', 'hwb', 'alpha', 'color-mix', 'calc', 'clamp', 'min', 'max']);
+
+function extractClosedSubexprs(s, minLen = 90) {
+  const out = [];
+  function visit(start, end) {
+    let i = start;
+    while (i < end) {
+      if (/[a-zA-Z_-]/.test(s[i]) && (i === start || !/[\w-]/.test(s[i - 1]))) {
+        let j = i;
+        while (j < end && /[\w-]/.test(s[j])) j++;
+        if (j < end && s[j] === '(') {
+          const fn = s.slice(i, j);
+          const close = findClose(s, j);
+          if (close < 0 || close >= end) { i = j + 1; continue; }
+          const full = s.slice(i, close + 1);
+          const innerStart = j + 1, innerEnd = close;
+          const isRel = KERNEL_REL_FNS.has(fn) && s.slice(innerStart, innerStart + 5) === 'from ';
+          if (KERNEL_CAND_FNS.has(fn) && full.length >= minLen) {
+            if (!/--gamut--(?:d[cn]\d+|ev-|mx-pg)\(/.test(full) && !/\b(?:if|style)\(/.test(full)) {
+              out.push({ start: i, end: close + 1, text: full });
+            }
+          }
+          if (isRel) {
+            let k = innerStart + 5, d = 0;
+            while (k < innerEnd && s[k] === ' ') k++;
+            const origStart = k;
+            while (k < innerEnd && (d > 0 || s[k] !== ' ')) {
+              if (s[k] === '(') d++;
+              else if (s[k] === ')') d--;
+              k++;
+            }
+            visit(origStart, k);
+          } else if (fn === 'color-mix') {
+            let k = innerStart, d = 0;
+            while (k < innerEnd && (d > 0 || s[k] !== ',')) {
+              if (s[k] === '(') d++;
+              else if (s[k] === ')') d--;
+              k++;
+            }
+            if (k < innerEnd) visit(k + 1, innerEnd);
+          } else if (fn === 'if') {
+            const segs = splitTopLevel(s.slice(innerStart, innerEnd), ';');
+            let off = innerStart;
+            for (const seg of segs) {
+              let cd = 0, colon = -1;
+              for (let p = 0; p < seg.length; p++) {
+                if (seg[p] === '(') cd++;
+                else if (seg[p] === ')') cd--;
+                else if (cd === 0 && seg[p] === ':') { colon = p; break; }
+              }
+              if (colon >= 0) visit(off + colon + 1, off + seg.length);
+              off += seg.length + 1;
+            }
+          } else if (fn !== 'var' && fn !== 'style') {
+            visit(innerStart, innerEnd);
+          }
+          i = close + 1;
+          continue;
+        }
+        i = j;
+        continue;
+      }
+      i++;
+    }
+  }
+  visit(0, s.length);
+  return out;
+}
+
+function templateVarExpr(expr) {
+  const args = [], idxMap = new Map();
+  let out = '', i = 0;
+  while (i < expr.length) {
+    const j = expr.indexOf('var(', i);
+    if (j < 0) { out += expr.slice(i); break; }
+    if (j > 0 && /[\w-]/.test(expr[j - 1])) { out += expr.slice(i, j + 4); i = j + 4; continue; }
+    const close = findClose(expr, j + 3);
+    if (close < 0) return null;
+    const tok = expr.slice(j, close + 1);
+    if (/--gamut--[\w-]+\(/.test(tok)) return null;
+    if (!idxMap.has(tok)) { idxMap.set(tok, args.length); args.push(tok); }
+    out += expr.slice(i, j) + `$${idxMap.get(tok)}`;
+    i = close + 1;
+  }
+  return { tmpl: out, args };
+}
+
+function computeDeclDepGraph(fnRule) {
+  const decls = new Map();
+  let resIdx = 0;
+  fnRule.walkDecls((d) => {
+    decls.set(d.prop === 'result' ? `__res_${resIdx++}` : d.prop, d);
+  });
+  const deps = new Map();
+  for (const [k, d] of decls) {
+    const s = new Set();
+    for (const m of d.value.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)) {
+      if (m[1] !== k && decls.has(m[1])) s.add(m[1]);
+    }
+    deps.set(k, s);
+  }
+  return { decls, deps };
+}
+
+const FK_AL = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const fkEnc = (i) => (i < 36 ? FK_AL[i] : FK_AL[Math.floor((i - 36) / 36)] + FK_AL[(i - 36) % 36]);
+function quickBrotliProxy(root, quality = 7) {
+  const parts = [], privMap = new Map();
+  let pSeq = 0;
+  root.walkAtRules('function', (a) => {
+    const lMap = new Map();
+    let lSeq = 0;
+    const raw = a.toString().replace(/\s+/g, ' ').replace(/,\s+/g, ',').replace(/:\s+/g, ':');
+    const norm = raw
+      .replace(/--[\w-]+(?![\w-(])/g, (id) => {
+        if (id.startsWith('--gamut--')) {
+          if (!privMap.has(id)) privMap.set(id, `--gamut--_${fkEnc(pSeq++)}`);
+          return privMap.get(id);
+        }
+        if (!lMap.has(id)) lMap.set(id, `--${fkEnc(lSeq++)}`);
+        return lMap.get(id);
+      })
+      .replace(/(--gamut--[\w-]+)(?=\()/g, (id) => {
+        if (!privMap.has(id)) privMap.set(id, `--gamut--_${fkEnc(pSeq++)}`);
+        return privMap.get(id);
+      });
+    parts.push(norm);
+  });
+  return brotliCompressSync(parts.join('\n'), { params: { [zlibConst.BROTLI_PARAM_QUALITY]: quality } }).length;
+}
+
+// Brotli-gated, strictly acyclic, Blink-cycle-free generic multi-use sub-expression factorer.
+function factorSharedKernels(root, { maxHelpers = 30, minSave = 300 } = {}) {
+  let curB = quickBrotliProxy(root, 7);
+  let fkIdx = 0;
+  const rejected = new Set();
+
+  for (let iter = 0; iter < maxHelpers; iter++) {
+    const candMap = new Map();
+    root.walkAtRules('function', (a) => {
+      const nm = fnNameOf(a);
+      if (nm.startsWith('--gamut--d') || nm.startsWith('--gamut--ev-') || nm.startsWith('--gamut--rb-') || /--gamut--fk\d+t\d+$/.test(nm)) return;
+      a.walkDecls((d) => {
+        if (d.value.length < 90) return;
+        for (const sub of extractClosedSubexprs(d.value, 90)) {
+          const t = templateVarExpr(sub.text);
+          if (!t || t.args.length > 10 || rejected.has(t.tmpl)) continue;
+          let entry = candMap.get(t.tmpl);
+          if (!entry) { entry = { tmpl: t.tmpl, nArgs: t.args.length, occs: [] }; candMap.set(t.tmpl, entry); }
+          entry.occs.push({ fnRule: a, decl: d, start: sub.start, end: sub.end, len: sub.text.length, args: t.args });
+        }
+      });
+    });
+
+    const cands = [];
+    for (const entry of candMap.values()) {
+      if (entry.occs.length < 2) continue;
+      const byDecl = new Map();
+      for (const o of entry.occs) {
+        if (!byDecl.has(o.decl)) byDecl.set(o.decl, []);
+        byDecl.get(o.decl).push(o);
+      }
+      const cleanOccs = [];
+      for (const list of byDecl.values()) {
+        list.sort((x, y) => x.start - y.start || y.len - x.len);
+        let lastEnd = -1;
+        for (const o of list) if (o.start >= lastEnd) { cleanOccs.push(o); lastEnd = o.end; }
+      }
+      if (cleanOccs.length < 2) continue;
+      const byFn = new Map();
+      for (const o of cleanOccs) {
+        if (!byFn.has(o.fnRule)) byFn.set(o.fnRule, []);
+        byFn.get(o.fnRule).push(o);
+      }
+      let maxLvl = 0;
+      const occLvl = new Map();
+      for (const [fnRule, list] of byFn) {
+        const { decls, deps } = computeDeclDepGraph(fnRule);
+        const declToKey = new Map();
+        for (const [k, d] of decls) declToKey.set(d, k);
+        const hitKeys = new Set(list.map((o) => declToKey.get(o.decl)));
+        const maxAnc = new Map();
+        const getMaxAnc = (k, stack = new Set()) => {
+          if (maxAnc.has(k)) return maxAnc.get(k);
+          if (stack.has(k)) return -1;
+          stack.add(k);
+          let bestA = -1;
+          for (const dep of deps.get(k) ?? []) {
+            const aBest = getMaxAnc(dep, stack);
+            const depLvl = hitKeys.has(dep) ? aBest + 1 : aBest;
+            if (depLvl > bestA) bestA = depLvl;
+          }
+          stack.delete(k);
+          maxAnc.set(k, bestA);
+          return bestA;
+        };
+        for (const o of list) {
+          const lvl = getMaxAnc(declToKey.get(o.decl)) + 1;
+          occLvl.set(o, lvl);
+          if (lvl > maxLvl) maxLvl = lvl;
+        }
+      }
+      if (maxLvl > 4) continue;
+      const bodyEst = entry.tmpl.length + entry.nArgs * 14;
+      const trampCost = maxLvl * (45 + entry.nArgs * 12);
+      const callSave = cleanOccs.reduce((acc, o) => acc + (o.len - (15 + o.args.reduce((s, a) => s + a.length + 1, 0))), 0);
+      const netSave = callSave - (bodyEst + 35 + entry.nArgs * 10 + trampCost);
+      if (netSave < minSave) continue;
+      cands.push({ entry, cleanOccs, occLvl, maxLvl, netSave, score: netSave * (byFn.size >= 2 ? 2 : 1) });
+    }
+    cands.sort((a, b) => b.score - a.score);
+    if (!cands.length) break;
+
+    let picked = false;
+    for (const cand of cands.slice(0, 10)) {
+      const helperName = `--gamut--fk${fkIdx}`;
+      const pNames = Array.from({ length: cand.entry.nArgs }, (_, i) => `--gamut--fkp${i}`);
+      const body = cand.entry.tmpl.replace(/\$(\d+)/g, (_, k) => `var(${pNames[Number(k)]})`);
+      const addedRules = [makeFnRule(helperName, pNames, body)];
+      for (let l = 1; l <= cand.maxLvl; l++) {
+        addedRules.push(makeFnRule(`${helperName}t${l}`, pNames, `${helperName}(${pNames.map((p) => `var(${p})`).join(',')})`));
+      }
+      const anchor = cand.cleanOccs[0].fnRule;
+      for (const r of addedRules) anchor.before(r);
+
+      const backups = [];
+      const byDecl = new Map();
+      for (const o of cand.cleanOccs) {
+        if (!byDecl.has(o.decl)) byDecl.set(o.decl, []);
+        byDecl.get(o.decl).push(o);
+      }
+      for (const [decl, list] of byDecl) {
+        backups.push([decl, decl.value]);
+        list.sort((x, y) => y.start - x.start);
+        let v = decl.value;
+        for (const o of list) {
+          const l = cand.occLvl.get(o);
+          const cname = l === 0 ? helperName : `${helperName}t${l}`;
+          v = v.slice(0, o.start) + `${cname}(${o.args.join(',')})` + v.slice(o.end);
+        }
+        decl.value = v;
+      }
+
+      const hazard = sheetHasBlinkHazard(root);
+      const nextB = hazard ? Infinity : quickBrotliProxy(root, 7);
+      const delta = nextB - curB;
+      if (!hazard && (delta <= -3 || (delta <= 15 && cand.netSave >= 1500))) {
+        curB = nextB;
+        fkIdx++;
+        picked = true;
+        break;
+      }
+      for (const [decl, old] of backups) decl.value = old;
+      for (const r of addedRules) r.remove();
+      rejected.add(cand.entry.tmpl);
+    }
+    if (!picked) break;
+  }
+}
+
 // ---- Main Entry Point (called from compactFnLocals in build-passes.mjs) ----
 
 export const FN_PASSES = [
@@ -1509,6 +2122,9 @@ export const FN_PASSES = [
   ['fold-none-defaults', foldNoneGuardDefaults],
   ['strip-local-zero-fb', stripLocalZeroFallbacks],
   ['pure-dyn-templates', propagatePureDynamicTemplates],
+  ['inline-pure-macros', inlinePureFnMacros],
+  ['spectral-integrate', factorSpectralIntegrate],
+  ['shared-kernels', factorSharedKernels],
   ['alpha-dedup', dedupAlphaEquivFns],
   ['init-dead-2', propagateInitialAndPruneDead],
   ['compact-pub-params', compactBoundPublicParams],
@@ -1519,5 +2135,135 @@ export function optimizeFnSheet(root, { skip = null } = {}) {
   for (const [name, fn] of FN_PASSES) {
     if (skip?.has(name)) continue;
     fn(root);
+  }
+}
+
+// Round 2 Probe #5: Materialize reused typed @function locals via same-name typed parameters on a private kernel,
+// eliminating all --gamut--dc*/--gamut--dn* identity-barrier call frames while preserving every public signature 100%.
+
+// parameter map and dynamically resolves outer function parameters across private kernel calls.)
+export function materializeTypedFnLocals(root) {
+  const INIT_BY_SYNTAX = { color: 'transparent', number: '0', percentage: '0%' };
+  const idHelpers = new Map(); // fnName -> { syntax, init, rule }
+  root.walkAtRules('function', (a) => {
+    const m = /^(--gamut--[\w-]+)\((--[\w-]+)\s+<(color|number|percentage)>(?::[^)]*)?\)\s+returns\s+<\3>$/.exec(a.params.trim());
+    if (!m) return;
+    if (a.nodes.length !== 1 || a.nodes[0].type !== 'decl') return;
+    if (a.nodes[0].prop !== 'result' || a.nodes[0].value.trim() !== `var(${m[2]})`) return;
+    idHelpers.set(m[1], { syntax: m[3], init: INIT_BY_SYNTAX[m[3]], rule: a });
+  });
+  if (!idHelpers.size) return;
+
+  const idCallRe = /(?<![\w-])(--gamut--[\w-]+)\(/g;
+  const targets = [];
+  root.walkAtRules('function', (a) => {
+    const fnName = fnNameOf(a);
+    if (!fnName || idHelpers.has(fnName)) return;
+    targets.push(a);
+  });
+
+  for (const a of targets) {
+    const fnName = fnNameOf(a);
+    const existingParams = extractParamNames(a.params);
+    const decls = [];
+    const usedNames = new Set(existingParams);
+    a.walkDecls((d) => {
+      decls.push(d);
+      if (d.prop.startsWith('--')) usedNames.add(d.prop);
+      for (const m of d.value.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)) usedNames.add(m[1]);
+    });
+
+    // Quick skip if no identity-barrier call exists in this function
+    let hasCall = false;
+    for (const d of decls) {
+      idCallRe.lastIndex = 0;
+      for (let m; (m = idCallRe.exec(d.value)); ) {
+        if (idHelpers.has(m[1])) { hasCall = true; break; }
+      }
+      if (hasCall) break;
+    }
+    if (!hasCall) continue;
+
+    const typedMap = new Map(); // localName -> { syntax, init }
+    let tlIdx = 0;
+    const mintLocal = () => {
+      let cand;
+      do { cand = `--_t${tlIdx++}`; } while (usedNames.has(cand));
+      usedNames.add(cand);
+      return cand;
+    };
+
+    const rewriteExpr = (text, anchorDecl) => {
+      let out = '', pos = 0;
+      const re = /(?<![\w-])(--gamut--[\w-]+)\(/g;
+      for (let m; (m = re.exec(text)); ) {
+        const helper = idHelpers.get(m[1]);
+        if (!helper) continue;
+        const openIdx = m.index + m[1].length;
+        const closeIdx = findClose(text, openIdx);
+        if (closeIdx < 0) continue;
+        const inner = rewriteExpr(text.slice(openIdx + 1, closeIdx), anchorDecl);
+        const nm = mintLocal();
+        typedMap.set(nm, helper);
+        anchorDecl.before(postcss.decl({ prop: nm, value: inner, raws: { before: '', between: ':' } }));
+        out += text.slice(pos, m.index) + `var(${nm})`;
+        pos = closeIdx + 1;
+        re.lastIndex = pos;
+      }
+      return out + text.slice(pos);
+    };
+
+    for (const d of decls) {
+      const val = d.value.trim();
+      const topM = /^(--gamut--[\w-]+)\(/.exec(val);
+      if (
+        topM
+        && idHelpers.has(topM[1])
+        && findClose(val, topM[1].length) === val.length - 1
+        && d.prop.startsWith('--')
+        && !existingParams.has(d.prop)
+        && !typedMap.has(d.prop)
+      ) {
+        const helper = idHelpers.get(topM[1]);
+        d.value = rewriteExpr(val.slice(topM[1].length + 1, -1), d);
+        typedMap.set(d.prop, helper);
+      } else {
+        d.value = rewriteExpr(d.value, d);
+      }
+    }
+
+    if (!typedMap.size) continue;
+    const typedSpecs = [...typedMap.entries()].map(([nm, info]) => `${nm} <${info.syntax}>:${info.init}`);
+    const open = a.params.indexOf('(');
+    const close = findClose(a.params, open);
+    if (open < 0 || close < 0) continue;
+
+    if (fnName.startsWith('--gamut--')) {
+      // Private helper: append typed parameter defaults directly (0 extra wrapper rule).
+      const existing = a.params.slice(open + 1, close).trim();
+      a.params = `${a.params.slice(0, close)}${existing ? ',' : ''}${typedSpecs.join(',')}${a.params.slice(close)}`;
+    } else {
+      // Public @function: keep exact frozen public signature as thin wrapper calling private typed-local kernel.
+      const retClause = a.params.slice(close + 1);
+      const kernelName = `--gamut--tw-${fnName.slice('--gamut-'.length)}`;
+      const kernel = postcss.atRule({
+        name: 'function',
+        params: `${kernelName}(${typedSpecs.join(',')})${retClause}`,
+        raws: { before: '\n', between: '', after: '' },
+      });
+      for (const child of [...a.nodes]) kernel.append(child);
+      a.before(kernel);
+      a.append(postcss.decl({ prop: 'result', value: `${kernelName}()`, raws: { before: '', between: ':' } }));
+    }
+  }
+
+  // Prune any identity-barrier helpers that now have zero remaining callers.
+  const remainingText = root.toString();
+  for (const [nm, info] of idHelpers) {
+    const escaped = nm.replace(/-/g, '\\-');
+    const callRe = new RegExp(`(?<![\\w-])${escaped}\\(`, 'g');
+    // Exactly 1 match means only its own @function definition header remains.
+    const hits = remainingText.match(callRe) ?? [];
+    if (hits.length <= 1) info.rule.remove();
   }
 }

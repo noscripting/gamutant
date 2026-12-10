@@ -116,7 +116,7 @@ function makeWideTargetCtx(d) {
   const toSrgbLin = (src, alpha = 'alpha') => d.rel(src, 'srgb-linear', outM.map((row) => matRow(row)), alpha);
   const toOut = (src) => {
     const wide = toSrgbLin(src, 1);
-    const srgb = d.rel(src, 'srgb', RGB.map((c) => clamp01(d, d.ch(c))), 1);
+    const srgb = d.rel(wide, 'srgb', RGB.map((c) => clamp01(d, d.ch(c))), 1);
     return d.select([
       { cond: { kind: 'style', prop: '--gamut-target', value: 'display-p3' }, value: wide },
       { cond: { kind: 'style', prop: '--gamut-target', value: 'rec2020' }, value: wide },
@@ -138,32 +138,26 @@ const apcaSoften = (d, y) =>
 const apcaLinRaw = (d, y) =>
   d.max(0, d.sub(y, d.mul(d.num(0.2618, 4), d.max(0, d.sub(d.num(0.022, 4), y)))));
 
-// Machado 2009 linear-RGB perturbation: c_i + sev * sum_j (M_ij - delta_ij) * c_j
-// For wide targets (--gamut-target: display-p3 | rec2020), pre-conjugates M_dest = IN * M * OUT
-// at build time so every observer stays ONE single `rel()` hop (3x fewer hops & symbolic tokens!).
-function machadoObserver(d, srcRef, mat, sevRef, { clamp = true, alpha = 'alpha', wideCtx = null } = {}) {
+// Machado 2009 linear-RGB perturbation: c_i + sev * sum_j (M_ij - delta_ij) * c_j.
+// For wide targets (--gamut-target: display-p3 | rec2020), converts src -> srgb-linear via `toSrgbLin`
+// (shared across all 3 observers when `srgbSrc` is passed), applies the fixed sRGB Machado matrix
+// (zero conjugated per-gamut matrices!), and maps back + clamps into target linear RGB via `linClamp`.
+function machadoObserver(d, srcRef, mat, sevRef, { clamp = true, alpha = 'alpha', wideCtx = null, srgbSrc = null } = {}) {
   if (!mat) return srcRef;
-  const p3Mat = wideCtx ? mul3(WIDE_SPECS['display-p3'].IN, mul3(mat, WIDE_SPECS['display-p3'].OUT)) : null;
-  const r20Mat = wideCtx ? mul3(WIDE_SPECS.rec2020.IN, mul3(mat, WIDE_SPECS.rec2020.OUT)) : null;
+  const baseSrc = wideCtx ? (srgbSrc ?? wideCtx.toSrgbLin(srcRef, alpha)) : srcRef;
   const chs = mat.map((row, i) => {
     const terms = [];
     for (let j = 0; j < 3; j++) {
       const diag = i === j ? 1 : 0;
       const dS = +(row[j] - diag).toFixed(5);
-      if (wideCtx) {
-        const dP = +(p3Mat[i][j] - diag).toFixed(5);
-        const dR = +(r20Mat[i][j] - diag).toFixed(5);
-        if (Math.abs(dS) < 1e-12 && Math.abs(dP) < 1e-12 && Math.abs(dR) < 1e-12) continue;
-        terms.push(d.mul(wideCtx.selNum(dS, dP, dR, 4), d.ch(RGB[j])));
-      } else {
-        if (Math.abs(dS) < 1e-12) continue;
-        terms.push(d.mul(d.num(dS, 6), d.ch(RGB[j])));
-      }
+      if (Math.abs(dS) < 1e-12) continue;
+      terms.push(d.mul(d.num(dS, 6), d.ch(RGB[j])));
     }
     const expr = terms.length ? d.add(d.ch(RGB[i]), d.mul(sevRef, d.add(...terms))) : d.ch(RGB[i]);
-    return clamp ? clamp01(d, expr) : expr;
+    return !wideCtx && clamp ? clamp01(d, expr) : expr;
   });
-  return d.rel(srcRef, 'srgb-linear', chs, alpha);
+  const sim = d.rel(baseSrc, 'srgb-linear', chs, alpha);
+  return wideCtx ? wideCtx.linClamp(sim, alpha) : sim;
 }
 
 // 4-observer luminance vectors [y012 (normal, protan, deutan), y3 (tritan)] in srgb-linear.
@@ -178,8 +172,9 @@ function obs4Luminances(d, srcRef, sevRef, { apca = true, soft = false, pin = fa
     [null, null, d.mul(2, yExpr)],
     [yExpr, 0, 0],
   ];
+  const srgbSrc = wideCtx ? wideCtx.toSrgbLin(srcRef, 1) : null;
   const obsNodes = OBSERVERS.map((m, i) => {
-    const o = m ? machadoObserver(d, srcRef, m, sevRef, { clamp: true, alpha: 1, wideCtx }) : srcRef;
+    const o = m ? machadoObserver(d, srcRef, m, sevRef, { clamp: true, alpha: 1, wideCtx, srgbSrc }) : srcRef;
     const enc = apca
       ? d.rel(o, 'srgb', RGB.map((c) => d.clamp(0, d.sub(d.mul(1055, d.ch(c)), d.num(0.055, 4)), d.num(1054.945, 7))), 1)
       : o;
@@ -307,10 +302,11 @@ function solveLinearRay(d, seed, pole, limits, keepOrFn, sevRef, uRegName = 'off
 
   const aSlope = wcagDot(d, weights);
   const bSlope = d.add(d.mul(w1, 'g'), d.mul(w2, 'b'));
+  const halfOffSrgb = wideCtx ? wideCtx.toSrgbLin(halfOff, 1) : null;
   const yqs = OBSERVERS.map((m, i) => {
-    const o = m ? machadoObserver(d, halfOff, m, sevRef, { clamp: true, alpha: 1, wideCtx }) : halfOff;
+    const o = m ? machadoObserver(d, halfOff, m, sevRef, { clamp: true, alpha: 1, wideCtx, srgbSrc: halfOffSrgb }) : halfOff;
     const qNode = d.rel(o, sp, [aSlope, bSlope, null], 1);
-    return i > 0 && typeof keepOrFn === 'function' ? d.pin(qNode, { name: `q${i}`, reason: `ray-q${i}` }) : qNode;
+    return i > 0 ? d.pin(qNode, { name: `q${i}`, reason: `ray-q${i}` }) : qNode;
   });
 
   const keepNode = typeof keepOrFn === 'function' ? keepOrFn(yqs) : keepOrFn;
@@ -548,7 +544,7 @@ function makeContrastColorEntry() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 8 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 6 },
     clsOpts: {
       selector: '.gamut-contrast-color',
       prefix: '--gamut--tc-',
@@ -718,6 +714,7 @@ function makeContrastScoreEntry() {
       returnType: '<number>',
       args: ['--gamut-fg', '--gamut-bg', '--gamut-metric: wcag'],
       fallback: '0',
+      extraReachIds: [rbT.id],
     },
   };
 }
@@ -761,14 +758,14 @@ function makeApcaTextEntry() {
   });
 
   const keep = apcaPreserveFromVecs(d, apcaPolarityVecs(d, sSoft, ys), q, lcIn);
-  const solved = solveLinearRay(d, seed, pole, limits, keep, sev, 't0', wideCtx);
+  const solved = solveLinearRay(d, seed, pole, limits, keep, sev, 'off', wideCtx);
   // FL5 IACVT propagation for invalid --gamut-bg / --gamut-fg
   const out = d.mix(sp, solved, d.mix(sp, bgRaw, fgRaw), { pA: 1, pB: 0 });
   d.output('--gamut-text', out);
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 10 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 11 },
     clsOpts: {
       selector: '.gamut-apca-text',
       prefix: '--gamut--ta-',
@@ -846,7 +843,7 @@ function makeWcagCvdEntry() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 10 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 9 },
     clsOpts: {
       selector: '.gamut-wcag-cvd',
       prefix: '--gamut--tw-',
@@ -887,8 +884,9 @@ function makeBrandRepairEntry() {
   const bgY = obs4Luminances(d, bg, sev, { apca: true, soft: true, pin: false, tag: 'by', wideCtx });
   const pole = apcaPole(d, bgY, q, { pinPole: true, wantHard: true });
 
+  const peerSrgb = wideCtx.toSrgbLin(peer, 1);
   const invPeer = OBSERVERS.map((m) => {
-    const o = m ? machadoObserver(d, peer, m, sev, { clamp: true, alpha: 1, wideCtx }) : peer;
+    const o = m ? machadoObserver(d, peer, m, sev, { clamp: true, alpha: 1, wideCtx, srgbSrc: peerSrgb }) : peer;
     return d.rel(wideCtx.toSrgbLin(o, 1), 'oklab', [d.sub(1, 'l'), d.neg('a'), d.neg('b')], null);
   });
 
@@ -939,8 +937,9 @@ function makeBrandRepairEntry() {
   const violates = d.pos(d.sub(sepVal, d.hypot(l2, d.mul(2, 'a'), d.mul(2, 'b'))));
   const exVal = d.mul(violates, d.sub(needed, d.mul(d.sub(d.mul(4, 'alpha'), 3), l2)));
 
+  const candSrgb = wideCtx.toSrgbLin(cand, 'alpha');
   const exits = OBSERVERS.map((m, i) => {
-    const o = m ? machadoObserver(d, cand, m, sev, { clamp: true, alpha: 'alpha', wideCtx }) : cand;
+    const o = m ? machadoObserver(d, cand, m, sev, { clamp: true, alpha: 'alpha', wideCtx, srgbSrc: candSrgb }) : cand;
     const diff = d.mix('oklab', wideCtx.toSrgbLin(o, 'alpha'), invPeer[i]);
     return d.rel(diff, 'oklab', i % 2 ? [null, exVal, 0] : [exVal, null, 0], 1);
   });
@@ -1023,12 +1022,12 @@ function makeThemeSolveEntry() {
   const sev = clamp01(d, sevIn);
   const target = apcaBar(d, lcIn);
 
-  const linClamp = (src) => d.rel(src, sp, RGB.map((c) => clamp01(d, d.ch(c))), 1);
-  const fgLin = linClamp(fgRaw);
-  const bgLin = linClamp(bgRaw);
+  const wideCtx = makeWideTargetCtx(d);
+  const fgLin = wideCtx.linClamp(fgRaw);
+  const bgLin = wideCtx.linClamp(bgRaw);
 
-  const yF = obs4Luminances(d, fgLin, sev, { apca: true, soft: true, pin: false, tag: 'tf' });
-  const yB = obs4Luminances(d, bgLin, sev, { apca: true, soft: true, pin: false, tag: 'tb' });
+  const yB = obs4Luminances(d, bgLin, sev, { apca: true, soft: true, pin: true, tag: 'yb', wideCtx });
+  const yF = obs4Luminances(d, fgLin, sev, { apca: true, soft: true, pin: true, tag: 'yf', wideCtx });
   const vecs = apcaPolarityVecs(d, yF, yB);
   const minD = worstOf4(d, [vecs.d3, vecs.d1], sp);
   const minL = worstOf4(d, [vecs.l3, vecs.l1], sp);
@@ -1062,7 +1061,7 @@ function makeThemeSolveEntry() {
       ],
       1,
     ),
-    { name: 'pole', reason: 'theme-coupled-pole' },
+    { name: 'thpole', reason: 'theme-coupled-pole' },
   );
 
   const coupledRay = (seedRaw, reverse = false) => {
@@ -1079,7 +1078,7 @@ function makeThemeSolveEntry() {
       ],
       1,
     );
-    return d.rel(linClamp(moved), 'srgb', RGB.map((c) => clamp01(d, d.ch(c))), 1);
+    return wideCtx.toOut(wideCtx.linClamp(moved));
   };
 
   // Pinning pole catches invalid fg/bg, so mix the opposite input at 0% for FL5 IACVT.
@@ -1088,21 +1087,17 @@ function makeThemeSolveEntry() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: false, strictSymbolic: true, maxBarriers: 1 },
+    scheduleOpts: { strictIntervals: false, strictSymbolic: false, maxBarriers: 5 },
     clsOpts: {
       selector: '.gamut-theme-solve',
       prefix: '--gamut--th-',
+      styleSelectMode: 'container-only',
       publicRegisters: [
         { name: '--gamut-fg-out', syntax: '<color>', inherits: true, initial: 'transparent' },
         { name: '--gamut-bg-out', syntax: '<color>', inherits: true, initial: 'transparent' },
       ],
     },
-    fnOpts: {
-      fnName: '--gamut-theme-solve',
-      outProp: '--gamut-fg-out',
-      args: ['--gamut-fg', '--gamut-bg', '--gamut-lc none', '--gamut-severity none'],
-      fallback: 'transparent',
-    },
+    fnOpts: null,
   };
 }
 
@@ -1325,7 +1320,12 @@ function makePaletteSolveEntry() {
       bgPow,
       sp,
       [
-        d.add(d.num(0.005, 4), d.mul(0.5, 'g'), d.mul(d.num(0.495, 4), d.add(d.mul(lcPos, bgAim), d.mul(d.sub(1, lcPos), d.sub(1, 'g'))))),
+        // Store distance-from-pole dAim = lcPos*(g + (1-2*g)*bgAim) + (1-lcPos) so projectApca evaluates apPole 3x (not 5x) & apwLin 1x (not 2x).
+        d.add(
+          d.num(0.005, 4),
+          d.mul(0.5, 'g'),
+          d.mul(d.num(0.495, 4), d.add(d.mul(lcPos, d.add('g', d.mul(d.sub(1, d.mul(2, 'g')), bgAim))), d.sub(1, lcPos))),
+        ),
         0,
         0,
       ],
@@ -1337,13 +1337,10 @@ function makePaletteSolveEntry() {
   // Single-eval APCA projector into OkLab
   const bgApcaAlpha = d.rel(bgReg, sp, [null, null, null], 'r');
   const apPole = d.pos(d.sub('alpha', 0.5));
-  const apYT = d.div(d.sub(d.sub('alpha', d.num(0.005, 4)), d.mul(0.5, apPole)), d.num(0.495, 4));
+  const apDAim = d.div(d.sub(d.sub('alpha', d.num(0.005, 4)), d.mul(0.5, apPole)), d.num(0.495, 4));
   const apT = d.clamp(
     0,
-    d.div(
-      d.mul(d.sub(d.mul(2, apPole), 1), d.sub(apYT, apwLin)),
-      d.max(d.num(1e-5, 5), d.add(apPole, d.mul(d.sub(1, d.mul(2, apPole)), apwLin))),
-    ),
+    d.sub(1, d.div(apDAim, d.max(d.num(1e-5, 5), d.abs(d.sub(apPole, apwLin))))),
     d.num(0.99, 3),
   );
   const projectApca = (src, locked = false) => {
@@ -1414,7 +1411,49 @@ function makePaletteSolveEntry() {
   const violScalar = d.max(0, d.sub(d.mul(d.num(1.25, 4), sepEff), d.min(dp, dt)));
   const violPair = (vi, vj) => d.rel(d.mix('oklab', vi, invView(vj)), 'oklab', [violScalar, 0, 0], 'alpha');
 
-  const sumPeers = (i) => {
+  // Triangle + Star K_6 decomposition of all 15 unordered pairs into 5 Bank `t` caches vp0..vp4 (t7..t11):
+  //   vp0 = {(0,1),(0,2),(1,2)}, vp1 = {(3,4),(3,5),(4,5)}, vp2..4 = stars from {0,1,2} to {3,4,5}.
+  // Cuts violPair evaluations in half (30 -> 15) on `.gamut-palette-solve:not(.gamut-palette-audit)`
+  // while `.gamut-palette-solve.gamut-palette-audit` reuses t7..t12 for ov0..ov5 (0 new @property!).
+  const violSlot = (vi, vj, slot) => d.rel(
+    d.mix('oklab', vi, invView(vj)),
+    'oklab',
+    [slot === 0 ? violScalar : null, slot === 1 ? violScalar : null, slot === 2 ? violScalar : null],
+    'alpha',
+  );
+  const pack3Pairs = (name, p0, p1, p2) => d.pin(
+    d.mix(
+      'oklab',
+      d.mix('oklab', violSlot(aRegs[p0[0]], aRegs[p0[1]], 0), violSlot(aRegs[p1[0]], aRegs[p1[1]], 1)),
+      violSlot(aRegs[p2[0]], aRegs[p2[1]], 2),
+    ),
+    { name, reason: `ps-${name}` },
+  );
+  const vp0 = pack3Pairs('vp0', [0, 1], [0, 2], [1, 2]);
+  const vp1 = pack3Pairs('vp1', [3, 4], [3, 5], [4, 5]);
+  const vp2 = pack3Pairs('vp2', [0, 3], [0, 4], [0, 5]);
+  const vp3 = pack3Pairs('vp3', [1, 3], [1, 4], [1, 5]);
+  const vp4 = pack3Pairs('vp4', [2, 3], [2, 4], [2, 5]);
+
+  const sumPeersFast = (i) => {
+    const triCh = [['l', 'a'], ['l', 'b'], ['a', 'b']];
+    if (i < 3) {
+      const [cA, cB] = triCh[i];
+      const vpStar = i === 0 ? vp2 : i === 1 ? vp3 : vp4;
+      const tA = d.rel(vp0, 'oklab', [d.mul(d.num(0.4, 3), d.add(cA, cB)), 0, 0], 'alpha');
+      const tB = d.rel(vpStar, 'oklab', [d.mul(d.num(0.4, 3), d.add('l', 'a', 'b')), 0, 0], 'alpha');
+      return d.mix('oklab', tA, tB);
+    }
+    const [cA, cB] = triCh[i - 3];
+    const ch = ['l', 'a', 'b'][i - 3];
+    const tA = d.rel(vp1, 'oklab', [d.mul(d.num(0.8, 3), d.add(cA, cB)), 0, 0], 'alpha');
+    const tB = d.rel(vp2, 'oklab', [d.mul(d.num(0.8, 3), ch), 0, 0], 'alpha');
+    const tC = d.rel(vp3, 'oklab', [d.mul(d.num(0.8, 3), ch), 0, 0], 'alpha');
+    const tD = d.rel(vp4, 'oklab', [d.mul(d.num(0.8, 3), ch), 0, 0], 'alpha');
+    return d.mix('oklab', d.mix('oklab', tA, tB), d.mix('oklab', tC, tD));
+  };
+
+  const sumPeersDirect = (i) => {
     const vs = [];
     for (let j = 0; j < 6; j++) if (j !== i) vs.push(violPair(aRegs[i], aRegs[j]));
     return d.mix('oklab', d.mix('oklab', d.mix('oklab', vs[0], vs[1]), d.mix('oklab', vs[2], vs[3])), vs[4], { pA: 0.8, pB: 0.2 });
@@ -1423,18 +1462,26 @@ function makePaletteSolveEntry() {
   const gateRaw = d.clamp(0, d.div(d.sub(d.mul(45, 'l'), d.mul(d.num(0.04, 3), sepEff)), d.max(d.num(0.015, 4), d.mul(d.num(0.15, 3), sepEff))), 1);
   const betaG = d.clamp(0, d.div(d.sub(d.div(1, d.max(d.num(0.005, 4), d.sub(1, gateRaw))), 1), 99), 1);
 
+  const lockModDecls = [{ name: '--gamut-lock', node: d.num(1) }];
+  const fastSumDecls = [];
+  const auditSumDecls = [];
   const outRefs = [];
   for (let i = 0; i < 6; i++) {
-    const sumV = sumPeers(i);
+    const fastS = sumPeersFast(i);
+    fastSumDecls.push({ name: `--gamut--tp-s${i}`, node: fastS });
+    auditSumDecls.push({ name: `--gamut--tp-s${i}`, node: sumPeersDirect(i) });
+    // evalDag evaluates fallback `fastS` directly; CSS strips the fallback so `--gamut-out-i` has 0 refs to t7..t11!
+    const sumV = d.input(`--gamut--tp-s${i}`, { kind: 'color', fallback: fastS, noneSafe: true, symbolic: false });
     const betaExpr = i === 0 ? d.mul(d.sub(1, lock), betaG) : betaG;
     let targ = ancRegs[i];
     if (i > 0) {
-      // When lock=0, escAlpha=0 -> blended target === ancRegs[i] exactly; when lock=1, escapes around locked c1!
+      // Zero-cost on default `.gamut-palette-solve`; `.gamut-palette-lock` overrides `--gamut--tp-tg1..5` with escape anchors!
+      targ = d.input(`--gamut--tp-tg${i}`, { kind: 'color', fallback: ancRegs[i], noneSafe: true, symbolic: false });
       const lockV = d.rel(violPair(ancRegs[i], aRegs[0]), 'oklab', [d.mul(d.num(0.15, 3), 'l'), 0, 0], 'alpha');
       const esc = i === 3 || i === 4 ? escAlt : ancRegs[0];
-      const escWithA = d.mix('oklab', esc, d.rel(lockV, 'oklab', [null, null, null], d.mul(lock, betaG)));
+      const escWithA = d.mix('oklab', esc, d.rel(lockV, 'oklab', [null, null, null], betaG));
       const targRgb = d.mix('oklab', d.rel(ancRegs[i], 'oklab', ['l', 'a', 'b'], 1), escWithA, { pA: 0.01, pB: 0.99 });
-      targ = d.rel(targRgb, 'oklab', ['l', 'a', 'b'], null);
+      lockModDecls.push({ name: `--gamut--tp-tg${i}`, node: d.rel(targRgb, 'oklab', ['l', 'a', 'b'], null) });
     }
     const targetPart = d.mix('oklab', targ, d.rel(sumV, 'oklab', [null, null, null], betaExpr));
     const blended = d.mix('oklab', d.rel(aRegs[i], 'oklab', ['l', 'a', 'b'], 1), targetPart, { pA: 0.01, pB: 0.99 });
@@ -1443,8 +1490,10 @@ function makePaletteSolveEntry() {
     outRefs.push(outCol);
   }
 
-  // .gamut-palette-lock modifier
-  d.addModifier('.gamut-palette-solve.gamut-palette-lock', [{ name: '--gamut-lock', node: d.num(1) }]);
+  // .gamut-palette-lock modifier + mutually-exclusive fast/audit sumPeers modifiers
+  d.addModifier('.gamut-palette-solve.gamut-palette-lock', lockModDecls);
+  d.addModifier('.gamut-palette-solve:not(.gamut-palette-audit)', fastSumDecls);
+  d.addModifier('.gamut-palette-solve.gamut-palette-audit', auditSumDecls);
 
   // Stage 2 (opt-in .gamut-palette-solve.gamut-palette-audit): SWAR OkLab 4-observer Machado CVD audit DAG
   const ad = new Dag('palette-audit');
@@ -1532,7 +1581,7 @@ function makePaletteSolveEntry() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 7 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 12 },
     clsOpts: {
       selector: '.gamut-palette-solve',
       prefix: '--gamut--tp-',
@@ -1927,13 +1976,353 @@ const FIXED_PINNED_PROPS = new Set([
   '--gamut--gma-tgt',
 ]);
 
+// Canonical Bank `t` register slot alignment across solve parts (`apca-text`, `wcag-cvd`, `theme-solve`)
+// so identical `solveLinearRay` (`t0..t6`) and `obs4Luminances` (`t7..t10`) rules lift across selectors.
+const CANONICAL_T_SLOTS = Object.freeze({
+  offx: 0, q1: 1, q2: 2, q3: 3, pole: 4, lim0: 5, off: 6,
+  yb0: 7, yb1: 8, yf0: 9, yf1: 10,
+});
+// Mutually-exclusive Bank `t` slots for palette-solve:
+//   t0..t6 = bg, a1..a6 (shared base)
+//   t7..t11 = vp0..vp4 on `.gamut-palette-solve:not(.gamut-palette-audit)`
+//   t7..t12 = ov0..ov5 on `.gamut-palette-solve.gamut-palette-audit`
+const PALETTE_T_SLOTS = Object.freeze({
+  bg: 0, a1: 1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6,
+  vp0: 7, vp1: 8, vp2: 9, vp3: 10, vp4: 11,
+  ov0: 7, ov1: 8, ov2: 9, ov3: 10, ov4: 11, ov5: 12,
+});
+
+function hashStr52(str) {
+  let h1 = 0xdeadbeef ^ str.length, h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+const escapeReC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function splitTopDeclsC(body) {
+  const out = [];
+  let cur = '', d = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '(') d++;
+    else if (ch === ')') d--;
+    if (ch === ';' && d === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+// Format a 3x3 wide-gamut matrix into a compact relative-color channel tuple (exact match to WIDE_SPECS).
+function fmtWideMatTuple(M, { clamp = false, sf = 4 } = {}) {
+  return M.map((row) => {
+    const parts = [];
+    for (let j = 0; j < 3; j++) {
+      const v = +row[j].toFixed(sf);
+      if (Math.abs(v) < 1e-9) continue;
+      const absV = String(Math.abs(v)).replace(/^0\./, '.');
+      const term = Math.abs(v - 1) < 1e-9 ? RGB[j] : Math.abs(v + 1) < 1e-9 ? RGB[j] : `${absV} * ${RGB[j]}`;
+      if (!parts.length) parts.push(v < 0 ? `-${term}` : term);
+      else parts.push(v < 0 ? ` - ${term}` : ` + ${term}`);
+    }
+    const expr = parts.join('');
+    return clamp ? `clamp(0, ${expr}, 1)` : `calc(${expr})`;
+  }).join(' ');
+}
+
+const WIDE_IN_BASE = 'srgb-linear clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1)';
+const WIDE_IN_P3 = `srgb-linear ${fmtWideMatTuple(WIDE_SPECS['display-p3'].IN, { clamp: true })}`;
+const WIDE_IN_R20 = `srgb-linear ${fmtWideMatTuple(WIDE_SPECS.rec2020.IN, { clamp: true })}`;
+const WIDE_OUT_BASE = 'srgb-linear r g b';
+const WIDE_OUT_P3 = `srgb-linear ${fmtWideMatTuple(WIDE_SPECS['display-p3'].OUT, { clamp: false })}`;
+const WIDE_OUT_R20 = `srgb-linear ${fmtWideMatTuple(WIDE_SPECS.rec2020.OUT, { clamp: false })}`;
+const WIDE_SP_BASE = 'srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1';
+const WIDE_SP_WIDE = 'srgb-linear r g b / 1';
+
+// Content-address part-local `rm*` macros + collapse 18 scalar inM/outM vars & toOut selects into
+// 3 shared wide-gamut macros (`--gamut--cs-win`, `--gamut--cs-wout`, `--gamut--cs-wsp`).
+function normalizeSharedPartCss(css, { partName, selector, prefix, isWide, isCa }) {
+  let out = css;
+
+  // 1. Flatten contrast-score's supports('if') indirection vars (--gamut--ts-m0/m1) directly onto public outputs
+  //    and strip the dummy `--gamut--ts-r: var(--gamut--rb-t)` reachability alias.
+  if (partName === 'contrast-score') {
+    const map = new Map();
+    out = out.replace(/--gamut--ts-r:\s*var\(--gamut--rb-t\);?\s*/g, '');
+    out = out.replace(/(--gamut-(?:wcag|apca)):\s*var\((--gamut--ts-m\d+)\);?\s*/g, (_, pub, priv) => {
+      map.set(priv, pub);
+      return '';
+    });
+    for (const [priv, pub] of map) {
+      out = out.replace(new RegExp(`${escapeReC(priv)}:\\s*[01];?\\s*`, 'g'), '');
+      out = out.replace(new RegExp(`${escapeReC(priv)}(?![\\w-])`, 'g'), pub);
+    }
+    return out;
+  }
+
+  // 1b. Hoist `contrast-color` cascading fallback `fbB` (repeated 15x across cands[1..5] in overB/leaf)
+  if (partName === 'contrast-color') {
+    const fbRe = /var\(--gamut-try-1, var\(--gamut-try-2, var\(--gamut-try-3, var\(--gamut-try-4, var\(--gamut-try-5, var\(--gamut-try-6, black\)\)\)\)\)\)/;
+    const hit = fbRe.exec(out);
+    if (hit && out.split(hit[0]).length - 1 >= 3) {
+      out = out.replaceAll(hit[0], 'var(--gamut--tc-fb, 0)');
+      out = out.replace(/^(\.gamut-contrast-color\s*\{)/m, `$1 --gamut--tc-fb: ${hit[0]};`);
+    }
+    return out;
+  }
+
+  // 1c. Isolate `palette-solve` vp0..vp4 pair caches inside `:not(.gamut-palette-audit)` and strip evalDag fallbacks
+  //     from `var(--gamut--tp-s0..5, ...)` so `--gamut-out-1..6` never references `t7..t11` when `.gamut-palette-audit` runs!
+  if (partName === 'palette-solve') {
+    // Strip balanced fallback from `var(--gamut--tp-s<k>, <fallback>)` -> `var(--gamut--tp-s<k>)`
+    const stripVarFallback = (str) => {
+      let res = '';
+      let i = 0;
+      const re = /var\((--gamut--tp-s\d+),\s*/g;
+      while (i < str.length) {
+        re.lastIndex = i;
+        const m = re.exec(str);
+        if (!m) { res += str.slice(i); break; }
+        res += str.slice(i, m.index) + `var(${m[1]})`;
+        let j = m.index + m[0].length;
+        let depth = 1;
+        while (j < str.length && depth > 0) {
+          if (str[j] === '(') depth++;
+          else if (str[j] === ')') depth--;
+          j++;
+        }
+        i = j;
+      }
+      return res;
+    };
+    out = stripVarFallback(out);
+    // Move `--gamut--tp-vp0..4` declarations from `.gamut-palette-solve` into `.gamut-palette-solve:not(.gamut-palette-audit)`
+    const mainRe = /^(\.gamut-palette-solve)\s*\{\s*([^}]+)\s*\}$/m;
+    const notRe = /^(\.gamut-palette-solve:not\(\.gamut-palette-audit\))\s*\{\s*([^}]+)\s*\}$/m;
+    const mm = mainRe.exec(out);
+    const nm = notRe.exec(out);
+    if (mm && nm) {
+      const vpDecls = [];
+      const keptMain = [];
+      for (const dec of splitTopDeclsC(mm[2])) {
+        if (/^--gamut--tp-vp\d+\s*:/.test(dec)) vpDecls.push(dec);
+        else keptMain.push(dec);
+      }
+      if (vpDecls.length) {
+        out = out.replace(mm[0], `${mm[1]} { ${keptMain.map((d) => `${d};`).join(' ')} }`);
+        const curNot = notRe.exec(out);
+        if (curNot) {
+          out = out.replace(curNot[0], `${curNot[1]} { ${vpDecls.map((d) => `${d};`).join(' ')} ${curNot[2].trim()} }`);
+        }
+      }
+    }
+    return out;
+  }
+
+  // 2. Hoist repeated dk/hc/bs/fitPipe/surfExpr/onInkPipe patterns in `system` (slashes ~3.5 KB raw)
+  if (partName === 'system') {
+    const m = /^(\.gamut-system\s*\{)([^}]+)(\})/m.exec(out);
+    if (m) {
+      const hoists = [];
+      let body = m[2];
+      const hoistRe = (re, nm, minHits = 3, guard = false) => {
+        const hit = re.exec(body);
+        if (!hit) return;
+        const pat = hit[0];
+        if (body.split(pat).length - 1 >= minHits) {
+          body = body.replaceAll(pat, guard ? `var(${nm}, 0)` : `var(${nm})`);
+          hoists.push(`${nm}: ${pat};`);
+        }
+      };
+      hoistRe(/var\(--gamut--ty-go, var\(--gamut--ty-m\d+\)\) clamp\(0, r, 1\) clamp\(0, g, 1\) clamp\(0, b, 1\)/, '--gamut--ty-fit', 3, false);
+      hoistRe(/var\(--gamut--ty-dk, var\(--gamut--ty-m\d+\)\)/, '--gamut--ty-d', 3, true);
+      hoistRe(/var\(--gamut--ty-hc, var\(--gamut--ty-m\d+\)\)/, '--gamut--ty-h', 3, true);
+      hoistRe(/var\(--gamut--ty-bs, var\(--gamut--ty-m\d+\)\)/, '--gamut--ty-b', 3, true);
+      hoistRe(/calc\(a \* \.01 \* \(1 - var\(--gamut--ty-h, 0\)\)\) calc\(b \* \.01 \* \(1 - var\(--gamut--ty-h, 0\)\)\)/, '--gamut--ty-sc', 4, true);
+      hoistRe(/calc\(var\(--gamut--ty-h, 0\) \* \(2 \* var\(--gamut--ty-d, 0\) - 1\)\)/, '--gamut--ty-hd', 3, true);
+      if (hoists.length) {
+        out = out.slice(0, m.index) + m[1] + ' ' + hoists.join(' ') + ' ' + body.trim() + ' ' + m[3] + out.slice(m.index + m[0].length);
+      }
+    }
+    return out;
+  }
+
+  if (!isCa) return out;
+
+  // 3. Parse main rule & @container rules for CA parts
+  const lines = out.split('\n');
+  let mainIdx = -1;
+  let mainDecls = [];
+  const ctrIdxByCond = new Map();
+  const ctrDeclsByCond = new Map();
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const bm = new RegExp(`^${escapeReC(selector)}\\s*\\{\\s*(.+?)\\s*\\}$`).exec(t);
+    if (bm && mainIdx < 0) {
+      mainIdx = i;
+      mainDecls = splitTopDeclsC(bm[1]);
+      continue;
+    }
+    const cm = new RegExp(`^@container\\s+([^{]+?)\\s*\\{\\s*${escapeReC(selector)}\\s*\\{\\s*(.+?)\\s*\\}\\s*\\}$`).exec(t);
+    if (cm) {
+      const cond = cm[1].trim();
+      ctrIdxByCond.set(cond, i);
+      ctrDeclsByCond.set(cond, splitTopDeclsC(cm[2]));
+    }
+  }
+  if (mainIdx < 0) return out;
+
+  // 4. For wide-gamut parts: collapse 18 scalar inM/outM vars & toOut selects into 3 shared macros
+  if (isWide) {
+    const baseMap = new Map();
+    for (const d of mainDecls) {
+      const idx = d.indexOf(':');
+      if (idx > 0) baseMap.set(d.slice(0, idx).trim(), d.slice(idx + 1).trim());
+    }
+    const p3Cond = 'style(--gamut-target: display-p3)';
+    const r20Cond = 'style(--gamut-target: rec2020)';
+    const p3Map = new Map();
+    const r20Map = new Map();
+    for (const d of ctrDeclsByCond.get(p3Cond) ?? []) {
+      const idx = d.indexOf(':');
+      if (idx > 0) p3Map.set(d.slice(0, idx).trim(), d.slice(idx + 1).trim());
+    }
+    for (const d of ctrDeclsByCond.get(r20Cond) ?? []) {
+      const idx = d.indexOf(':');
+      if (idx > 0) r20Map.set(d.slice(0, idx).trim(), d.slice(idx + 1).trim());
+    }
+
+    // Identify candidate inM rows (`clamp(0, var(s)*r + ..., 1)`) and outM rows (`calc(var(s)*r + ...)`)
+    // IMPORTANT: only drop rows/scalars that actually belong to the 3-row `srgb-linear var(r0) var(r1) var(r2)`
+    // `inM`/`outM` relMacros — NEVER drop `wcagDot(y)` (`calc(var(y0)*r + var(y1)*g + var(y2)*b)`)!
+    const candInRows = new Map();
+    const candOutRows = new Map();
+    const rowInRe = /^clamp\(0, var\((--gamut--cs-s\w+)\) \* r \+ var\((--gamut--cs-s\w+)\) \* g \+ var\((--gamut--cs-s\w+)\) \* b, 1\)$/;
+    const rowOutRe = /^calc\(var\((--gamut--cs-s\w+)\) \* r \+ var\((--gamut--cs-s\w+)\) \* g \+ var\((--gamut--cs-s\w+)\) \* b\)$/;
+    for (const [k, v] of baseMap) {
+      let m = rowInRe.exec(v);
+      if (m) candInRows.set(k, [m[1], m[2], m[3]]);
+      else if ((m = rowOutRe.exec(v))) candOutRows.set(k, [m[1], m[2], m[3]]);
+    }
+
+    const usedMatRows = new Set();
+    const matScalars = new Set();
+    const replaceMap = new Map(); // oldMacro -> --gamut--cs-win / --gamut--cs-wout
+    const inlineToOut = new Map(); // toOut select var -> `color(from var(wide) var(--gamut--cs-wsp))`
+    let hasWin = false, hasWout = false, hasWsp = false;
+
+    for (const [k, v] of baseMap) {
+      const rmM = /^srgb-linear var\((--gamut--cs-h\w+)\) var\((--gamut--cs-h\w+)\) var\((--gamut--cs-h\w+)\)$/.exec(v);
+      if (rmM) {
+        if (candInRows.has(rmM[1]) && candInRows.has(rmM[2]) && candInRows.has(rmM[3])) {
+          replaceMap.set(k, '--gamut--cs-win');
+          for (const rk of [rmM[1], rmM[2], rmM[3]]) {
+            usedMatRows.add(rk);
+            for (const s of candInRows.get(rk)) matScalars.add(s);
+          }
+          hasWin = true;
+        } else if (candOutRows.has(rmM[1]) && candOutRows.has(rmM[2]) && candOutRows.has(rmM[3])) {
+          replaceMap.set(k, '--gamut--cs-wout');
+          for (const rk of [rmM[1], rmM[2], rmM[3]]) {
+            usedMatRows.add(rk);
+            for (const s of candOutRows.get(rk)) matScalars.add(s);
+          }
+          hasWout = true;
+        }
+      }
+      // Match toOut select: base=`color(from <wide> srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1)[ / 1])`, P3 & R20=`<wide>`
+      const toM = /^color\(from (.+) srgb clamp\(0, r, 1\) clamp\(0, g, 1\) clamp\(0, b, 1\)(?: \/ 1)?\)$/.exec(v);
+      if (toM && p3Map.get(k) === toM[1] && r20Map.get(k) === toM[1]) {
+        inlineToOut.set(k, `color(from ${toM[1]} var(--gamut--cs-wsp))`);
+        hasWsp = true;
+      }
+    }
+
+    // Rewrite main decls: remove replaced macros & toOut selects & unused inM/outM rows/scalars
+    const dropKeys = new Set([...replaceMap.keys(), ...inlineToOut.keys(), ...usedMatRows]);
+    const rewriteVal = (val) => {
+      let r = val;
+      for (const [oldK, expr] of inlineToOut) r = r.replaceAll(`var(${oldK})`, expr);
+      for (const [oldK, newK] of replaceMap) r = r.replaceAll(`var(${oldK})`, `var(${newK})`);
+      return r;
+    };
+    const nextMain = [];
+    for (const d of mainDecls) {
+      const idx = d.indexOf(':');
+      const k = d.slice(0, idx).trim();
+      if (dropKeys.has(k)) continue;
+      nextMain.push(`${k}: ${rewriteVal(d.slice(idx + 1).trim())}`);
+    }
+    if (hasWin) nextMain.push(`--gamut--cs-win: ${WIDE_IN_BASE}`);
+    if (hasWout) nextMain.push(`--gamut--cs-wout: ${WIDE_OUT_BASE}`);
+    if (hasWsp) nextMain.push(`--gamut--cs-wsp: ${WIDE_SP_BASE}`);
+
+    // Prune any matScalars no longer referenced in mainDecls
+    const mainJoined = nextMain.join(';');
+    const finalMain = nextMain.filter((d) => {
+      const k = d.slice(0, d.indexOf(':')).trim();
+      return !matScalars.has(k) || mainJoined.includes(`var(${k})`);
+    });
+    const keptScalars = new Set(finalMain.map((d) => d.slice(0, d.indexOf(':')).trim()));
+    mainDecls = finalMain;
+
+    const rebuildCtr = (cond, winV, woutV, wspV) => {
+      const prev = ctrDeclsByCond.get(cond) ?? [];
+      const next = [];
+      for (const d of prev) {
+        const idx = d.indexOf(':');
+        const k = d.slice(0, idx).trim();
+        if (dropKeys.has(k)) continue;
+        if (matScalars.has(k) && !keptScalars.has(k)) continue;
+        next.push(`${k}: ${rewriteVal(d.slice(idx + 1).trim())}`);
+      }
+      if (hasWin) next.push(`--gamut--cs-win: ${winV}`);
+      if (hasWout) next.push(`--gamut--cs-wout: ${woutV}`);
+      if (hasWsp) next.push(`--gamut--cs-wsp: ${wspV}`);
+      ctrDeclsByCond.set(cond, next);
+    };
+    rebuildCtr(p3Cond, WIDE_IN_P3, WIDE_OUT_P3, WIDE_SP_WIDE);
+    rebuildCtr(r20Cond, WIDE_IN_R20, WIDE_OUT_R20, WIDE_SP_WIDE);
+  }
+
+  // 5. Content-address remaining part-local `rm*` macros into `--gamut--cs-rm<hash>` so identical macros lift across parts!
+  const rmRe = new RegExp(`^${escapeReC(prefix)}rm\\d+$`);
+  const rmRename = new Map();
+  for (const d of mainDecls) {
+    const idx = d.indexOf(':');
+    const k = d.slice(0, idx).trim();
+    const v = d.slice(idx + 1).trim();
+    if (rmRe.test(k)) {
+      rmRename.set(k, `--gamut--cs-rm${hashStr52(v)}`);
+    }
+  }
+  const applyRename = (s) => (rmRename.size ? s.replace(/--[\w-]+/g, (tok) => rmRename.get(tok) ?? tok) : s);
+  mainDecls = mainDecls.map(applyRename);
+  lines[mainIdx] = `${selector} { ${mainDecls.map((d) => `${d};`).join(' ')} }`;
+  for (const [cond, idx] of ctrIdxByCond) {
+    const decls = (ctrDeclsByCond.get(cond) ?? []).map(applyRename);
+    lines[idx] = decls.length ? `@container ${cond} { ${selector} { ${decls.map((d) => `${d};`).join(' ')} } }` : '';
+  }
+  return lines.filter(Boolean).join('\n');
+}
+
 // Bank-isolated private `inherits: false` <color> @property pooling:
 //   - Bank `o` parts (`brand-repair`, `cvd-sim`, `daltonize`, `crisp`) pool strictly into `--gamut--v0..vN`
 //   - Bank `t` parts (`readable-text`, ..., `ramp`) pool strictly into `--gamut--t0..tN`
 //   - Zero overlap between Bank `o` and Bank `t` by construction!
 function poolBankRegisters(partChunks) {
-  const bankSlotMaps = { o: new Map(), t: new Map() }; // desc -> count
-  const pooledProps = new Map(); // slotName -> `@property ...`
+  const bankSlotMaps = { o: new Map(), t: new Map() };
+  const pooledProps = new Map();
   const bankRegsUsed = { o: new Set(), t: new Set() };
   const renamedChunks = [];
 
@@ -1947,12 +2336,15 @@ function poolBankRegisters(partChunks) {
       localProps.push({ name, syn, inh, ini, full: m[0] });
     }
 
-    // Properties referenced in style(...) queries or fixed ABI stay pinned
     const styleReferenced = new Set([...css.matchAll(/style\(\s*(--[\w-]+)/g)].map((m) => m[1]));
     const rename = new Map();
     const slotPrefix = bank === 'o' ? '--gamut--v' : '--gamut--t';
-    let slotIdx = 0;
+    const usedIdx = new Set();
 
+    // Pre-assign canonical Bank `t` slots for solve parts & mutually-exclusive palette-solve/audit slots
+    const isSolveT = partName === 'apca-text' || partName === 'wcag-cvd' || partName === 'theme-solve';
+    const isPaletteT = partName === 'palette-solve';
+    const privateColors = [];
     for (const p of localProps) {
       const isPrivateColor = p.name.startsWith('--gamut--')
         && p.inh === 'false'
@@ -1961,24 +2353,179 @@ function poolBankRegisters(partChunks) {
         && !FIXED_PINNED_PROPS.has(p.name)
         && !styleReferenced.has(p.name);
       if (isPrivateColor) {
-        const slot = `${slotPrefix}${slotIdx++}`;
-        rename.set(p.name, slot);
-        bankRegsUsed[bank].add(slot);
-        if (!pooledProps.has(slot)) {
-          pooledProps.set(slot, `@property ${slot} { syntax: '<color>'; inherits: false; initial-value: transparent; }`);
+        const suffix = p.name.slice(p.name.lastIndexOf('-') + 1);
+        const slotMap = isSolveT ? CANONICAL_T_SLOTS : isPaletteT ? PALETTE_T_SLOTS : null;
+        if (slotMap && Object.hasOwn(slotMap, suffix)) {
+          const idx = slotMap[suffix];
+          usedIdx.add(idx);
+          const slot = `${slotPrefix}${idx}`;
+          rename.set(p.name, slot);
+          bankRegsUsed[bank].add(slot);
+          if (!pooledProps.has(slot)) {
+            pooledProps.set(slot, `@property ${slot} { syntax: '<color>'; inherits: false; initial-value: transparent; }`);
+          }
+        } else {
+          privateColors.push(p);
         }
       } else if (p.name.startsWith('--gamut--')) {
         bankRegsUsed[bank].add(p.name);
       }
     }
 
-    bankSlotMaps[bank].set(partName, slotIdx);
+    let nextIdx = 0;
+    for (const p of privateColors) {
+      while (usedIdx.has(nextIdx)) nextIdx++;
+      const slot = `${slotPrefix}${nextIdx}`;
+      usedIdx.add(nextIdx++);
+      rename.set(p.name, slot);
+      bankRegsUsed[bank].add(slot);
+      if (!pooledProps.has(slot)) {
+        pooledProps.set(slot, `@property ${slot} { syntax: '<color>'; inherits: false; initial-value: transparent; }`);
+      }
+    }
+
+    bankSlotMaps[bank].set(partName, usedIdx.size);
     let outCss = css;
     if (rename.size > 0) {
       outCss = outCss.replace(/@property\s+(--[\w-]+)\s*\{[^}]+\}\n?/g, (m0, n) => (rename.has(n) ? '' : m0));
       outCss = outCss.replace(/--[\w-]+/g, (tok) => rename.get(tok) ?? tok);
     }
-    renamedChunks.push({ partName, bank, css: outCss });
+
+    // For Bank `t` solve parts, align clamped `bg` and `fg` locals onto shared Bank `t` names so
+    // `obs4Luminances` and `solveLinearRay` downstream declarations match verbatim across parts!
+    if (isSolveT) {
+      const bgPat = /(--gamut--cs-h\w+):\s*(color\(from var\(--gamut-bg,[^)]+\) var\(--gamut--cs-win\) \/ 1\));/;
+      const fgPat = /(--gamut--cs-h\w+):\s*(color\(from var\(--gamut-fg,[^)]+\) var\(--gamut--cs-win\) \/ 1\));/;
+      const bm = bgPat.exec(outCss);
+      if (bm) outCss = outCss.replaceAll(bm[1], '--gamut--ct-bg');
+      const fm = fgPat.exec(outCss);
+      if (fm) {
+        outCss = outCss.replaceAll(fm[1], '--gamut--ct-fg');
+      } else {
+        // wcag-cvd uses seed only once (inside t0), so lower-class inlines it; hoist to --gamut--ct-fg so t0 lifts!
+        const inlineFg = /color\(from var\(--gamut-fg,[^)]+\) var\(--gamut--cs-win\) \/ 1\)/.exec(outCss);
+        if (inlineFg) {
+          outCss = outCss.replaceAll(inlineFg[0], 'var(--gamut--ct-fg)');
+          outCss = outCss.replace(/^(\.gamut-[a-z0-9-]+\s*\{)/m, `$1 --gamut--ct-fg: ${inlineFg[0]};`);
+        }
+      }
+    }
+
+    // Canonicalize CA parts AFTER bank register renaming & ct-bg/ct-fg alignment:
+    //   1. Inline single-use per-channel `--gamut--cs-h*` used only inside a `--gamut--cs-rm*` macro
+    //      so Machado / apcaEnc / apcaSoften macros match identically across all 5 CVD/APCA parts.
+    //   2. Topologically re-hash `--gamut--cs-h*` and `--gamut--cs-rm*` so identical post-banking
+    //      expressions (`toSrgbLin(t0)`, `toSrgbLin(ct-bg)`, `unflipped`, `t1..t3`, `t7..t10`) share names!
+    if (outCss.includes('--gamut--cs-')) {
+      const lines = outCss.split('\n');
+      for (let li = 0; li < lines.length; li++) {
+        const lm = /^(\.gamut-[a-z0-9-]+)\s*\{\s*(.+?)\s*\}$/.exec(lines[li].trim());
+        if (!lm) continue;
+        const decls = splitTopDeclsC(lm[2]).map((d) => {
+          const idx = d.indexOf(':');
+          return { k: d.slice(0, idx).trim(), v: d.slice(idx + 1).trim() };
+        });
+        // Count total occurrences of each `--gamut--cs-h*` across all declarations in this part
+        const fullText = outCss;
+        const singleUseH = new Map();
+        for (const { k, v } of decls) {
+          if (!/^--gamut--cs-h\w+$/.test(k)) continue;
+          const uses = fullText.split(`var(${k})`).length - 1;
+          if (uses === 1 && !v.includes('color(') && !v.includes('color-mix(')) {
+            singleUseH.set(k, v);
+          }
+        }
+        // Inline those single-use channel rows directly into `--gamut--cs-rm*` macros
+        const inlinedKeys = new Set();
+        for (const d of decls) {
+          if (!d.k.startsWith('--gamut--cs-rm')) continue;
+          d.v = d.v.replace(/var\((--gamut--cs-h\w+)\)/g, (m, hk) => {
+            if (singleUseH.has(hk)) { inlinedKeys.add(hk); return singleUseH.get(hk); }
+            return m;
+          });
+        }
+        const kept = decls.filter((d) => !inlinedKeys.has(d.k));
+
+        // Topological re-hash of `--gamut--cs-h*` and `--gamut--cs-rm*`
+        const declMap = new Map(kept.map((d) => [d.k, d]));
+        const rehash = new Map();
+        const visiting = new Set();
+        const resolveKey = (k) => {
+          if (rehash.has(k)) return rehash.get(k);
+          const d = declMap.get(k);
+          if (!d) return k;
+          if (visiting.has(k)) return k;
+          visiting.add(k);
+          d.v = d.v.replace(/--gamut--cs-(?:h|rm)\w+/g, (dep) => resolveKey(dep));
+          visiting.delete(k);
+          const kind = k.startsWith('--gamut--cs-rm') ? 'rm' : 'h';
+          // Distinguish Bank `t` local expressions referencing `--gamut--t*` or `--gamut--ct-*` from read-only shared macros
+          const isTLocal = bank === 't' && (/--gamut--t\d+(?![\w-])/.test(d.v) || d.v.includes('--gamut--ct-'));
+          const pfx = isTLocal ? `--gamut--ct-${kind}` : `--gamut--cs-${kind}`;
+          const newK = `${pfx}${hashStr52(d.v)}`;
+          rehash.set(k, newK);
+          d.k = newK;
+          return newK;
+        };
+        for (const d of kept) {
+          if (/^--gamut--cs-(?:h|rm)\w+$/.test(d.k)) resolveKey(d.k);
+        }
+        for (const d of kept) {
+          d.v = d.v.replace(/--gamut--cs-(?:h|rm)\w+/g, (dep) => rehash.get(dep) ?? dep);
+        }
+        lines[li] = `${lm[1]} { ${kept.map((d) => `${d.k}: ${d.v};`).join(' ')} }`;
+        // Also apply rehash to any @container lines in this part
+        if (rehash.size) {
+          for (let lj = 0; lj < lines.length; lj++) {
+            if (lj === li) continue;
+            lines[lj] = lines[lj].replace(/--gamut--cs-(?:h|rm)\w+/g, (dep) => rehash.get(dep) ?? dep);
+          }
+        }
+        break;
+      }
+      outCss = lines.join('\n');
+    }
+
+      // Align `yqs[0]` (`color(from var(--gamut--t0) var(--gamut--cs-rm...)/1)`) across apca-text & wcag-cvd
+      // so the entire 700-byte `u012` inside `--gamut--t6` matches verbatim and lifts across both parts!
+      if (partName === 'apca-text' || partName === 'wcag-cvd') {
+        const q0Re = /color\(from var\(--gamut--t0\) var\(--gamut--cs-rm\w+\) \/ 1\)/;
+        const q0DeclRe = /(--gamut--ct-h\w+):\s*(color\(from var\(--gamut--t0\) var\(--gamut--cs-rm\w+\) \/ 1\));/;
+        const dm = q0DeclRe.exec(outCss);
+        if (dm) {
+          outCss = outCss.replaceAll(dm[1], '--gamut--ct-q0');
+        } else {
+          const im = q0Re.exec(outCss);
+          if (im) {
+            outCss = outCss.replaceAll(im[0], 'var(--gamut--ct-q0)');
+            outCss = outCss.replace(/^(\.gamut-[a-z0-9-]+\s*\{)/m, `$1 --gamut--ct-q0: ${im[0]};`);
+          }
+        }
+      }
+
+      // Hoist identical 4-observer APCA polarity vectors (d3/l3/d1/l1) in apca-text & theme-solve
+      // into shared Bank `t` locals `--gamut--ct-p0..p3` so all 4 (~1 KB) lift into one shared rule!
+      if (partName === 'apca-text' || partName === 'theme-solve') {
+        const polPats = [
+          ['--gamut--ct-p0', /color-mix\(in srgb-linear, color\(from color\(from var\(--gamut--t7\) srgb-linear r g b \/ \.28\) var\(--gamut--cs-rm\w+\)\), color\(from color\(from color\(from var\(--gamut--t9\) srgb-linear r g b \/ \.285\) var\(--gamut--cs-rm\w+\)\) srgb-linear calc\(-1 \* r\) calc\(-1 \* g\) calc\(-1 \* b\) \/ 1\)\)/],
+          ['--gamut--ct-p1', /color-mix\(in srgb-linear, color\(from color\(from var\(--gamut--t9\) srgb-linear r g b \/ \.31\) var\(--gamut--cs-rm\w+\)\), color\(from color\(from color\(from var\(--gamut--t7\) srgb-linear r g b \/ \.325\) var\(--gamut--cs-rm\w+\)\) srgb-linear calc\(-1 \* r\) calc\(-1 \* g\) calc\(-1 \* b\) \/ 1\)\)/],
+          ['--gamut--ct-p2', /color-mix\(in srgb-linear, color\(from color\(from var\(--gamut--t8\) srgb-linear r g b \/ \.28\) var\(--gamut--cs-rm\w+\)\), color\(from color\(from color\(from var\(--gamut--t10\) srgb-linear r g b \/ \.285\) var\(--gamut--cs-rm\w+\)\) srgb-linear calc\(-1 \* r\) 0 0 \/ 1\)\)/],
+          ['--gamut--ct-p3', /color-mix\(in srgb-linear, color\(from color\(from var\(--gamut--t10\) srgb-linear r g b \/ \.31\) var\(--gamut--cs-rm\w+\)\), color\(from color\(from color\(from var\(--gamut--t8\) srgb-linear r g b \/ \.325\) var\(--gamut--cs-rm\w+\)\) srgb-linear calc\(-1 \* r\) 0 0 \/ 1\)\)/],
+        ];
+        const added = [];
+        for (const [nm, re] of polPats) {
+          const hm = re.exec(outCss);
+          if (hm) {
+            outCss = outCss.replaceAll(hm[0], `var(${nm}, 0)`);
+            added.push(`${nm}: ${hm[0]};`);
+          }
+        }
+        if (added.length) {
+          outCss = outCss.replace(/^(\.gamut-[a-z0-9-]+\s*\{)/m, `$1 ${added.join(' ')}`);
+        }
+      }
+
+      renamedChunks.push({ partName, bank, css: outCss });
   }
 
   // Deduplicate remaining @property and identical :root rules across the 13 parts
@@ -1986,7 +2533,7 @@ function poolBankRegisters(partChunks) {
   const rootDecls = new Map();
   const bodyChunks = [];
 
-  for (const { css } of renamedChunks) {
+  for (const { partName, bank, css } of renamedChunks) {
     let cleaned = css.replace(/@property\s+(--[\w-]+)\s*\{[^}]+\}\n?/g, (m0, n) => {
       const norm = m0.trim();
       const prev = seenProp.get(n);
@@ -2005,7 +2552,7 @@ function poolBankRegisters(partChunks) {
       }
       return '';
     });
-    bodyChunks.push(cleaned.trim());
+    bodyChunks.push({ partName, bank, text: cleaned.trim() });
   }
 
   for (const [k, v] of pooledProps) {
@@ -2019,42 +2566,39 @@ function poolBankRegisters(partChunks) {
     ? `:root { ${[...rootDecls.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}: ${v};`).join(' ')} }`
     : '';
 
-  const splitTopDecls = (body) => {
-    const out = [];
-    let cur = '', d = 0;
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i];
-      if (ch === '(') d++;
-      else if (ch === ')') d--;
-      if (ch === ';' && d === 0) {
-        if (cur.trim()) out.push(cur.trim());
-        cur = '';
-      } else cur += ch;
+  // Lift ALL identical base & `@container` declarations across matching selectors:
+  //   - `--gamut--cs-*` read-only macros/constants lift across ANY parts (including Bank o + Bank t!)
+  //   - `--gamut--t*` & `--gamut--ct-*` lift strictly among Bank `t` parts (0 Bank o x t overlap!)
+  const baseDeclOwners = new Map(); // `${bankGroup}\0${dec}` -> Set<sel>
+  const ctrDeclOwners = new Map();  // `${cond}\0${dec}` -> Set<sel>
+  const canLiftDecl = (dec, bank) => {
+    if (dec.startsWith('--gamut--cs-')) return 'all';
+    if (bank === 't' && (dec.startsWith('--gamut--t') || dec.startsWith('--gamut--ct-'))) {
+      // Never lift a Bank `t` register declaration if its name starts with a part-specific prefix like `--gamut--ta-`
+      const prop = dec.slice(0, dec.indexOf(':')).trim();
+      if (/^--gamut--t\d+$/.test(prop) || prop.startsWith('--gamut--ct-')) return 't';
     }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
+    return null;
   };
 
-  // Lift shared content-addressed base & `@container style(--gamut-target: ...)` declarations across wide-target parts
-  const WIDE_SELS = new Set(['.gamut-apca-text', '.gamut-wcag-cvd', '.gamut-brand-repair']);
-  const baseDeclOwners = new Map();
-  const ctrDeclOwners = new Map();
-  const parsedBodies = bodyChunks.map((chunk) => chunk.split('\n').map((line) => {
+  const parsedBodies = bodyChunks.map(({ bank, text }) => text.split('\n').map((line) => {
     const t = line.trim();
     const bm = /^(\.gamut-[a-z0-9-]+)\s*\{\s*(.+?)\s*\}$/.exec(t);
-    if (bm && WIDE_SELS.has(bm[1])) {
-      const decls = splitTopDecls(bm[2]);
+    if (bm) {
+      const decls = splitTopDeclsC(bm[2]);
       for (const dec of decls) {
-        if (dec.startsWith('--gamut--cs-')) {
-          if (!baseDeclOwners.has(dec)) baseDeclOwners.set(dec, new Set());
-          baseDeclOwners.get(dec).add(bm[1]);
+        const grp = canLiftDecl(dec, bank);
+        if (grp) {
+          const key = `${grp}\0${dec}`;
+          if (!baseDeclOwners.has(key)) baseDeclOwners.set(key, new Set());
+          baseDeclOwners.get(key).add(bm[1]);
         }
       }
-      return { kind: 'main', sel: bm[1], decls };
+      return { kind: 'main', bank, sel: bm[1], decls };
     }
     const cm = /^@container\s+([^{]+?)\s*\{\s*(\.gamut-[a-z0-9-]+)\s*\{\s*(.+?)\s*\}\s*\}$/.exec(t);
-    if (cm && WIDE_SELS.has(cm[2])) {
-      const cond = cm[1].trim(), sel = cm[2], decls = splitTopDecls(cm[3]);
+    if (cm) {
+      const cond = cm[1].trim(), sel = cm[2], decls = splitTopDeclsC(cm[3]);
       for (const dec of decls) {
         if (dec.startsWith('--gamut--cs-')) {
           const key = `${cond}\0${dec}`;
@@ -2069,9 +2613,10 @@ function poolBankRegisters(partChunks) {
 
   const liftedBase = new Set();
   const sharedBaseBySel = new Map();
-  for (const [dec, owners] of baseDeclOwners) {
+  for (const [key, owners] of baseDeclOwners) {
     if (owners.size < 2) continue;
-    liftedBase.add(dec);
+    liftedBase.add(key);
+    const dec = key.slice(key.indexOf('\0') + 1);
     const selKey = [...owners].sort().join(', ');
     if (!sharedBaseBySel.has(selKey)) sharedBaseBySel.set(selKey, []);
     sharedBaseBySel.get(selKey).push(`${dec};`);
@@ -2106,7 +2651,10 @@ function poolBankRegisters(partChunks) {
     for (const item of lines) {
       if (item.kind === 'raw') outLines.push(item.text);
       else if (item.kind === 'main') {
-        const rem = item.decls.filter((d) => !liftedBase.has(d));
+        const rem = item.decls.filter((d) => {
+          const grp = canLiftDecl(d, item.bank);
+          return !grp || !liftedBase.has(`${grp}\0${d}`);
+        });
         if (rem.length) outLines.push(`${item.sel} { ${rem.map((d) => `${d};`).join(' ')} }`);
       } else if (item.kind === 'ctr') {
         const rem = item.decls.filter((d) => !liftedCtr.has(`${item.cond}\0${d}`));
@@ -2131,12 +2679,34 @@ function poolBankRegisters(partChunks) {
     .replace(/\s*\*\s*/g, '*')
     .replace(/(?<![0-9.])0(\.\d+)/g, '$1');
 
-  const classCss = [
+  const classCssRaw = [
     '/*! gamutant.css 0.2.0 (DAG), dist/contrast.css — all 13 contrast parts (SPDX-License-Identifier: MIT) */',
     ...propLines.map(compactCss),
     rootLine ? compactCss(rootLine) : '',
     ...finalBodies.map(compactCss),
   ].filter(Boolean).join('\n');
+
+  // Protect high-reuse unregistered macros/locals (strictly excluding ALL @property registers and style() targets)
+  // from post-pass re-inlining blowup in shipSheet(), keeping both raw bytes and Brotli-11 compact.
+  const styleRefs = new Set([...classCssRaw.matchAll(/style\(\s*(--[\w-]+)/g)].map((m) => m[1]));
+  const unregDefs = new Map();
+  for (const m of classCssRaw.matchAll(/(--gamut--[a-z0-9-]+):([^;{}]+)(?:;|(?=\}))/g)) {
+    const [, k, v] = m;
+    if (seenProp.has(k) || styleRefs.has(k) || k.endsWith('-p')) continue;
+    if (!unregDefs.has(k)) unregDefs.set(k, []);
+    unregDefs.get(k).push(v);
+  }
+  const keepUnreg = new Set();
+  for (const [k, vs] of unregDefs) {
+    if (vs.length !== 1) continue;
+    const v = vs[0];
+    const u = classCssRaw.split(`var(${k})`).length - 1;
+    const net = (u - 1) * v.length - (u + 1) * 18;
+    if (u >= 3 && net >= 240) keepUnreg.add(k);
+  }
+  const classCss = keepUnreg.size
+    ? classCssRaw.replace(/var\((--gamut--[a-z0-9-]+)\)/g, (m, k) => (keepUnreg.has(k) ? `var(${k},0)` : m))
+    : classCssRaw;
 
   return { classCss, bankRegsUsed, propCount: seenProp.size };
 }
@@ -2146,15 +2716,25 @@ export function compileContrastBundle({ pool = new DagFnPool('--gamut--d') } = {
   const fnByPart = new Map();
   const partChunks = [];
   const perPart = {};
-  const WIDE_PARTS = new Set(['apca-text', 'wcag-cvd', 'brand-repair']);
+  const WIDE_PARTS = new Set(['apca-text', 'wcag-cvd', 'brand-repair', 'theme-solve']);
+  const SHARED_CA_PARTS = new Set(['apca-text', 'wcag-cvd', 'brand-repair', 'theme-solve', 'cvd-sim']);
 
   for (const partName of CONTRAST_PARTS) {
     const { dag, scheduleOpts, clsOpts, fnOpts } = dags.get(partName);
     const bank = BANK_O_PARTS.has(partName) ? 'o' : 't';
     const sched = scheduleDag(dag, scheduleOpts);
-    const cls = lowerClass(dag, sched, WIDE_PARTS.has(partName) ? { ...clsOpts, contentAddress: '--gamut--cs-' } : clsOpts);
+    const isCa = SHARED_CA_PARTS.has(partName);
+    const isWide = WIDE_PARTS.has(partName);
+    const cls = lowerClass(dag, sched, isCa ? { ...clsOpts, contentAddress: '--gamut--cs-' } : clsOpts);
+    const normCss = normalizeSharedPartCss(cls.css, {
+      partName,
+      selector: clsOpts.selector,
+      prefix: clsOpts.prefix,
+      isWide,
+      isCa,
+    });
 
-    partChunks.push({ partName, bank, css: cls.css });
+    partChunks.push({ partName, bank, css: normCss });
 
     let fnCss = null;
     if (fnOpts) {

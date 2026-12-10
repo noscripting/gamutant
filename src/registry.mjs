@@ -112,17 +112,17 @@ export const SVG_FILTERS = [
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
-  coreBrotli: 3880,
+  coreBrotli: 3860,
   coreRegisters: 16,
-  allRegisters: 120,
-  maxBundleBrotli: 10200,
+  allRegisters: 115,
+  maxBundleBrotli: 9400,
   bundleBrotli: {
-    'gamutant.css': 3880,
-    'dist/spaces.css': 10200,
-    'dist/mix.css': 8550,
-    'dist/analysis.css': 8880,
-    'dist/contrast.css': 9380,
-    'dist/spectral.css': 7950,
+    'gamutant.css': 3860,
+    'dist/spaces.css': 9400,
+    'dist/mix.css': 8100,
+    'dist/analysis.css': 8660,
+    'dist/contrast.css': 8960,
+    'dist/spectral.css': 7290,
   },
 };
 export const BUNDLES = {

@@ -79,13 +79,17 @@ export function emitNumExpr(dag, id, refOf, { topChannel = false } = {}) {
     }
     case 'select': {
       // Branch-level media/style select lowered via local var (handled by caller); fallback for inline Chrome if()
+      const wrapVal = (vid) => {
+        const s = emitNumExpr(dag, vid, refOf);
+        return isAddSub(dag, vid, refOf) ? `(${s})` : s;
+      };
       const parts = n.branches.map((b) => {
         const cond = b.cond.kind === 'media' ? `media(${b.cond.query})`
           : b.cond.kind === 'style' ? (b.cond.value === undefined ? `style(${b.cond.prop})` : `style(${b.cond.prop}: ${b.cond.value})`)
           : '';
-        return `${cond}: ${emitNumExpr(dag, b.value, refOf)}`;
+        return `${cond}: ${wrapVal(b.value)}`;
       });
-      return `if(${parts.join('; ')}; else: ${emitNumExpr(dag, n.fallback, refOf)})`;
+      return `if(${parts.join('; ')}; else: ${wrapVal(n.fallback)})`;
     }
     default:
       throw new Error(`lower-class: unexpected num node op "${n.op}" (#${id})`);
