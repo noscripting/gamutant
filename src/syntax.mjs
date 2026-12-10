@@ -404,21 +404,52 @@ function paletteData() {
     } else if (p?.type === 'atrule' && p.name === 'supports' && (p.params.includes('scroll-state') || p.params.includes('alpha(from red')) && isStep) {
       const dst = /^\s*not\b/i.test(p.params) ? noScrollIn0Decls : scrollIn0Decls;
       r.each((d) => { if (d.type === 'decl') dst.push([d.prop, d.value]); });
+    } else if (p?.type === 'atrule' && p.name === 'container' && p.params.includes('--gamut--mt-yf') && isStep) {
+      r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--gamut--') && d.value.trim() === '1') yellowVar = d.prop; });
     } else if (p?.type === 'atrule' && p.name === 'supports' && p.params.includes('if(') && isStep) {
       const isNot = /^\s*not\b/i.test(p.params);
       r.each((d) => {
         if (d.type !== 'decl') return;
-        if (!isNot && d.value.includes('--gamut--mt-yf')) yellowVar = d.prop;
+        if (!isNot && yellowVar === '--gamut--mt-yellow' && d.value.includes('--gamut--mt-yf')) yellowVar = d.prop;
         const dst = isNot ? rawNotIfEdgeDecls : (d.prop === '--gamut--mt-yf' || d.prop === yellowVar) ? onStepIfDecls : yesIfEdgeDecls;
         dst.push([d.prop, d.value]);
       });
     } else if (isTop && isStep) {
-      r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--gamut--')) rootDecls.push([d.prop, d.value]); });
+      r.each((d) => {
+        if (d.type !== 'decl') return;
+        if (d.prop === '--gamut-out') bodyDecls.push([d.prop, d.value]);
+        else if (d.prop.startsWith('--gamut--') && d.value !== 'initial') {
+          if (d.prop === '--gamut--mt-yf') onStepIfDecls.push([d.prop, d.value]);
+          else rootDecls.push([d.prop, d.value]);
+        }
+      });
     }
   });
-  const notIfEdgeDecls = rawNotIfEdgeDecls.filter(([prop]) => prop !== yellowVar);
-  const notIfYellowDecls = rawNotIfEdgeDecls.filter(([prop]) => prop === yellowVar);
-  if (!bodyDecls.length || (!noScrollIn0Decls.length && !rootDecls.length)) throw new Error('parts/palette-step.css structure changed');
+  // Modern DAG palette-step emits its main declarations unwrapped at top level (no @supports (scale: atan2(1,1)) shell).
+  if (!bodyDecls.length && rootDecls.length) {
+    bodyDecls.push(...rootDecls.splice(0, rootDecls.length));
+  }
+  // Keep `yellowVar` (e.g. `--gamut--mt-yellow` / `--gamut--n3`) out of unconditional `bodyDecls` / `yesIfEdgeDecls`
+  // so static `yellow === 0 || yellow === 1` overrides emitted in `emitPaletteGroup` are never clobbered!
+  const dynYellowProps = new Set([yellowVar]);
+  for (let i = yesIfEdgeDecls.length - 1; i >= 0; i--) {
+    if (yesIfEdgeDecls[i][1].includes('--gamut--mt-yf')) {
+      dynYellowProps.add(yesIfEdgeDecls[i][0]);
+      onStepIfDecls.push(yesIfEdgeDecls.splice(i, 1)[0]);
+    }
+  }
+  const notIfEdgeDecls = rawNotIfEdgeDecls.filter(([prop]) => !dynYellowProps.has(prop));
+  const notIfYellowDecls = rawNotIfEdgeDecls.filter(([prop]) => dynYellowProps.has(prop));
+  for (let i = bodyDecls.length - 1; i >= 0; i--) {
+    if (bodyDecls[i][0] === yellowVar || bodyDecls[i][1].includes('--gamut--mt-yellow')) {
+      const pair = bodyDecls.splice(i, 1)[0];
+      if (pair[0] !== yellowVar) {
+        // E.g. `--gamut--vn3: min(var(--gamut--mt-yellow, 0), ...)`: keep in bodyDecls only when yellowVar is `--gamut--mt-yellow`!
+        bodyDecls.splice(i, 0, pair);
+      }
+    }
+  }
+  if (!bodyDecls.length || (!noScrollIn0Decls.length && !rootDecls.length && !yesIfEdgeDecls.length)) throw new Error('parts/palette-step.css structure changed');
   return (palCache = { props, yfProp, bodyDecls, noScrollIn0Decls, scrollIn0Decls, notIfEdgeDecls, notIfYellowDecls, yesIfEdgeDecls, inVar, yellowVar, rootDecls, parentYfDecls, onStepIfDecls });
 }
 const resolveFullSelector = (rule) => {

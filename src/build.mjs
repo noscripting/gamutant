@@ -1,40 +1,15 @@
-// Builds the six themed bundles (registry.mjs BUNDLES) independently against a shared fixed output-class
-// register ABI, composes gamutant-all.css verbatim from them, and compiles fn/gamutant-fn.css directly from PartIR.
-// AST passes live in modules/build-passes.mjs, @function wiring in modules/fn-wiring.mjs, shipping in modules/ship.mjs.
+// Builds the six themed bundles (registry.mjs BUNDLES) independently from one Typed Color-Math DAG
+// per part (modules/dag/bundles/index.mjs) against a shared fixed output-class register ABI, composes
+// dist/all.css verbatim from them, and compiles dist/fn.css directly from the same DAGs.
+// Zero legacy string-template IR, zero fn-wiring.mjs copies, zero barrier/CSE regex hacks.
+// SPDX-License-Identifier: MIT
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { nest, across, share } from './lib/fold.mjs';
+import { across, share } from './lib/fold.mjs';
 import { ALL, BUNDLES, FN_SHEET, REGISTRY } from './registry.mjs';
-import { contrastColor, readableTextBgPart, readableTextPart } from './modules/contrast.mjs';
-import { SHARED_CURRENT_CSS, coreParts } from './modules/core.mjs';
-import { extractPart } from './modules/extract.mjs';
-import { evalPool } from './modules/functions.mjs';
-import { bt2390PqPart, hdrColorPart, hdrSpacesPart, rec2100Part } from './modules/hdr.mjs';
-import { hdrTonePart } from './modules/hdr-tone.mjs';
-import { zcamPart, cam16VcPart } from './modules/zcam.mjs';
-import { softProofPart, softProofAlarmPart, softProofEcgPart } from './modules/soft-proof.mjs';
-import { pipeV2Part } from './modules/stage-mux.mjs';
-import { hwGamutCheckPart } from './modules/hw-alu.mjs';
-import { designSystemPart } from './modules/design-system.mjs';
-import { paletteSolvePart } from './modules/palette-solve.mjs';
-import { rampPart } from './modules/ramp.mjs';
-import { daltonizePart, crispPart } from './modules/daltonize.mjs';
-import { spectral31Part, spectral31PresetsPart, spectralThinFilmPart, spectralFluorescePart } from './modules/spectral-31.mjs';
-import { minde } from './modules/mapping.mjs';
-import { colorInterpolatePart, layersPart, mixPart, paintPart, stopsPart } from './modules/mix.mjs';
-import { cmykPart, okhslFromPart, okhslPart, okhsvPart } from './modules/spaces.mjs';
-import { iccCmykPart } from './modules/icc-cmyk.mjs';
-import { kelvinPart } from './modules/kelvin.mjs';
-import { cvdSimPart } from './modules/cvd-sim.mjs';
-import { adaptPart } from './modules/adapt.mjs';
-import { deltaEPart, contrastScorePart } from './modules/metrics.mjs';
-import { hctGamutTransformPart, minde3dPart, ciede2000FitPart, cam16FitPart } from './modules/gma.mjs';
-import { apcaSolveParts, paintUnmixPart } from './modules/solve.mjs';
-import { lutFilmicPart, lutCinePart, lutKodakPart } from './modules/lut.mjs';
-import { scheduleBarriers } from './modules/css-linker.mjs';
+import { compileDagBundleByName, compileAllDagFunctions } from './modules/dag/bundles/index.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
-import { compileFunctionsBundle } from './modules/fn-wiring.mjs';
 import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
 import { BUNDLE_TAG, isFixedAbi, bankFixedAbi, formatBundleBanner, composeAllFromBundles } from './modules/bundle-abi.mjs';
 export * from './modules/mapping.mjs';
@@ -49,30 +24,10 @@ export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ c
 
 const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'color-equal']);
 
-const PINNED_BANK_EXACT = new Set(['--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt']);
-// Minimal semantic barrier pins (FL5 input guards / alpha-channel packing / hue probes that static analysis cannot prove).
-const PINNED_BARRIER_SEMANTIC = new Set([
-  '--gamut--gd', '--gamut--aq-in', '--gamut--cx-qhi', '--gamut--pi', '--gamut--ht-tg',
-  '--gamut--sv-ray-offx', '--gamut--wc-off', '--gamut--jh-sh', '--gamut--ok-hc',
+const PINNED_BANK_EXACT = new Set([
+  '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt',
+  '--gamut--q0', '--gamut--q1', '--gamut--q2', '--gamut--q3', '--gamut--q4', '--gamut--q5', '--gamut--q6', '--gamut--q7', '--gamut--q8',
 ]);
-const PROP_OUT = "@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }";
-const DEFAULT_BARRIERS = {
-  varBudget: 52000,
-  calcDepthBudget: 50,
-  colorFromDepthBudget: 60,
-  minKeepFreeTerms: 2,
-  maxDemoteCeilingTerms: 15,
-  bankCaps: { o: 16, t: 14, g: 15 },
-  maxDemoteCapTerms: 145,
-  minPromoteTerms: 22,
-  maxPromote: 24,
-  allowSwap: true,
-  swapRatio: 1.5,
-  minSwapGainTerms: 14,
-  enableCse: true,
-  minCseTerms: 24,
-  maxCse: 24,
-};
 
 export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   const outputs = new Map();
@@ -100,9 +55,11 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
     const outs = outputs.get(cls);
     const bankKey = part === 'fit-gradient'
       ? 'g'
-      : css
-        ? (outs?.has('--gamut-out') ? 'o' : 't')
-        : (DISJOINT_OUTPUT_PARTS.has(part) || part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't' : 'o');
+      : part === 'color-extract'
+        ? 'e'
+        : css
+          ? (outs?.has('--gamut-out') ? 'o' : 't')
+          : (DISJOINT_OUTPUT_PARTS.has(part) || part === 'readable-text' || part === 'contrast-color' || part === 'apca-text' || part === 'wcag-cvd' ? 't' : 'o');
     const unit = part === 'palette-step' || part === 'hct' ? 'palette'
       : part.startsWith('rec2100-') ? 'rec2100'
         : part === 'jzazbz' || part === 'jzczhz' ? 'jz'
@@ -118,154 +75,24 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
   return map;
 }
 
-const head = (name, what) => `/* ${name}: ${what}. */`;
-
-// Assemble raw (pre-fold, pre-bank) chunks for ONE bundle in total isolation.
-function rawBundleEntries(name, { mapping = minde, gradientMapper = null, coreCtx = null } = {}) {
-  const core = coreCtx ?? coreParts({ mapping, pool: evalPool() });
-  if (name === 'core') {
-    return {
-      entries: [
-        ['k', core.coreCss],
-        ['pv', pipeV2Part()],
-        hwGamutCheckPart({ cls: '.check' }),
-        adaptPart({ sharedGuard: true }),
-        ['kv', kelvinPart()],
-        ['sm', core.spacesSmallCss.join('\n')],
-      ],
-      afterBank: null,
-    };
-  }
-  if (name === 'spaces') {
-    return {
-      entries: [
-        head('spaces', '.okhsl, .okhsv, .okhsl-from, .device-cmyk, .icc-cmyk, live 3D LUTs, HDR and ZCAM'),
-        `${PROP_OUT}\n${SHARED_CURRENT_CSS}`,
-        ['of', `${okhslPart()}\n${okhsvPart()}\n${okhslFromPart()}`],
-        ['cm', cmykPart()],
-        ['ic', iccCmykPart()],
-        ['lt', `${lutFilmicPart({ sharedGuard: true })}\n${lutCinePart()}\n${lutKodakPart()}`],
-        ['rc', rec2100Part({ sharedPq: true })],
-        ['hs', hdrSpacesPart()],
-        ['hc', hdrColorPart()],
-        ['bt', bt2390PqPart()],
-        ['ht', hdrTonePart({ sharedGuard: true })],
-        ['zc', `${zcamPart({ sharedGuardSelectors: '.zcam, .dark-adapt, .hk-match, .cam16-vc, .hdr-tone, .lut-filmic, .lut-cine, .lut-cine-65, .lut-kodak' })}\n${cam16VcPart({ emitModifiers: false })}`],
-      ],
-      afterBank: null,
-    };
-  }
-  if (name === 'mix') {
-    return {
-      entries: [
-        head('mix', '.color-mix, .color-interpolate, .color-layers, .fit-gradient, .palette-step and .hct'),
-        ['mx', mixPart()],
-        ['pt', paintPart()],
-        ['sc', colorInterpolatePart()],
-        ['ly', layersPart()],
-        ['fg', stopsPart(core.m, gradientMapper)],
-        ['pl', core.paletteCss],
-        ['hg', hctGamutTransformPart()],
-      ],
-      afterBank: null,
-    };
-  }
-  if (name === 'analysis') {
-    return {
-      entries: [
-        head('analysis', '.minde-3d, .ciede2000-fit, .cam16-fit, .paint-unmix, .color-extract and .delta-e'),
-        PROP_OUT,
-        ['m3', minde3dPart({ sharedGuard: true })],
-        ['c2', ciede2000FitPart({ sharedGuardSelectors: '.minde-3d, .ciede2000-fit, .cam16-fit' })],
-        ['uc', cam16FitPart({ sharedGuard: true })],
-        ['pu', paintUnmixPart()],
-        ['de', deltaEPart()],
-        ['ex', extractPart()],
-      ],
-      afterBank: null,
-    };
-  }
-  if (name === 'contrast') {
-    const apcaSolved = apcaSolveParts({ includeCvd: false });
-    return {
-      entries: [
-        head('contrast', '.readable-text, .contrast-color, .contrast-score, .apca-text, .wcag-cvd, .brand-repair, .theme-solve, .cvd-sim, .daltonize, .crisp, .palette-solve, .system and .ramp'),
-        PROP_OUT,
-        ['rt', readableTextPart()],
-        ['cc', contrastColor()],
-        readableTextBgPart(),
-        cvdSimPart({ shared: false }),
-        daltonizePart(),
-        crispPart(),
-        ['cs', contrastScorePart()],
-        apcaSolved.sharedCss,
-        ['sv', [apcaSolved.ap, apcaSolved.wc, apcaSolved.br, apcaSolved.th].join('\n')],
-        ['ps', paletteSolvePart()],
-        ['ds', designSystemPart()],
-        ['rm', rampPart()],
-      ],
-      afterBank: null,
-    };
-  }
-  if (name === 'spectral') {
-    return {
-      entries: [
-        head('spectral', '.spectral-31 and .soft-proof'),
-        PROP_OUT,
-        ['s3', [spectral31Part(), spectral31PresetsPart(), spectralThinFilmPart(), spectralFluorescePart()].join('\n')],
-        ['sp', `${softProofPart({ includeProfiles: true, demote: false })}\n${softProofAlarmPart()}\n${softProofEcgPart()}`],
-      ],
-      afterBank: null,
-    };
-  }
-  throw new Error(`Unknown bundle: ${name}`);
-}
-
-// Compile ONE bundle's raw pre-shipped CSS in complete isolation (zero reads from any other bundle).
-export function bundleRaw(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, coreCtx = null, onSchedule = null } = {}) {
-  const { entries, afterBank } = rawBundleEntries(name, { mapping, gradientMapper, coreCtx });
-  const textOf = (t) => (Array.isArray(t) ? t[1] : t);
-  const bundleWhole = entries.map(textOf).join('\n');
-  const fold = PLAIN ? (css) => css : (css, prefix) => {
-    const ml = prefix === 'ex_' ? 100 : (name === 'contrast' || prefix === 'ht_') ? 250 : 400;
-    return share(across(nest(css, bundleWhole).css, { prefix, minLength: ml, scope: ['k_', 'rt_', 'fg_', 'cc_', 'of_', 'hc_', 'ex_', 'pl_'].includes(prefix) }).css, { prefix, minLength: ml }).css
+// Compile ONE bundle's raw pre-shipped CSS from its Typed Color-Math DAG in complete isolation.
+export function bundleRaw(name) {
+  const { classCss } = compileDagBundleByName(name);
+  const tag = BUNDLE_TAG[name];
+  const ml = name === 'contrast' ? 250 : 80;
+  let folded = classCss;
+  if (!PLAIN && (name === 'spectral' || name === 'mix' || name === 'contrast' || name === 'spaces' || name === 'core')) {
+    folded = share(across(classCss, { prefix: `${tag}_`, minLength: ml, scope: true }).css, { prefix: `${tag}_`, minLength: ml }).css
       .replaceAll('--_s-', '--gamut--s-').replaceAll('--_x-', '--gamut--x-');
-  };
-  const flat = entries.map((t) => (Array.isArray(t) ? fold(t[1], `${t[0]}_`) : t));
-  let applyBank = (s) => s;
+  }
+  const flat = [folded];
   if (!PLAIN) {
-    const OUT_GROUP = Object.fromEntries(exclusiveGroupsFor(flat.join('\n'), ''));
+    const OUT_GROUP = Object.fromEntries(exclusiveGroupsFor(folded, ''));
     const pin = (n) => !n.startsWith('--gamut--') || PINNED_BANK_EXACT.has(n) || isFixedAbi(n);
-    const keepBarrier = (n) => pin(n) || PINNED_BARRIER_SEMANTIC.has(n)
-      || /^--gamut--z\dsrc$/.test(n)
-      || /^--gamut--cpr\d\d$/.test(n)
-      || /^--gamut--cc-(b|t|s0)$/.test(n)
-      || /^--gamut--pt-([1-6]|csum|n\d)$/.test(n);
-    const skipPromote = (n, sel) => /^--gamut--c(?!p1$|e[1-4]$|t[2-4]$)/.test(n)
-      || /^--gamut--(?:uc-e0|hm-w[0-2])$/.test(n)
-      || /\.(?:ciede2000-fit|cam16-fit|minde-3d)(?![\w-])/.test(sel ?? '');
-    const skipCse = (_sub, sel) => /\.(?:ciede2000-fit|cam16-fit|minde-3d)(?![\w-])/.test(sel ?? '');
-    if (barriers) {
-      const SEP = '\n/*__GAMUT_CHUNK_SEP__*/\n';
-      const sched = scheduleBarriers(flat.join(SEP), {
-        ...barriers,
-        allowUpToCap: name === 'mix',
-        pin: keepBarrier,
-        allowTaintedDemote: (n) => /^--gamut--(?:ps-ov[12]\d|aq-h|(?:c2|uc)q-h)$/.test(n),
-        skipPromote,
-        skipCse,
-        groups: OUT_GROUP,
-      });
-      if (onSchedule) onSchedule(name, sched);
-      const partsAfter = sched.css.split(SEP);
-      if (partsAfter.length === flat.length) for (let i = 0; i < flat.length; i++) flat[i] = partsAfter[i];
-    }
-    const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag: BUNDLE_TAG[name], pin });
-    applyBank = banked.apply;
-    for (let i = 0; i < flat.length; i++) flat[i] = banked.chunks[i];
+    const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag, pin });
+    flat[0] = banked.chunks[0];
     if (banked.propsCss) flat[0] = `${banked.propsCss}\n${flat[0]}`;
   }
-  if (afterBank) afterBank(flat, applyBank);
   const seenProp = new Set();
   const seenMediaProp = new Set();
   const dedupProps = (t) => t
@@ -277,8 +104,8 @@ export function bundleRaw(name, { mapping = minde, gradientMapper = null, barrie
   return flat.map(dedupProps).join('\n');
 }
 
-export function buildBundle(name, { mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, final = {}, coreCtx = null } = {}) {
-  const raw = bundleRaw(name, { mapping, gradientMapper, barriers, coreCtx });
+export function buildBundle(name, { final = {} } = {}) {
+  const raw = bundleRaw(name);
   const tag = BUNDLE_TAG[name];
   return shipSheet(raw, {
     plain: PLAIN,
@@ -293,10 +120,10 @@ export function buildBundle(name, { mapping = minde, gradientMapper = null, barr
   });
 }
 
-export function buildBundles({ mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS, final = {} } = {}) {
+export function buildBundles({ final = {} } = {}) {
   const out = {};
   for (const [name, { file }] of Object.entries(BUNDLES)) {
-    out[file] = buildBundle(name, { mapping, gradientMapper, barriers, final });
+    out[file] = buildBundle(name, { final });
   }
   return out;
 }
@@ -307,16 +134,14 @@ export function composeAll(bundleSheets) {
 
 export const MODULES = Object.keys(BUNDLES).filter((k) => k !== 'core');
 
-export function sheets({ mapping = minde, gradientMapper = null, barriers = DEFAULT_BARRIERS } = {}) {
-  const pool = evalPool();
-  const coreCtx = coreParts({ mapping, pool });
-  const rawByBundle = Object.fromEntries(Object.keys(BUNDLES).map((k) => [k, bundleRaw(k, { mapping, gradientMapper, barriers, coreCtx })]));
-  const functions = compileFunctionsBundle({ coreFnCss: coreCtx.fnCss, gradientMapper, pool, FUNCTIONS });
+export function sheets() {
+  const rawByBundle = Object.fromEntries(Object.keys(BUNDLES).map((k) => [k, bundleRaw(k)]));
+  const functions = compileAllDagFunctions({ FUNCTIONS }).fnCss;
   return {
     core: rawByBundle.core,
     modules: Object.fromEntries(MODULES.map((k) => [k, [rawByBundle[k]]])),
     functions,
-    cstar: coreCtx.m.cstar ?? null,
+    cstar: null,
   };
 }
 
@@ -324,7 +149,7 @@ export function sheet(options) {
   const { core, modules } = sheets(options);
   return [core, ...MODULES.map((k) => modules[k].join('\n'))].join('\n');
 }
-export function functionsSheet(options) { return sheets(options).functions; }
+export function functionsSheet() { return compileAllDagFunctions({ FUNCTIONS }).fnCss; }
 
 export const CLASS_PREFIX = 'gamut-';
 const PLAIN = process.argv.includes('--plain');
@@ -347,15 +172,8 @@ export function shipped(css, { final = {}, fnCss, includeFunctions = false } = {
 }
 
 export function shippedFnSheet(fnCss, { rawCss } = {}) {
-  let fnSrc = fnCss, raw = rawCss;
-  if (fnSrc === undefined) {
-    const pool = evalPool();
-    const coreCtx = coreParts({ pool });
-    fnSrc = compileFunctionsBundle({ coreFnCss: coreCtx.fnCss, gradientMapper: null, pool, FUNCTIONS });
-  }
-  if (raw === undefined) {
-    raw = composeAll(buildBundles());
-  }
+  const fnSrc = fnCss ?? compileAllDagFunctions({ FUNCTIONS }).fnCss;
+  const raw = rawCss ?? composeAll(buildBundles());
   const bodyRegs = new Set([...raw.matchAll(/@property\s+(--[\w-]+)/g)].map((m) => m[1]));
   return formatFnSheet(shippedFunctions(fnSrc, { bodyRegs }));
 }

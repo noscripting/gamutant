@@ -1,0 +1,357 @@
+// Unified Cost + Constraint Barrier Scheduler & Static Verifier (`modules/dag/schedule.mjs`).
+//
+// Operates directly on the typed Color-Math DAG BEFORE any CSS string is emitted:
+//   1. Verifies interval safety on every `/`, `log`, `sqrt`, and fractional `pow`.
+//   2. Measures BOTH concrete var() tokens (barriers reset to 12) AND symbolic `currentColor`
+//      tokens (where `<color>` barriers on symbolic nodes do NOT reset tokens!).
+//   3. Enforces Firefox `color(from)` nesting (<= 60) and `calc()` paren depth (<= 48).
+//   4. Places evaluate-once barriers by calibrated per-term gain `(fanOut - 1) * evalTerms - cost`,
+//      respecting `precision !== 'f64'` and `alpha !== 'missing'` by type (zero regex allowlists).
+// SPDX-License-Identifier: MIT
+
+import { refId } from './ir.mjs';
+
+export const DEFAULT_SCHEDULE_OPTS = Object.freeze({
+  concreteTokenBudget: 48000,
+  symbolicTokenBudget: 56000,
+  colorFromDepthBudget: 60,
+  calcDepthBudget: 48,
+  maxBarriers: 16,
+  barrierCostTerms: 3,      // calibrated: registered <color> ~0.99 us vs ~0.77 us/term
+  minPromoteGainTerms: 6,   // promote shared color/number node when net saving >= 6 terms
+  strictIntervals: false,
+  strictSymbolic: true,
+});
+
+// Direct child node IDs of any DAG node.
+export function childIds(node) {
+  switch (node.op) {
+    case 'input': return node.fallback !== null ? [node.fallback] : [];
+    case 'num':
+    case 'kw':
+    case 'ch':
+    case 'zeroNone': return [];
+    case 'color': return [...node.channels, node.alpha].filter((x) => x !== null);
+    case 'op': return node.args;
+    case 'rel': {
+      const out = [node.src];
+      if (typeof node.space === 'number') out.push(node.space);
+      for (const c of node.channels) if (c !== null) out.push(c);
+      if (node.alpha !== null) out.push(node.alpha);
+      return out;
+    }
+    case 'mix': {
+      const out = [node.a, node.b];
+      if (typeof node.space === 'number') out.push(node.space);
+      if (node.pA !== null) out.push(node.pA);
+      if (node.pB !== null) out.push(node.pB);
+      return out;
+    }
+    case 'mixN': {
+      const out = [];
+      if (typeof node.space === 'number') out.push(node.space);
+      for (const it of node.items) { out.push(it.color); if (it.pct !== null) out.push(it.pct); }
+      return out;
+    }
+    case 'alphaFn': return node.alpha !== null ? [node.src, node.alpha] : [node.src];
+    case 'lightDark': return [node.a, node.b];
+    case 'raw': return [];
+    case 'select': return [...node.branches.map((b) => b.value), node.fallback];
+    case 'readback': return [node.colorNode, node.onTrue, node.onFalse];
+    case 'list': return node.items;
+    case 'pin':
+    case 'guardNoneHue': return [node.src];
+    default: return [];
+  }
+}
+
+// Topological post-order over reachable nodes from roots + fan-out counts.
+export function collectReachable(dag, rootIds) {
+  const visited = new Set();
+  const postOrder = [];
+  const fanOut = new Map();
+
+  const visit = (id) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const n = dag.nodes[id];
+    for (const c of childIds(n)) {
+      fanOut.set(c, (fanOut.get(c) ?? 0) + 1);
+      visit(c);
+    }
+    postOrder.push(id);
+  };
+  for (const rawR of rootIds) {
+    const r = refId(rawR);
+    fanOut.set(r, (fanOut.get(r) ?? 0) + 1);
+    visit(r);
+  }
+  return { postOrder, fanOut };
+}
+
+// 1. Interval safety verification directly on the typed DAG (zero CSS regex parsing!).
+export function verifyIntervals(dag, postOrder) {
+  const unsafe = [];
+  for (const id of postOrder) {
+    const n = dag.nodes[id];
+    if (n.op !== 'op') continue;
+    const r0 = n.args[0] !== undefined ? dag.nodes[n.args[0]].type.range : null;
+    const r1 = n.args[1] !== undefined ? dag.nodes[n.args[1]].type.range : null;
+    if (n.name === 'div') {
+      if (!r1 || (r1[0] <= 0 && r1[1] >= 0)) {
+        unsafe.push({ id, op: 'div', range: r1, reason: 'divisor interval includes 0' });
+      }
+    } else if (n.name === 'log') {
+      if (!r0 || r0[0] <= 0) {
+        unsafe.push({ id, op: 'log', range: r0, reason: 'log() argument interval <= 0' });
+      }
+    } else if (n.name === 'sqrt') {
+      if (!r0 || r0[0] < 0) {
+        unsafe.push({ id, op: 'sqrt', range: r0, reason: 'sqrt() argument interval < 0' });
+      }
+    } else if (n.name === 'pow') {
+      const expFixedInt = r1 && r1[0] === r1[1] && Number.isInteger(r1[0]);
+      if (!expFixedInt && (!r0 || r0[0] < 0)) {
+        unsafe.push({ id, op: 'pow', range: r0, reason: 'fractional pow() base interval < 0' });
+      }
+    }
+  }
+  return { ok: unsafe.length === 0, unsafe };
+}
+
+// Local token/term/depth contribution of one DAG node (excluding its children).
+function selfMetrics(node) {
+  switch (node.op) {
+    case 'input': return { tok: 6, terms: 0, rel: 0, calc: 0 };
+    case 'num':
+    case 'kw':
+    case 'ch': return { tok: 1, terms: 0, rel: 0, calc: 0 };
+    case 'zeroNone': return { tok: 4, terms: 1, rel: 0, calc: 1 };
+    case 'color': return { tok: 8, terms: 1, rel: 0, calc: 0 };
+    case 'op': {
+      const heavy = node.name === 'pow' || node.name === 'exp' || node.name === 'log' || node.name === 'hypot' || node.name === 'sqrt' ? 2 : 1;
+      return { tok: 3 + node.args.length, terms: heavy, rel: 0, calc: 1 };
+    }
+    case 'rel': return { tok: 10, terms: 1, rel: 1, calc: 0 };
+    case 'mix': return { tok: 10, terms: 1, rel: 0, calc: 0 };
+    case 'mixN': return { tok: 4 + node.items.length * 4, terms: node.items.length - 1, rel: 0, calc: 0 };
+    case 'alphaFn': return { tok: 8, terms: 1, rel: 1, calc: 0 };
+    case 'lightDark': return { tok: 6, terms: 1, rel: 0, calc: 0 };
+    case 'raw': return { tok: Math.max(2, Math.ceil(node.cssExpr.length / 6)), terms: 1, rel: 0, calc: 0 };
+    case 'select': return { tok: 8, terms: 1, rel: 0, calc: 0 };
+    case 'readback': return { tok: 12, terms: 1, rel: 0, calc: 0 };
+    case 'list': return { tok: node.items.length * 2, terms: 0, rel: 0, calc: 0 };
+    case 'guardNoneHue': return { tok: 48, terms: 6, rel: 2, calc: 2 };
+    case 'pin': return { tok: 0, terms: 0, rel: 0, calc: 0 };
+    default: return { tok: 2, terms: 0, rel: 0, calc: 0 };
+  }
+}
+
+// Can this node legally become a CSS @property barrier?
+// Checked strictly by static types — zero regex allowlists!
+export function canBarrier(dag, id, explicit = false) {
+  const n = dag.nodes[id];
+  if (n.op === 'input' || n.op === 'num' || n.op === 'kw' || n.op === 'ch' || n.op === 'zeroNone' || n.op === 'list') return false;
+  if (n.op === 'pin') return n.pin && canBarrier(dag, n.src, true);
+  if (n.type.kind === 'color') {
+    if (n.type.noBarrier) return false;            // f64-locked: WebKit 6-decimal / Firefox float32 would break precision!
+    if (n.type.alpha === 'missing') return false;   // WebKit drops missing-alpha <color> channels!
+    if (!explicit && (n.op === 'rel' || n.op === 'color') && n.channels.some((c) => c === null)) return false; // Never auto-promote `none`-channel colors: WebKit drops `none` carry-forward in <color> @property!
+    return true;
+  }
+  if (n.type.kind === 'num') {
+    // Only barrier top-level (channel-free) numbers — relative-color channel expressions cannot be lifted out of rel()!
+    return !usesRelativeChannel(dag, id);
+  }
+  return false;
+}
+
+// Does a numeric expression depend on relative-color channel keywords (`r`, `g`, `b`, `x`, `y`, `z`, `l`, `a`, `c`, `h`, `alpha`)?
+export function usesRelativeChannel(dag, id, memo = new Map()) {
+  if (memo.has(id)) return memo.get(id);
+  const n = dag.nodes[id];
+  let hit = false;
+  if (n.op === 'ch' || n.op === 'zeroNone') hit = true;
+  else if (n.op === 'rel') {
+    // rel() binds channel keywords inside its own channels/alpha, so only src / dynamic space escape!
+    hit = usesRelativeChannel(dag, n.src, memo) || (typeof n.space === 'number' && usesRelativeChannel(dag, n.space, memo));
+  } else {
+    for (const c of childIds(n)) {
+      if (usesRelativeChannel(dag, c, memo)) { hit = true; break; }
+    }
+  }
+  memo.set(id, hit);
+  return hit;
+}
+
+// Compute exact concrete tokens, symbolic currentColor tokens, depths, and evaluated terms for a barrier set.
+export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
+  const concTok = new Map();
+  const symTok = new Map();
+  const relD = new Map();
+  const calcD = new Map();
+  const subTerms = new Map();
+
+  for (const id of postOrder) {
+    const n = dag.nodes[id];
+    const m = selfMetrics(n);
+    let ct = m.tok, st = m.tok, rd = 0, cd = 0, tm = m.terms;
+
+    const kids = childIds(n);
+    if (n.op === 'select') {
+      // Only one branch executes at runtime; worst branch bounds cost/tokens/depth.
+      let maxCt = 0, maxSt = 0, maxRd = 0, maxCd = 0, maxTm = 0;
+      for (const c of kids) {
+        const isB = barriers.has(c);
+        const cNode = dag.nodes[c];
+        const cCt = isB ? 4 : concTok.get(c);
+        const cSt = (isB && !(cNode.type.kind === 'color' && cNode.type.symbolic)) ? 4 : symTok.get(c);
+        const cRd = isB ? 0 : relD.get(c);
+        const cCd = isB ? 0 : calcD.get(c);
+        const cTm = isB ? 1 : subTerms.get(c);
+        if (cCt > maxCt) maxCt = cCt;
+        if (cSt > maxSt) maxSt = cSt;
+        if (cRd > maxRd) maxRd = cRd;
+        if (cCd > maxCd) maxCd = cCd;
+        if (cTm > maxTm) maxTm = cTm;
+      }
+      ct += maxCt; st += maxSt; rd = maxRd; cd = maxCd; tm += maxTm;
+    } else {
+      for (const c of kids) {
+        const isB = barriers.has(c);
+        const cNode = dag.nodes[c];
+        ct += isB ? 4 : concTok.get(c);
+        // Critical engine law: on `currentColor`, registered `<color>` barriers stay symbolic
+        // and expand into their consumers on Chrome, WebKit, and Firefox!
+        st += (isB && !(cNode.type.kind === 'color' && cNode.type.symbolic)) ? 4 : symTok.get(c);
+        const cRd = isB ? 0 : relD.get(c);
+        const cCd = isB ? 0 : calcD.get(c);
+        if (cRd > rd) rd = cRd;
+        if (cCd > cd) cd = cCd;
+        tm += isB ? 1 : subTerms.get(c);
+      }
+    }
+
+    concTok.set(id, ct);
+    symTok.set(id, st);
+    relD.set(id, rd + m.rel);
+    calcD.set(id, cd + m.calc);
+    subTerms.set(id, tm);
+  }
+
+  let maxConcTok = 0, maxSymTok = 0, maxRelD = 0, maxCalcD = 0, totalEvalTerms = 0;
+  const counted = new Set();
+  for (const b of barriers) {
+    if (!concTok.has(b)) continue;
+    maxConcTok = Math.max(maxConcTok, concTok.get(b));
+    maxSymTok = Math.max(maxSymTok, symTok.get(b));
+    maxRelD = Math.max(maxRelD, relD.get(b));
+    maxCalcD = Math.max(maxCalcD, calcD.get(b));
+    totalEvalTerms += subTerms.get(b);
+    counted.add(b);
+  }
+  for (const r of rootIds) {
+    maxConcTok = Math.max(maxConcTok, concTok.get(r));
+    maxSymTok = Math.max(maxSymTok, symTok.get(r));
+    maxRelD = Math.max(maxRelD, relD.get(r));
+    maxCalcD = Math.max(maxCalcD, calcD.get(r));
+    if (!counted.has(r)) totalEvalTerms += subTerms.get(r);
+  }
+  return { maxConcTok, maxSymTok, maxRelD, maxCalcD, totalEvalTerms, concTok, symTok, relD, calcD, subTerms };
+}
+
+// Full unified barrier scheduler for a DAG.
+export function scheduleDag(dag, opts = {}) {
+  const cfg = { ...DEFAULT_SCHEDULE_OPTS, ...opts };
+  const rootIds = [...dag.outputs.values()];
+  const { postOrder, fanOut } = collectReachable(dag, rootIds);
+  const safety = verifyIntervals(dag, postOrder);
+  if (cfg.strictIntervals && !safety.ok) {
+    throw new Error(`scheduleDag(${dag.name}): unproven arithmetic ops: ${JSON.stringify(safety.unsafe.slice(0, 5))}`);
+  }
+
+  // Seed with explicit semantic pins (pin: true) and readback color targets.
+  const barriers = new Set();
+  const pinned = new Set();
+  for (const id of postOrder) {
+    const n = dag.nodes[id];
+    if (n.op === 'pin' && n.pin) {
+      barriers.add(id);
+      pinned.add(id);
+    } else if (n.op === 'readback') {
+      barriers.add(n.colorNode);
+      pinned.add(n.colorNode);
+    }
+  }
+
+  // Eligible non-root candidates (exclude outputs themselves — public outputs are already @property).
+  const rootSet = new Set(rootIds);
+  const eligible = postOrder.filter((id) => !rootSet.has(id) && !barriers.has(id) && canBarrier(dag, id));
+
+  // Phase A: Hard constraint repair (concrete token cap + Firefox color(from) & calc() depth caps).
+  let evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
+  for (let iter = 0; iter < 32; iter++) {
+    const overTok = evalRes.maxConcTok > cfg.concreteTokenBudget;
+    const overRel = evalRes.maxRelD > cfg.colorFromDepthBudget;
+    const overCalc = evalRes.maxCalcD > cfg.calcDepthBudget;
+    if (!overTok && !overRel && !overCalc) break;
+
+    let bestId = -1, bestScore = -Infinity;
+    for (const id of eligible) {
+      if (barriers.has(id)) continue;
+      const fo = fanOut.get(id) ?? 1;
+      const tokGain = overTok ? evalRes.concTok.get(id) * fo : 0;
+      const relGain = overRel ? evalRes.relD.get(id) * 500 : 0;
+      const calcGain = overCalc ? evalRes.calcD.get(id) * 500 : 0;
+      const sc = tokGain + relGain + calcGain;
+      if (sc > bestScore) { bestScore = sc; bestId = id; }
+    }
+    if (bestId < 0) break;
+    barriers.add(bestId);
+    evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
+  }
+
+  // Phase B: Cost-driven evaluate-once promotion (fanOut >= 2, positive term savings, within maxBarriers).
+  for (let iter = 0; iter < cfg.maxBarriers; iter++) {
+    if (barriers.size >= cfg.maxBarriers) break;
+    let bestId = -1, bestGain = cfg.minPromoteGainTerms;
+    for (const id of eligible) {
+      if (barriers.has(id)) continue;
+      const fo = fanOut.get(id) ?? 1;
+      if (fo < 2) continue;
+      const gain = (fo - 1) * evalRes.subTerms.get(id) - cfg.barrierCostTerms;
+      if (gain > bestGain) { bestGain = gain; bestId = id; }
+    }
+    if (bestId < 0) break;
+    barriers.add(bestId);
+    evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
+  }
+
+  // Phase C: Symbolic currentColor token cap proof!
+  const symbolicSafe = evalRes.maxSymTok <= cfg.symbolicTokenBudget;
+  if (cfg.strictSymbolic && !symbolicSafe) {
+    throw new Error(
+      `scheduleDag(${dag.name}): symbolic currentColor token expansion ${evalRes.maxSymTok} exceeds ceiling ${cfg.symbolicTokenBudget}`,
+    );
+  }
+
+  // Order barriers topologically for declaration emission.
+  const orderedBarriers = postOrder.filter((id) => barriers.has(id));
+  return {
+    postOrder,
+    fanOut,
+    barriers,
+    pinned,
+    orderedBarriers,
+    safety,
+    symbolicSafe,
+    stats: {
+      concreteTokens: evalRes.maxConcTok,
+      symbolicTokens: evalRes.maxSymTok,
+      colorFromDepth: evalRes.maxRelD,
+      calcDepth: evalRes.maxCalcD,
+      evalTerms: evalRes.totalEvalTerms,
+      barrierCount: barriers.size,
+    },
+  };
+}

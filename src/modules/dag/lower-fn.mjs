@@ -1,0 +1,288 @@
+// Native Chrome `@function` Emitter for the Typed Color-Math DAG (`modules/dag/lower-fn.mjs`).
+//
+// Lowers the EXACT SAME scheduled DAG into standalone `@function` definitions:
+//   - Zero hand-ported `fn-wiring.mjs` copies — mathematically identical to `lowerClass()`
+//   - Depth-indexed typed barrier helpers (`--gamut--dc0`, `--gamut--dc1`, ...) guarantee strictly
+//     increasing helper depth along every dependency edge -> ZERO Blink hash-order false cycles
+//     by mathematical construction!
+//   - `select` (media / style) lowers directly to native Chrome `if(...)`
+//   - `guardNoneHue` lowers to zero-cost identity (Chrome does not have WebKit Q3)
+//   - Preserves exact per-constant `minSf` (zero hardcoded `VERIFIED_FLOAT_SF` tables)
+// SPDX-License-Identifier: MIT
+
+import { emitColorOrAny, emitNumExpr } from './lower-class.mjs';
+import { childIds, usesRelativeChannel } from './schedule.mjs';
+import { FN_SUPPORTS } from '../common.mjs';
+
+// Shared depth-indexed typed identity evaluator pool for `@function` barrier lowering.
+// Because a barrier at DAG barrier-depth `d` calls `--gamut--dc<d>` (or `--gamut--dn<d>`),
+// and every upstream barrier has strictly smaller depth `< d`, Blink's hash-table local evaluation
+// order can NEVER hit a false reentrancy cycle!
+export class DagFnPool {
+  constructor(prefix = '--gamut--d') {
+    this.prefix = prefix;
+    this.colorDepths = new Set();
+    this.numDepths = new Set();
+  }
+
+  colorEval(depth, expr) {
+    this.colorDepths.add(depth);
+    return `${this.prefix}c${depth}(${expr})`;
+  }
+
+  numEval(depth, expr) {
+    this.numDepths.add(depth);
+    return `${this.prefix}n${depth}(${expr})`;
+  }
+
+  emit() {
+    const out = [];
+    for (const d of [...this.colorDepths].sort((a, b) => a - b)) {
+      out.push(`@function ${this.prefix}c${d}(--v <color>) returns <color> { result: var(--v); }`);
+    }
+    for (const d of [...this.numDepths].sort((a, b) => a - b)) {
+      out.push(`@function ${this.prefix}n${d}(--v <number>) returns <number> { result: var(--v); }`);
+    }
+    return out.join('\n');
+  }
+}
+
+// Compute barrier depth for every scheduled barrier (0 for barriers with no upstream barriers,
+// 1 + max(upstream barrier depth) otherwise). Strictly monotonic along every DAG edge!
+function computeBarrierDepths(dag, postOrder, barriers) {
+  const maxUpstream = new Map();
+  const bDepth = new Map();
+  for (const id of postOrder) {
+    let up = -1;
+    for (const c of childIds(dag.nodes[id])) {
+      const cd = barriers.has(c) ? bDepth.get(c) : (maxUpstream.get(c) ?? -1);
+      if (cd > up) up = cd;
+    }
+    if (barriers.has(id)) {
+      const d = up + 1;
+      bDepth.set(id, d);
+      maxUpstream.set(id, d);
+    } else {
+      maxUpstream.set(id, up);
+    }
+  }
+  return bDepth;
+}
+
+/**
+ * Lower a scheduled DAG into a standalone Chrome `@function` definition.
+ * @param {import('./ir.mjs').Dag} dag
+ * @param {ReturnType<import('./schedule.mjs').scheduleDag>} sched
+ * @param {DagFnPool} pool
+ * @param {object} opts { fnName, args, returnType, fallback, outProp, rootTokenDefaults }
+ */
+export function lowerFn(dag, sched, pool, opts = {}) {
+  const fnName = opts.fnName ?? `--gamut-${dag.name}`;
+  const outProp = opts.outProp ?? [...dag.outputs.keys()][0];
+  const outId = dag.outputs.get(outProp);
+  const outNode = dag.nodes[outId];
+  const returnType = opts.returnType ?? (outNode.type.kind === 'color' ? '<color>' : outNode.type.kind === 'num' ? '<number>' : 'type(*)');
+  const fallback = opts.fallback ?? (returnType === '<color>' ? 'transparent' : '0');
+  const args = opts.args ?? [...dag.inputs.keys()];
+
+  const bDepth = computeBarrierDepths(dag, sched.postOrder, sched.barriers);
+
+  // Chrome @function runs inside FN_SUPPORTS (`if()` + `alpha()` + not-firefox):
+  //   1. Resolve supports-only `select` statically for Chrome.
+  //   2. Resolve non-parameter private class-only modifier hooks (`--gamut--*`) directly to their fallback/default
+  //      so standalone `@function` definitions have ZERO unbound free private variables!
+  const CHROME_SUPPORTS = new Set(['alpha', 'if', 'not-firefox', 'alpha-not-firefox']);
+  const paramNames = new Set(args.map((a) => /^(--[\w-]+)/.exec(a.trim())?.[1]).filter(Boolean));
+  const resolveSupports = (id) => {
+    const n = dag.nodes[id];
+    if (n.op === 'select' && n.branches.every((b) => b.cond.kind === 'supports')) {
+      for (const b of n.branches) if (CHROME_SUPPORTS.has(b.cond.feature)) return resolveSupports(b.value);
+      return resolveSupports(n.fallback);
+    }
+    if (n.op === 'input' && n.name.startsWith('--gamut--') && !paramNames.has(n.name) && n.fallback !== null) {
+      return resolveSupports(n.fallback);
+    }
+    return id;
+  };
+
+  // Reachability & fan-out AFTER resolving Chrome supports-only selects and class-only hooks,
+  // so untaken supports branches are dead and surviving multi-use subexpressions (e.g. screen-edge's
+  // chromeSeSd) hoist into untyped locals instead of duplicating or forcing `<color>` helper returns.
+  const resolvedFanOut = new Map();
+  const fnReach = new Set();
+  const visitFn = (rawId) => {
+    const id = resolveSupports(rawId);
+    resolvedFanOut.set(id, (resolvedFanOut.get(id) ?? 0) + 1);
+    if (fnReach.has(id)) return;
+    fnReach.add(id);
+    for (const c of childIds(dag.nodes[id])) visitFn(c);
+  };
+  visitFn(outId);
+
+  // Assign local names for reachable barriers + profitable high-fan-out intermediates (including relative-channel macros!).
+  const localName = new Map();
+  const localFallback = new Map();
+  let bIdx = 0, uIdx = 0;
+  for (const id of sched.orderedBarriers) {
+    localName.set(id, `--_b${bIdx++}`);
+    const bn = dag.nodes[id];
+    if (bn.op === 'pin' && bn.initial != null) localFallback.set(id, String(bn.initial));
+  }
+  const mkRef = (selfId) => (id) => {
+    const rid = resolveSupports(id);
+    if (rid === selfId) return null;
+    const rn = dag.nodes[rid];
+    if (rn.op === 'input' && rn.name.startsWith('--gamut--') && !paramNames.has(rn.name) && rn.fallback === null && rn.defaultVal !== null) {
+      return String(rn.defaultVal);
+    }
+    const nm = localName.get(rid);
+    if (nm) {
+      const fb = localFallback.get(rid);
+      return fb != null ? `var(${nm}, ${fb})` : `var(${nm})`;
+    }
+    if (rid !== id) return emitColorOrAny(dag, rid, mkRef(rid), { topExpr: false });
+    return null;
+  };
+  for (const id of sched.postOrder) {
+    if (!fnReach.has(id)) continue;
+    const n = dag.nodes[id];
+    if (localName.has(id) || id === outId) continue;
+    const isNonSupportsSelect = n.op === 'select' && !n.branches.every((b) => b.cond.kind === 'supports');
+    const fo = resolvedFanOut.get(id) ?? 0;
+    if (isNonSupportsSelect) {
+      localName.set(id, `--_u${uIdx++}`);
+    } else if (
+      fo >= 2
+      && n.op !== 'input' && n.op !== 'num' && n.op !== 'kw' && n.op !== 'ch' && n.op !== 'zeroNone'
+      && n.op !== 'pin' && n.op !== 'guardNoneHue'
+    ) {
+      const isRelCh = usesRelativeChannel(dag, id);
+      if (!isRelCh || n.type.kind === 'num') {
+        const probe = emitColorOrAny(dag, id, mkRef(id), { topExpr: true });
+        if ((fo - 1) * probe.length > 12 * (fo + 1) + (isRelCh ? 20 : 6)) {
+          localName.set(id, `--_u${uIdx++}`);
+        }
+      }
+    }
+  }
+
+  // Root token substitutions (e.g. --gamut-d65 -> color(xyz ...)) so standalone @function works without :root!
+  const rootMap = new Map();
+  for (const { name, node } of dag.rootTokens) {
+    rootMap.set(name, emitColorOrAny(dag, node, () => null, { topExpr: true }));
+  }
+
+  // Optional `none` parameter sentinels (`'--foo none'`): passing CSS `none` binds `--foo: none`
+  // (not `initial`), so `var(--foo, default)` would read `none` -> IACVT. Normalize each `none`-sentinel
+  // parameter once via `--_p<k>: if(style(--foo: none): initial; else: var(--foo));` and redirect body reads!
+  const noneSentinelMap = new Map();
+  let pIdx = 0;
+  for (const a of args) {
+    if (a.endsWith(' none')) {
+      const pName = a.slice(0, -5).trim();
+      noneSentinelMap.set(pName, `--_p${pIdx++}`);
+    }
+  }
+  const rewriteNoneSentinels = (expr) => {
+    let s = expr;
+    for (const [orig, alias] of noneSentinelMap) {
+      s = s.replace(new RegExp(`\\bvar\\(${orig.replace(/-/g, '\\-')}(?=[,)])`, 'g'), `var(${alias}`);
+    }
+    return s;
+  };
+
+  // Track which nodes are guaranteed opaque (never transparent on IACVT) so `/ 1` is kept on transparent-fallback barriers.
+  const opaqueBarriers = new Set();
+  for (let i = 0; i < dag.nodes.length; i++) {
+    if (sched.barriers.has(i)) {
+      const bn = dag.nodes[i];
+      if (bn.type.kind === 'color' && bn.op === 'pin' && bn.initial != null && bn.initial !== 'transparent') {
+        opaqueBarriers.add(i);
+      }
+    } else if (dag.nodes[i].type.alpha === 'opaque') {
+      opaqueBarriers.add(i);
+    }
+  }
+
+  // Dry-run count of repeated `rel` channel tuples inside this `@function` body so repeated
+  // 3-channel relative-color transforms hoist into local `--_rN` macros (cuts `dist/fn.css` dramatically!).
+  const relCounts = new Map();
+  for (const id of sched.postOrder) {
+    if (!localName.has(id)) continue;
+    const n = dag.nodes[id];
+    const targetId = resolveSupports(n.op === 'pin' ? n.src : id);
+    emitColorOrAny(dag, targetId, mkRef(id), { topExpr: true, opaqueBarriers, relCounts });
+  }
+  if (outNode.op === 'readback') {
+    emitColorOrAny(dag, outNode.onTrue, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts });
+    emitColorOrAny(dag, outNode.onFalse, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts });
+  } else {
+    emitColorOrAny(dag, resolveSupports(outId), mkRef(-1), { topExpr: true, opaqueBarriers, relCounts });
+  }
+  const relMacros = new Map();
+  const bodyLines = [];
+  for (const [orig, alias] of noneSentinelMap) {
+    bodyLines.push(`    ${alias}: if(style(${orig}: none): initial; else: var(${orig}));`);
+  }
+  let rIdx = 0;
+  for (const [body, cnt] of relCounts) {
+    if (cnt >= 2 && (cnt - 1) * body.length > 10 * (cnt + 1) + 10) {
+      const mName = `--_r${rIdx++}`;
+      relMacros.set(body, mName);
+      let mExpr = body;
+      for (const [rk, rv] of rootMap) mExpr = mExpr.replaceAll(`var(${rk})`, rv);
+      mExpr = rewriteNoneSentinels(mExpr);
+      bodyLines.push(`    ${mName}: ${mExpr};`);
+    }
+  }
+  const emitOpts = { topExpr: true, opaqueBarriers, relMacros };
+
+  // Emit local declarations in topological order (wrapping scheduled barriers with depth-indexed typed evaluators).
+  for (const id of sched.postOrder) {
+    if (!localName.has(id)) continue;
+    const nm = localName.get(id);
+    const n = dag.nodes[id];
+    const targetId = resolveSupports(n.op === 'pin' ? n.src : id);
+    let expr = emitColorOrAny(dag, targetId, mkRef(id), emitOpts);
+    for (const [rk, rv] of rootMap) expr = expr.replaceAll(`var(${rk})`, rv);
+    expr = rewriteNoneSentinels(expr);
+    if (sched.barriers.has(id)) {
+      const d = bDepth.get(id);
+      if (n.type.kind === 'color') expr = pool.colorEval(d, expr);
+      else if (n.type.kind === 'num') expr = pool.numEval(d, expr);
+    }
+    bodyLines.push(`    ${nm}: ${expr};`);
+  }
+
+  // Emit result expression (with native if() for readback/select)
+  let resultExpr;
+  if (outNode.op === 'readback') {
+    const colRef = localName.get(outNode.colorNode);
+    const tExpr = emitColorOrAny(dag, outNode.onTrue, mkRef(outId), emitOpts);
+    const fExpr = emitColorOrAny(dag, outNode.onFalse, mkRef(outId), emitOpts);
+    resultExpr = `if(style(${colRef}: ${outNode.matchColor}): ${tExpr}; else: ${fExpr})`;
+  } else {
+    resultExpr = emitColorOrAny(dag, resolveSupports(outId), mkRef(-1), emitOpts);
+  }
+  for (const [rk, rv] of rootMap) resultExpr = resultExpr.replaceAll(`var(${rk})`, rv);
+  resultExpr = rewriteNoneSentinels(resultExpr);
+
+  // Build `@function` signature with `: initial` defaults for optional untyped params
+  const sig = args.map((a) => {
+    if (a.includes(':')) return a;
+    if (a.endsWith(' none')) return `${a.slice(0, -5)}: initial`;
+    return `${a}: initial`;
+  }).join(', ');
+
+  const css = [
+    `@function ${fnName}(${sig}) returns ${returnType} {`,
+    `  result: ${fallback};`,
+    `  ${FN_SUPPORTS} {`,
+    ...bodyLines,
+    `    result: ${resultExpr};`,
+    `  }`,
+    `}`,
+  ].join('\n');
+
+  return { css, fnName, maxBarrierDepth: Math.max(-1, ...bDepth.values()) };
+}

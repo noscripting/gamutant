@@ -494,8 +494,8 @@ function factorNoneGuards(root) {
   if (!used || !firstAnchor) return;
   firstAnchor.before(makeFnRule(
     '--gamut--fn-nn',
-    ['--gamut--fn-x', '--gamut--fn-d:initial'],
-    'if(style(--gamut--fn-x:none):var(--gamut--fn-d);else:var(--gamut--fn-x))',
+    ['--gamut--fn-x:initial', '--gamut--fn-d:initial'],
+    'if(style(--gamut--fn-x:none):var(--gamut--fn-d);else:var(--gamut--fn-x,var(--gamut--fn-d)))',
   ));
 }
 
@@ -830,7 +830,7 @@ function stripLocalZeroFallbacks(root) {
       const p = ds[0].parent;
       if (p !== a && !(p.type === 'atrule' && p.name === 'supports' && p.parent === a)) continue;
       const v = ds[0].value.trim();
-      if (v === 'initial' || v.includes('--gamut--fn-nn(')) continue;
+      if (v === 'initial' || v.includes('--gamut--fn-nn(') || /--gamut--d[cn]\d+\(/.test(v)) continue;
       safeLocals.add(prop);
     }
     if (!safeLocals.size) return;
@@ -838,32 +838,8 @@ function stripLocalZeroFallbacks(root) {
   });
 }
 
-// ---- Pass 4C: Verified per-function float precision trimming (every entry verified < 1e-4 vs class) ----
-
-const VERIFIED_FLOAT_SF = new Map([
-  // 3-sf verified 200/200 (< 1e-4); --gamut--color-mix-paint stays 4-sf for 555/555 spectral.js 1e-4 parity
-  ['--gamut-color-mix', 3],
-  ['--gamut-minde-3d', 3], ['--gamut--hm-st', 3], ['--gamut--hm-k1', 3], ['--gamut--hm-k2', 3],
-  ['--gamut-contrast-color', 3], ['--gamut-color-interpolate', 3], ['--gamut-color-layers', 3],
-  ['--gamut-hdr-color', 3], ['--gamut-icc-cmyk', 3],
-  // 4-sf verified 200/200 (< 1e-4)
-  ['--gamut-paint-unmix', 4], ['--gamut-lut-filmic', 4], ['--gamut-lut-cine', 4], ['--gamut-lut-kodak', 4],
-  ['--gamut-kelvin', 4],
-  ['--gamut-ciede2000-fit', 4], ['--gamut--cgr', 4], ['--gamut--cst', 4], ['--gamut--cls', 4], ['--gamut--ck0', 4],
-]);
-
-function trimVerifiedFloats(root) {
-  root.walkAtRules('function', (a) => {
-    const sf = VERIFIED_FLOAT_SF.get(fnNameOf(a));
-    if (!sf) return;
-    walkFnTexts(a, (txt) => txt.replace(/(?<![\w.])(\d*\.\d+)(?![eE\w.])/g, (m) => {
-      const n = Number(m);
-      if (!Number.isFinite(n) || n === 0) return m;
-      const r = String(+n.toPrecision(sf)).replace(/^(-?)0\./, '$1.');
-      return !r.includes('e') && r.length < m.length ? r : m;
-    }));
-  });
-}
+// Float precision is governed per-constant via `minSf` inside the Typed Color-Math DAG (`modules/dag/ir.mjs`),
+// eliminating legacy hardcoded per-function float-trimming tables.
 
 // ---- Pass 5A: Interprocedural Pure Dynamic-Scope Constant Template Propagation ----
 
@@ -1173,28 +1149,8 @@ function canInlineCallSafely(fnRule, decl, targetDecl) {
 }
 
 function isSafeIfInline(val, targetTxt, prop) {
-  if (!/\bif\(/.test(val)) return true;
-  let d = 0;
-  for (let i = 0; i < val.length; i++) {
-    if (val[i] === '(') d++;
-    else if (val[i] === ')') d--;
-    else if (d === 0 && (val[i] === ' ' || val[i] === '/')) return false;
-  }
-  const esc = prop.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-  if (new RegExp(`(?:from|in)\\s+[^,;]*var\\(${esc}\\)`).test(targetTxt)) return false;
-  if (new RegExp(`color-mix\\(var\\(${esc}\\)`).test(targetTxt)) return false;
-  const inner = val.slice(val.indexOf('(') + 1, val.lastIndexOf(')'));
-  for (const part of inner.split(';')) {
-    const colon = part.lastIndexOf(':');
-    if (colon < 0) continue;
-    const rhs = part.slice(colon + 1).trim();
-    let dp = 0;
-    for (let i = 0; i < rhs.length; i++) {
-      if (rhs[i] === '(') dp++;
-      else if (rhs[i] === ')') dp--;
-      else if (dp === 0 && (rhs[i] === ' ' || rhs[i] === '/')) return false;
-    }
-  }
+  // Never inline a local containing `if(...)` into an expression: Chrome forbids `if()` inside `calc()` / math functions.
+  if (/\bif\(/.test(val)) return false;
   return true;
 }
 
@@ -1552,7 +1508,6 @@ export const FN_PASSES = [
   ['live-subroutines', factorLiveSubroutines],
   ['fold-none-defaults', foldNoneGuardDefaults],
   ['strip-local-zero-fb', stripLocalZeroFallbacks],
-  ['trim-verified-floats', trimVerifiedFloats],
   ['pure-dyn-templates', propagatePureDynamicTemplates],
   ['alpha-dedup', dedupAlphaEquivFns],
   ['init-dead-2', propagateInitialAndPruneDead],

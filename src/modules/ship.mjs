@@ -118,6 +118,8 @@ function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pi
   css = postRoot.toString().replace(/\n\s*\n/g, '\n').trim();
   const hopRoot = postcss.parse(optimizeAstAndHops(css).css);
   poolPrivateLocals(hopRoot, exclusiveGroupsFor(css), { pin });
+  colocateShared(hopRoot);
+  mergeSameSelectorRules(hopRoot);
   minifyAst(hopRoot);
   css = hopRoot.toString().replace(/\n\s*\n/g, '\n').trim();
   if (css === body || !recompact) return css;
@@ -169,7 +171,7 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
     guard.append(rule);
   });
   if (!plain) root.walkComments((comment) => comment.remove());
-  const prefix = selectorParser((sel) => { sel.walkClasses((c) => { c.value = classPrefix + c.value; }); });
+  const prefix = selectorParser((sel) => { sel.walkClasses((c) => { if (!c.value.startsWith(classPrefix)) c.value = classPrefix + c.value; }); });
   root.walkRules((r) => { if (r.parent?.type === 'atrule' && r.parent.name === 'keyframes') return; r.selector = prefix.processSync(r.selector); });
   injectLeakResets(root);
   const ANIM_PROP = /^(?:animation|transition)(?:-|$)/i;
