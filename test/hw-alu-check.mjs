@@ -19,6 +19,7 @@ import { certifiedMinDeltaE, gamutSpace, targetOf, srgbEncode, srgbDecode } from
 import { exactMinDe2000, labOfLch, labOfLinear, de2000 } from '../src/modules/ciede2000-collapse.mjs';
 import { shipSheet } from '../src/modules/ship.mjs';
 import { toLin, inGamut, wpt, spaces, XYZ_LMS, LMS_OK, ungam, edgeExits } from './ref/methods.mjs';
+import { rec2020ReferenceSpace } from './ref/gradient-cases.mjs';
 
 const Color = createRequire(import.meta.url)('colorjs.io').default;
 const br11 = (s) => brotliCompressSync(Buffer.from(s), { params: { [zc.BROTLI_PARAM_QUALITY]: 11 } }).length;
@@ -103,8 +104,8 @@ if (staticBad.length) { console.error('STATIC FAIL:', staticBad); process.exit(1
 // 1. Build Test Datasets (Exact 2,855 Gate Colors + 5 Targets + Screen Edge + 3D Solvers)
 // ---------------------------------------------------------------------------
 const fmtLch = (lch) => `oklch(${+lch[0].toFixed(5)} ${+lch[1].toFixed(5)} ${+lch[2].toFixed(3)})`;
-const css4Ref = (sp, lch) => {
-  const cjs = CJS_SP[sp] ?? sp;
+const css4Ref = (sp, lch, r20 = '--rec2020-oetf') => {
+  const cjs = sp === 'rec2020' ? r20 : (CJS_SP[sp] ?? sp);
   return new Color('oklch', lch).toGamut({ space: cjs, method: 'css' }).to(cjs).coords.map((x) => cl(x) * 255);
 };
 const mulM = (M, v) => M.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
@@ -159,7 +160,7 @@ for (const sp of ['rec2020', 'a98-rgb', 'prophoto-rgb']) {
     const lch = i % 5 === 4
       ? [+(0.15 + rnd2() * 0.75).toFixed(5), +(rnd2() * 0.06).toFixed(5), +(rnd2() * 360).toFixed(2)]
       : [+(0.05 + rnd2() * 0.9).toFixed(5), +(0.1 + rnd2() * 0.9).toFixed(5), +(rnd2() * 360).toFixed(2)];
-    wideCases.push({ sp, input: `oklch(${lch.join(' ')})`, ref: css4Ref(sp, lch) });
+    wideCases.push({ sp, input: `oklch(${lch.join(' ')})`, ref: css4Ref(sp, lch), refG24: sp === 'rec2020' ? css4Ref(sp, lch, 'rec2020') : null });
   }
 }
 
@@ -286,6 +287,7 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
       `<i id="f-mut" class="gamut-fit-screen" style="--gamut-target: srgb;--gamut-in:oklch(0.7 0.35 145)"></i>` +
       `<i id="f-none" class="gamut-fit-screen" style="--gamut-target: srgb;--gamut-in:oklch(0.5 0 none)"></i>`;
     await page.setContent(gateHtml, { timeout: 120000 });
+    const r20 = await rec2020ReferenceSpace(page);
     const fitGot = await page.evaluate(({ nG, nW }) => {
       const v = (id) => getComputedStyle(document.getElementById(id)).getPropertyValue('--gamut-out').trim();
       const gate = Array.from({ length: nG }, (_, i) => v(`g${i}`));
@@ -309,7 +311,8 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
     const wideMax = { rec2020: 0, 'a98-rgb': 0, 'prophoto-rgb': 0 };
     for (let i = 0; i < wideCases.length; i++) {
       const c = wideCases[i];
-      const d = maxCh(parseRgb255(fitGot.wide[i], c.sp), c.ref);
+      const ref = c.sp === 'rec2020' && r20 === 'rec2020' ? c.refG24 : c.ref;
+      const d = maxCh(parseRgb255(fitGot.wide[i], c.sp), ref);
       if (d > wideMax[c.sp]) wideMax[c.sp] = d;
     }
     if (gateMax > 1.0) bad.push(`fit-screen gate max=${gateMax.toFixed(3)}/255 > 1.0 (over1=${gateOver1})`);

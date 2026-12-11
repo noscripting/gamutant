@@ -76,10 +76,17 @@ for (let n = 0; n < 24;) { const lch = [f3(0.05 + rnd() * 0.9), f3(rnd() * 0.4),
 // as the engines encode it
 FAR.forEach((lch, i) => fit(`screen-edge-${n3(i + 1)}`, lchText(lch), lchText(lch), 'srgb', enc(boundary('srgb', lch)), ONE,
   `${lchText(lch)} taken to sRGB's edge at its own lightness and hue is within 1 of 255 of the edge.`, 'screen-edge'));
-const bt2020 = (lin) => new Color('rec2020-linear', lin).to('--rec2020-oetf').coords;
-FAR.forEach((lch, i) => fit(`screen-edge-rec2020-${n3(i + 1)}`, lchText([lch[0], lch[1] * 1.5, lch[2]]), lchText([lch[0], lch[1] * 1.5, lch[2]]), 'rec2020',
-  bt2020(boundary('rec2020', [lch[0], lch[1] * 1.5, lch[2]])), ONE,
-  `${lchText([lch[0], lch[1] * 1.5, lch[2]])} taken to rec2020's edge at its own lightness and hue is within 1 of 255 of the edge.`, 'screen-edge'));
+const rec2020Xyz = (lin) => new Color('rec2020-linear', lin).to('xyz-d65').coords;
+FAR.forEach((lch, i) => {
+  const src = [lch[0], lch[1] * 1.5, lch[2]];
+  tests.push({
+    id: `screen-edge-rec2020-${n3(i + 1)}`,
+    name: lchText(src),
+    help: C4,
+    assert: `${lchText(src)} taken to rec2020's edge at its own lightness and hue is within 1 of 255 of the edge.`,
+    html: () => `<div style="--gamut-target: rec2020"><div class="sq ${gamut('screen-edge')}" style="--gamut-in: ${lchText(src)}; --ok: ${nearXyz('var(--gamut-out)', rec2020Xyz(boundary('rec2020', src)), ONE)}"></div></div>`,
+  });
+});
 [['#0000ff', 'pure blue'], ['#0000ee', 'link blue'], ['#00ff00', 'pure green'], ['#ff6600', 'orange'], ['#888888', 'grey'], ['#ffffff', 'white'], ['#000000', 'black']].forEach(([hex, name], i) =>
   fit(`fit-screen-in-gamut-${n3(i + 1)}`, `${hex}, ${name}`, hex, 'srgb', hex.slice(1).match(/../g).map((x) => parseInt(x, 16) / 255), ONE,
     `${hex} is inside sRGB, so fitting it to sRGB leaves it as it is.`));
@@ -162,13 +169,14 @@ const SIX = ['bisque', 'darkgoldenrod', 'olive', 'sienna', 'darkgreen', 'maroon'
 // alpha: CSS Color 5 §4.10's alpha() as the spec model computes it, painted (channels clamped, a missing alpha as 0)
 [['red', '0.5'], ['oklch(0.7 0.15 30 / 0.4)', 'calc(alpha * 0.5)'], ['color(display-p3 0.2 0.6 0.3)', '80%'], ['#33669980', undefined],
   ['lab(50 20 -30)', 'none'], ['oklch(0.6 0.1 none)', '0.7'], ['hsl(200 60% 40%)', '1.5'], ['color(rec2020 0.3 0.5 0.4 / 0.5)', 'calc(alpha + 0.3)']].forEach(([o, a], i) => {
-  // a rec2020 color painted as all three engines encode rec2020, by BT.2020's curve (not CSS Color 4's 2.4 power): this test is alpha()'s, and
-  // Color.js 0.7.1's rec2020 is the draft's gamma 2.4 (its --rec2020-oetf is BT.2020's)
-  const w = resolve(`alpha(from ${o}${a === undefined ? '' : ` / ${a}`})`), c = new Color(serialize({ ...w, c: w.c.map((v) => v ?? 0), alpha: 1 }).replace(/^color\(rec2020 /, 'color(--rec2020-oetf ')).to('srgb').coords;
-  const exp = [...c.map((v) => Math.min(1, Math.max(0, v))), w.alpha ?? 0];
+  const w = resolve(`alpha(from ${o}${a === undefined ? '' : ` / ${a}`})`);
+  const isR20 = o.startsWith('color(rec2020 ');
+  const check = isR20
+    ? near('var(--gamut-out)', 'rec2020', [...w.c.map((v) => v ?? 0), w.alpha ?? 0], ONE)
+    : near4('var(--gamut-out)', [...new Color(serialize({ ...w, c: w.c.map((v) => v ?? 0), alpha: 1 })).to('srgb').coords.map((v) => Math.min(1, Math.max(0, v))), w.alpha ?? 0], ONE);
   tests.push({ id: `alpha-${n3(i + 1)}`, name: `alpha(from ${o}${a === undefined ? '' : ` / ${a}`})`, help: 'https://drafts.csswg.org/css-color-5/#relative-alpha',
     assert: `alpha(from ${o}${a === undefined ? '' : ` / ${a}`}) paints the origin's color with the alpha CSS Color 5 §4.10 gives, within 1 of 255.`,
-    html: () => `<div class="sq gamut-alpha" style="--gamut-in: ${o};${a === undefined ? '' : ` --gamut-alpha-value: ${a};`} --ok: ${near4('var(--gamut-out)', exp, ONE)}"></div>` });
+    html: () => `<div class="sq gamut-alpha" style="--gamut-in: ${o};${a === undefined ? '' : ` --gamut-alpha-value: ${a};`} --ok: ${check}"></div>` });
 });
 
 // light-dark: a token's two colors set on a surface of one color-scheme, picked on an element of another (#13836); the

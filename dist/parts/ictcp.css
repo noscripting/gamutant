@@ -1,8 +1,8 @@
-/*! gamutant.css 0.2.1, ictcp.css: the ictcp part alone
+/*! gamutant.css 0.2.2, ictcp.css: the ictcp part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut--v1{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut--v2{syntax:'<color>';inherits:false;initial-value:transparent}
@@ -11,10 +11,10 @@
 @property --gamut--vn1{syntax:'<number>';inherits:false;initial-value:0}
 @layer gamutant{
 :root{--gamut-surround-average:1;--gamut-surround-dark:.8;--gamut-surround-dim:.9}
-.gamut-ictcp{--gamut--s1:xyz calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)}
-.gamut-ictcp{--gamut--sw:xyz calc(max(0,21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(0,21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(0,21/128 + z)/max(1e-9,21/128 - 299/16*z))}
-.gamut-ictcp{--gamut--su:xyz calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--sah)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--sah)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--sah)) - 1)}
-.gamut-ictcp{--gamut--sax:xyz calc(x + .008609*y + .11103*z) calc(x - .008609*y - .11103*z) calc(x + .56003*y - .32063*z)}
-.gamut-ictcp{--gamut--sah:(32/2523)}
-.gamut-ictcp{--gamut--sa2:color(from color-mix(in xyz,color-mix(in xyz,color(from var(--gamut--v0) xyz x none none/1),color(from var(--gamut--v1) xyz none calc(var(--gamut--vn0) + var(--gamut--s3)*(x - var(--gamut--vn0))) none/none)),color(from var(--gamut--v2) xyz none none calc(var(--gamut--vn1) + var(--gamut--s3)*(x - var(--gamut--vn1)))/none)) xyz x y z/var(--gamut--saq))}
-.gamut-ictcp{--gamut--s3:.5;--gamut--saq:var(--gamut-ictcp-alpha,1);--gamut--v0:color(xyz var(--gamut-ictcp-i,0) 0 0);--gamut--v1:color(xyz var(--gamut-ictcp-ct,0) 0 0);--gamut--v2:color(xyz var(--gamut-ictcp-cp,0) 0 0);--gamut--vn0:var(--gamut-ictcp-ct,0);--gamut--vn1:var(--gamut-ictcp-cp,0);--gamut-out:color(from color(from color(from color(from color(from var(--gamut--sa2) var(--gamut--sax)) var(--gamut--su)) var(--gamut--sw)) var(--gamut--s1)) xyz calc(2.07015*x - 1.32635*y + .206651*z) calc(.364739*x + .680566*y - .0453045*z) calc(-.0497472*x - .049261*y + 1.18807*z))}}
+.gamut-ictcp{--gamut--s0e:xyz calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)}
+.gamut-ictcp{--gamut--s0f:xyz calc(max(0,21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc(max(0,21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc(max(0,21/128 + z)/max(1e-9,21/128 - 299/16*z))}
+.gamut-ictcp{--gamut--s10:xyz calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--s11)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--s11)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--s11)) - 1)}
+.gamut-ictcp{--gamut--s14:xyz calc(x + .008609*y + .11103*z) calc(x - .008609*y - .11103*z) calc(x + .56003*y - .32063*z)}
+.gamut-ictcp{--gamut--s11:(32/2523)}
+.gamut-ictcp{--gamut--s2b:color(from color-mix(in xyz,color-mix(in xyz,color(from var(--gamut--v0) xyz x none none/1),color(from var(--gamut--v1) xyz none calc(var(--gamut--vn0) + var(--gamut--s2c)*(x - var(--gamut--vn0))) none/none)),color(from var(--gamut--v2) xyz none none calc(var(--gamut--vn1) + var(--gamut--s2c)*(x - var(--gamut--vn1)))/none)) xyz x y z/var(--gamut--s2d))}
+.gamut-ictcp{--gamut--s2c:.5;--gamut--s2d:var(--gamut-ictcp-alpha,1);--gamut--v0:color(xyz var(--gamut-ictcp-i,0) 0 0);--gamut--v1:color(xyz var(--gamut-ictcp-ct,0) 0 0);--gamut--v2:color(xyz var(--gamut-ictcp-cp,0) 0 0);--gamut--vn0:var(--gamut-ictcp-ct,0);--gamut--vn1:var(--gamut-ictcp-cp,0);--gamut-out:color(from color(from color(from color(from color(from var(--gamut--s2b) var(--gamut--s14)) var(--gamut--s10)) var(--gamut--s0f)) var(--gamut--s0e)) xyz calc(2.07015*x - 1.32635*y + .206651*z) calc(.364739*x + .680566*y - .0453045*z) calc(-.0497472*x - .049261*y + 1.18807*z))}}

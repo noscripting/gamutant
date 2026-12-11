@@ -1,6 +1,6 @@
-/*! gamutant.css 0.2.1, kelvin.css: the kelvin part alone
+/*! gamutant.css 0.2.2, kelvin.css: the kelvin part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 :root{--gamut-a:color(xyz 1.0985 1 .35585);--gamut-d50:color(xyz .9643 1 .8251);--gamut-d65:color(xyz .95046 1 1.0891);--gamut-d75:color(xyz .94972 1 1.2264);--gamut-e:color(xyz 1 1 1);--gamut-fl2:color(xyz .99186 1 .67393)}

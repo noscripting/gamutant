@@ -10,6 +10,7 @@
 //   - Direct Chrome @function forms: --gamut-spectral-31() & --gamut-metamer(): <= 0.5/255.
 // Usage: node test/spectral-31-check.mjs [--engines=Chrome,WebKit,Firefox]
 import zlib from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import { pick, open, runEngines } from './engines.mjs';
 import { evalPool } from '../src/modules/functions.mjs';
 import {
@@ -327,6 +328,29 @@ const allIds = [
   ...FL_CASES.map((c) => c.id),
 ];
 
+// Check the shipped class with either, both, or neither pigment overriding
+// one of its eleven banks. The reference mixes all 31 wavelengths independently.
+const shippedKmCss = readFileSync(new URL('../dist/parts/spectral-31.css', import.meta.url), 'utf8');
+const sparseKm = [];
+for (let k = 0; k < 11; k++) {
+  for (let mask = 0; mask < 4; mask++) {
+    const colors = ['#346ac4', '#f4d03f'];
+    const curves = colors.map(hex => upsampleSpectral31Js(hexToLin(hex)));
+    const inputs = ['--gamut-pigment-1:' + colors[0], '--gamut-pigment-2:' + colors[1], '--gamut-mix:.43', outColor];
+    for (const [i, channels] of [[0, [.15, .6, .3]], [1, [.8, .1, .21]]]) {
+      if (!(mask & (1 << i))) continue;
+      const prop = (i ? '--gamut-p2-s' : '--gamut-s') + k;
+      inputs.push(prop + ':color(srgb-linear ' + channels.join(' ') + ')');
+      for (let j = 0; j < 3 && 3 * k + j < curves[i].length; j++) curves[i][3 * k + j] = channels[j];
+    }
+    sparseKm.push({
+      label: 'bank ' + k + ', mask ' + mask,
+      html: '<i class="gamut-spectral-31 gamut-spectral-km" style="' + inputs.join(';') + '"></i>',
+      expected: evalSpectral31Js(kmMix31Js(curves[0], curves[1], .43)).lin,
+    });
+  }
+}
+
 const results = await runEngines(pick(), async (eng) => {
   const [name] = eng;
   const session = await open(eng);
@@ -474,6 +498,13 @@ const results = await runEngines(pick(), async (eng) => {
       if (!(fnD65De < 0.5 && fnADe > 10.0)) bad.push(`@function metamer proof failed: d65=${fnD65De.toFixed(2)}, a=${fnADe.toFixed(2)}`);
     }
 
+    await session.page.setContent('<style>' + shippedKmCss + '</style>' + sparseKm.map(c => c.html).join(''));
+    const sparseValues = await session.page.locator('i').evaluateAll(els => els.map(el => getComputedStyle(el).color));
+    if (sparseValues.length !== sparseKm.length) bad.push(`shipped KM: read ${sparseValues.length} of ${sparseKm.length} cases`);
+    const sparseErrors = sparseValues.map((value, i) => byteErrLin(parseLin(value), sparseKm[i].expected));
+    for (const [i, err] of sparseErrors.entries()) {
+      if (!(err <= 1)) bad.push(`shipped KM ${sparseKm[i].label}: ${err.toFixed(4)}/255`);
+    }
     return {
       name,
       ok: bad.length === 0,
@@ -484,6 +515,7 @@ const results = await runEngines(pick(), async (eng) => {
       metSummary,
       mutDe,
       maxKm: +maxKm.toFixed(4),
+      maxSparseKm: Math.max(...sparseErrors).toFixed(4),
       maxGlaze: +maxGlaze.toFixed(4),
       maxTf: +maxTf.toFixed(4),
       angleShiftDe: +angleShiftDe.toFixed(2),
@@ -500,7 +532,7 @@ for (const r of results) {
   const fnPart = r.maxFn === null ? '' : `, @fn=${r.maxFn}/255`;
   console.log(
     `${r.name}: ${r.ok ? 'PASS' : 'FAIL'} | spec=${r.maxSpec}/255, met=${r.maxMetErr}/255 (D65 DE00=${r.maxD65De}), `
-    + `km=${r.maxKm}/255, glaze=${r.maxGlaze}/255, thin-film=${r.maxTf}/255 (angle DE00=${r.angleShiftDe}), `
+    + `km=${r.maxKm}/255, shipped KM (${sparseKm.length} cases)=${r.maxSparseKm}/255, glaze=${r.maxGlaze}/255, thin-film=${r.maxTf}/255 (angle DE00=${r.angleShiftDe}), `
     + `fluoresce=${r.maxFl}/255${fnPart}`,
   );
   console.log(`  metamers DE00: ${JSON.stringify(r.metSummary)} | live-mut: ${JSON.stringify(r.mutDe)}`);

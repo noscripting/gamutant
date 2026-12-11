@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { buildBundles, composeAll, shippedFnSheet, FUNCTIONS } from '../src/build.mjs';
 import { parts, filtersKit, PARTS } from '../src/parts.mjs';
 import { compilerBundles } from '../src/build-compiler.mjs';
-import { isFixedAbi } from '../src/modules/bundle-abi.mjs';
+import { bankFixedAbi, isFixedAbi } from '../src/modules/bundle-abi.mjs';
 import { REGISTRY, BUNDLES, ALL, FN_SHEET, SIZE_LIMITS } from '../src/registry.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
@@ -24,6 +24,23 @@ const same = (file, built) => {
   let i = 0; while (i < was.length && was[i] === built[i]) i++;
   bad.push(`${file}: ${built.length - was.length >= 0 ? '+' : ''}${built.length - was.length} bytes, first difference at byte ${i}: ${JSON.stringify(was.slice(i, i + 40))} built as ${JSON.stringify(built.slice(i, i + 40))}`);
 };
+
+// A same-element query can use a shared slot. An ancestor or a different
+// subject can hold it at the same time and needs its own registration.
+const querySlots = ['--gamut--local', '--gamut--other', '--gamut--parent', '--gamut--child'];
+const queryCSS = querySlots.map(name =>
+  `@property ${name} { syntax: '<number>'; inherits: false; initial-value: 0; }`).join('\n');
+const banking = bankFixedAbi([queryCSS,
+  '.first { --gamut--local: 1; --gamut--parent: 2; --gamut--child: 3; --v: if(style(--gamut--local: 1): red; else: blue); }',
+  '.second { --gamut--other: 3; }',
+  '@container style(--gamut--parent: 2) { .second { color: green; } }',
+  '.first > i { color: if(style(--gamut--child: 3): red; else: blue); }',
+], { groups: { first: 'o', second: 'o' } });
+const localSlot = banking.rename.get('--gamut--local');
+if (!localSlot || localSlot !== banking.rename.get('--gamut--other')
+  || banking.rename.has('--gamut--parent') || banking.rename.has('--gamut--child')) {
+  bad.push('same-element and ancestor style queries must use distinct register lifetimes');
+}
 
 const compFiles = await compilerBundles();
 for (const [name, text] of Object.entries(compFiles)) same(`dist/compiler/${name}`, text);

@@ -62,11 +62,33 @@ export const colorsIn = (text) => {
   }
   return out;
 };
-// an engine's color(rec2020 ...) is BT.2020-encoded in all three engines, not Color.js 0.7.1's gamma 2.4
-export const off = (s, w, t) => {
+// Identify the encoding with a fixed gray independent of the stops under test.
+// WebKit 27.2 uses gamma 2.4. WebKit 26.4, Chrome 159 and Firefox 162 use BT.2020.
+export async function rec2020ReferenceSpace(page) {
+  const css = await page.evaluate(() => {
+    const sample = document.createElement('span');
+    sample.style.color = 'color(from color(rec2020 .5 .5 .5) srgb-linear r g b)';
+    document.body.append(sample);
+    const result = getComputedStyle(sample).color;
+    sample.remove();
+    return result;
+  });
+  const linear = new Color(css).to('srgb-linear').coords[0];
+  for (const space of ['rec2020', '--rec2020-oetf']) {
+    const expected = new Color(space, [0.5, 0.5, 0.5]).to('srgb-linear').coords[0];
+    if (Math.abs(linear - expected) < 0.001) return space;
+  }
+  throw new Error(`Unrecognized Rec.2020 gray: ${css}`);
+}
+
+// Offline compiler fixtures use the BT.2020 curve implemented by evalDag.
+export function stopChannels(s, target, rec2020 = '--rec2020-oetf') {
+  const c = new Color(s.replace(/^color\(rec2020 /, `color(${rec2020} `)).to(SP[target]);
+  return [...c.coords, c.alpha];
+}
+export const off = (s, w, t, rec2020) => {
   try {
-    const c = new Color(s.replace(/^color\(rec2020 /, 'color(--rec2020-oetf ')).to(SP[t]);
-    return Math.max(...[...c.coords, c.alpha].map((v, k) => Math.abs((Number.isNaN(v) ? 0 : v) - w[k]))) * 255;
+    return Math.max(...stopChannels(s, t, rec2020).map((v, k) => Math.abs((Number.isNaN(v) ? 0 : v) - w[k]))) * 255;
   } catch {
     return NaN;
   }

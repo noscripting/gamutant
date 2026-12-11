@@ -886,7 +886,27 @@ function renameFnLocalGroup(group, { fnNames, classNames, propNames, localPrefix
     };
     const freeMap = new Map();
     const sortedFree = countIn(s, freeList);
-    for (let i = 0; i < sortedFree.length; i++) freeMap.set(sortedFree[i], `--_${encFnLocal(i)}`);
+    // These six public weight arguments can be read by private color-mix
+    // kernels through dynamic scope. Preserve their published 0.2.1 names
+    // even when an optimization changes their relative frequency.
+    const colorMix = group.find(info => info.name === '--gamut-color-mix');
+    const weightNames = ['--_c', '--_e', '--_f', '--_g', '--_d', '--_h'];
+    if (colorMix) {
+      const params = [...colorMix.params];
+      for (const [i, target] of weightNames.entries()) {
+        const input = params[2 * i + 1];
+        if (calleeFree.has(input)) freeMap.set(input, target);
+      }
+    }
+    const occupied = new Set(freeMap.values());
+    let suffix = 0;
+    for (const local of sortedFree) {
+      if (freeMap.has(local)) continue;
+      let name;
+      do { name = `--_${encFnLocal(suffix++)}`; } while (occupied.has(name));
+      freeMap.set(local, name);
+      occupied.add(name);
+    }
     for (const info of group) {
       const fnText = info.a.toString();
       const fnPriv = [...new Set([...info.params, ...info.decls])].filter((x) => x.startsWith('--gamut--') && !fnNames.has(x) && !compFree.has(x) && !classNames.has(x) && !calleeFree.has(x));
@@ -1222,7 +1242,7 @@ export function poolPrivateLocals(root, exclusiveGroups, { pin = null } = {}) {
 }
 
 // Deterministic Huffman- and locality-aware bijective compaction of private --gamut--* identifiers.
-export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, boost = null, pin = null } = {}) {
+export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, boost = null, pin = null, alphabet = null } = {}) {
   const isPinnedByCaller = typeof pin === 'function' ? pin : pin ? (n) => pin.has(n) : () => false;
   const PINNED = (n) => n.startsWith('--gamut---')
     || isPinnedByCaller(n)
@@ -1237,7 +1257,9 @@ export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, b
     freq.set(n, (freq.get(n) ?? 0) + 1);
     if (!firstPos.has(n)) firstPos.set(n, m.index);
   }
-  const A1 = 'abcdefghijklmnopqrstuvwxyz0123456789', A2A = 'abcdefghijklmnopqrstuvwxyz', A2B = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const A1 = alphabet ?? 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const A2A = alphabet ?? 'abcdefghijklmnopqrstuvwxyz';
+  const A2B = alphabet ?? 'abcdefghijklmnopqrstuvwxyz0123456789';
   const score = (n, c) => (boost?.has(n) ? c * 3 : c);
   const byFreq = [...freq.entries()].sort((a, b) => score(b[0], b[1]) - score(a[0], a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const byHybrid = [
@@ -1246,6 +1268,14 @@ export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, b
   ];
   const m2 = A2A.length * A2B.length;
   const enc = (idx) => {
+    if (alphabet) {
+      let word = '';
+      do {
+        word = alphabet[idx % alphabet.length] + word;
+        idx = Math.floor(idx / alphabet.length) - 1;
+      } while (idx >= 0);
+      return word;
+    }
     if (idx < A1.length) return A1[idx];
     idx -= A1.length;
     if (idx < m2) return A2A[Math.floor(idx / A2B.length)] + A2B[idx % A2B.length];

@@ -12,13 +12,14 @@ import { FUNC_SPACES, fmtDagNum } from './ir.mjs';
 import { childIds, usesRelativeChannel } from './schedule.mjs';
 import {
   ALPHA_NOT_FIREFOX_SUPPORTS, ALPHA_SUPPORTS, COLOR_MIX_3_SUPPORTS,
-  FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_ALPHA_SUPPORTS,
+  FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_NATIVE_ALPHA_SUPPORTS, APPLE_SYSTEM_FONT, restoreMissingHue,
   NOT_COLOR_MIX_3_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS,
 } from '../common.mjs';
 
 const SUPPORTS_MAP = Object.freeze({
   alpha: ALPHA_SUPPORTS,
   'not-alpha': NOT_ALPHA_SUPPORTS,
+  'not-native-alpha': NOT_NATIVE_ALPHA_SUPPORTS,
   'alpha-not-firefox': ALPHA_NOT_FIREFOX_SUPPORTS,
   firefox: FIREFOX_SUPPORTS,
   'not-firefox': NOT_FIREFOX_SUPPORTS,
@@ -226,9 +227,13 @@ export function emitColorOrAny(dag, id, refOf, { topExpr = false, opaqueBarriers
   }
 }
 
-// WebKit Q3 HDR-safe none-hue guard expression (gated to in-gamut greys so HDR > 1 and negative channels bypass oklab).
-const WEBKIT_NONE_HUE_HOP = (src) =>
-  `color-mix(in oklab, oklab(from oklch(from ${src} l c calc(h) / clamp(0, sign(c - .000001), 1)) l a b / alpha), oklab(from lch(from ${src} l min(c, 400) calc(h + .001)) l a b / .000001))`;
+// WebKit Q3 HDR-safe none-hue guard expression: zero-perturbation oklab-first gate (exact on chromatic colors and
+// hsl(none ...); falls through to oklch/lch none-hue hops only when oklab chroma <= 1e-6).
+const WEBKIT_NONE_HUE_HOP = (src) => {
+  const hop = `color-mix(in oklab, oklab(from oklch(from ${src} l c calc(h) / clamp(0, sign(c - .000001), 1)) l a b / alpha), oklab(from lch(from ${src} l min(c, 400) calc(h + .001)) l a b / .000001))`;
+  const gate = `oklab(from ${src} none none none / calc(1 - clamp(0, sign(hypot(a, b) - .000001), 1)))`;
+  return `color-mix(in oklab, oklab(from ${src} l a b / clamp(0, sign(hypot(a, b) - .000001), 1)), color-mix(in oklab, oklab(from ${hop} l a b / none) 100%, ${gate} 0%))`;
+};
 const WEBKIT_IS_Q3 = 'max(0, sign(1e-5 - max(max(r, g, b) - min(r, g, b), -1 * min(r, g, b), max(r, g, b) - 1)))';
 const WEBKIT_SAFE_GUARD = (src, q3Var, preserveAlpha) => {
   const hop = WEBKIT_NONE_HUE_HOP(src);
@@ -437,7 +442,9 @@ export function lowerClass(dag, sched, opts = {}) {
     const refLen = prefix.length + 8;
     const hasHeavy = /\b(?:pow|exp|log)\(/.test(body);
     if (cnt >= 2 && (hasHeavy || (cnt - 1) * body.length > refLen * (cnt + 1) + 12)) {
-      const mName = `${prefix}rm${rIdx++}`;
+      // Both palettes can reuse the same channel tuple even at different loop depths.
+      const sequential = () => `${prefix}rm${rIdx++}`;
+      const mName = opts.sharedRelMacros ? allocCaName('rm', body, sequential) : sequential();
       relMacros.set(body, mName);
       baseDecls.push({ name: mName, expr: body });
     }
@@ -447,6 +454,14 @@ export function lowerClass(dag, sched, opts = {}) {
   const webkitDecls = [];
   const mediaBlocks = new Map(); // query -> decl[]
   const supportsBlocks = new Map(); // atRule -> decl[]
+  // Unsupported engines leave the private property unset and use the full curve.
+  const optional = dag.meta.optionalColors;
+  const skipColor = prefix + 'skip';
+  if (optional) {
+    const signal = varName.get(optional.signal);
+    if (!signal) throw Error('Optional color computation needs a registered control');
+    supportsBlocks.set(IF_SUPPORTS, [{ name: skipColor, expr: `if(style(${signal}: 0): initial; else: black)` }]);
+  }
   const styleContainerBlocks = new Map(); // cond -> decl[]
   const ifDecls = [];
 
@@ -465,6 +480,14 @@ export function lowerClass(dag, sched, opts = {}) {
     if (n.op === 'guardNoneHue') {
       const srcExpr = emitColorOrAny(dag, n.src, refOf, emitOpts);
       baseDecls.push({ name: nm, expr: srcExpr });
+      if (opts.hueRegister) {
+        const { name, source } = opts.hueRegister;
+        const guard = `${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT}`;
+        const raw = `${prefix}raw`;
+        const rules = supportsBlocks.get(guard) ?? [];
+        rules.push({ name, expr: source }, { name: raw, expr: srcExpr }, { name: nm, expr: restoreMissingHue(name, `var(${raw})`) });
+        supportsBlocks.set(guard, rules);
+      }
       if (!n.preserveHdr) {
         webkitDecls.push({ name: nm, expr: WEBKIT_NONE_HUE_HOP(srcExpr) });
       } else {
@@ -505,7 +528,8 @@ export function lowerClass(dag, sched, opts = {}) {
       if (!styleContainerOnly) ifDecls.push({ name: nm, expr: `if(${ifParts.join('; ')}; else: ${fbExpr})` });
     } else {
       const targetId = n.op === 'pin' ? n.src : id;
-      baseDecls.push({ name: nm, expr: emitColorOrAny(dag, targetId, refOf, emitOpts) });
+      const expr = emitColorOrAny(dag, targetId, refOf, emitOpts);
+      baseDecls.push({ name: nm, expr: optional?.nodes.has(id) ? `var(${skipColor}, ${expr})` : expr });
     }
   }
 
@@ -570,14 +594,15 @@ export function lowerClass(dag, sched, opts = {}) {
     chunks.push(`@media ${query} {\n  ${formatRule(selector, decls)}\n}`);
   }
 
-  // @supports blocks (from supports-based select nodes)
-  for (const [at, decls] of supportsBlocks) {
-    chunks.push(`${at} {\n  ${formatRule(selector, decls)}\n}`);
-  }
-
-  // WebKit Q3 guard block (0 us overhead in Chrome/Firefox)
+  // WebKit Q3 guard block (0 us overhead in Chrome/Firefox); emitted before supportsBlocks
+  // so WebKit 27.2's `@supports (if) and (font: -apple-system-body)` restoreMissingHue wins over Q3 hop.
   if (webkitDecls.length) {
     chunks.push(`${NOT_ALPHA_SUPPORTS} {\n  ${formatRule(selector, webkitDecls)}\n}`);
+  }
+
+  // @supports blocks (from supports-based select nodes & WebKit 27.2 hueRegister restoreMissingHue)
+  for (const [at, decls] of supportsBlocks) {
+    chunks.push(`${at} {\n  ${formatRule(selector, decls)}\n}`);
   }
 
   // Unconditional `@container style(...)` blocks (when `styleSelectMode: 'container-only'`)

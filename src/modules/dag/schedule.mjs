@@ -5,7 +5,7 @@
 //   2. Measures BOTH concrete var() tokens (barriers reset to 12) AND symbolic `currentColor`
 //      tokens (where `<color>` barriers on symbolic nodes do NOT reset tokens!).
 //   3. Enforces Firefox `color(from)` nesting (<= 60) and `calc()` paren depth (<= 48).
-//   4. Places evaluate-once barriers by calibrated per-term gain `(fanOut - 1) * evalTerms - cost`,
+//   4. Prices repeated parses against a registered parse, serialization, and substitution,
 //      respecting `precision !== 'f64'` and `alpha !== 'missing'` by type (zero regex allowlists).
 // SPDX-License-Identifier: MIT
 
@@ -17,8 +17,6 @@ export const DEFAULT_SCHEDULE_OPTS = Object.freeze({
   colorFromDepthBudget: 60,
   calcDepthBudget: 48,
   maxBarriers: 16,
-  barrierCostTerms: 3,      // calibrated: registered <color> ~0.99 us vs ~0.77 us/term
-  minPromoteGainTerms: 6,   // promote shared color/number node when net saving >= 6 terms
   strictIntervals: false,
   strictSymbolic: true,
 });
@@ -120,7 +118,7 @@ export function verifyIntervals(dag, postOrder) {
 }
 
 // Local token/term/depth contribution of one DAG node (excluding its children).
-function selfMetrics(node) {
+function shapeMetrics(node) {
   switch (node.op) {
     case 'input': return { tok: 6, terms: 0, rel: 0, calc: 0 };
     case 'num':
@@ -147,6 +145,34 @@ function selfMetrics(node) {
   }
 }
 
+// Rounded means of the three measured micro-fixture stage prices in engine-counts/micro.json.
+// Use them to rank legal cuts. Only the native instruction gate measures the realized saving.
+const COLOR_PARSE = (8081 + 13400 + 10097) / 3;
+const CALC_PARSE = (1574 + 6381 + 79) / 3;
+const REGISTER = (1066 + 2269 + 5344 + 4733 + 2447 + 1119) / 3;
+const SUBSTITUTE = (573 + 4395 + 1246) / 3;
+const infix = new Set(['add', 'sub', 'mul', 'div', 'neg']);
+const colorFunctions = new Set(['color', 'rel', 'mix', 'mixN', 'alphaFn', 'lightDark']);
+
+function selfMetrics(node) {
+  const shape = shapeMetrics(node);
+  const colorParses = Number(colorFunctions.has(node.op));
+  const calcParses = Number(node.op === 'op' && !infix.has(node.name));
+  return { ...shape, colorParses, calcParses };
+}
+
+function needsCalcWrapper(node) {
+  return node.op === 'zeroNone' || (node.op === 'op' && infix.has(node.name));
+}
+
+// The numeric channel of a color or a standalone registered number needs calc()
+// around infix arithmetic. Inner additions and multiplications share that parse.
+function channelWrappers(dag, node, barriers) {
+  if (node.op !== 'rel' && node.op !== 'color') return 0;
+  return [...node.channels, node.alpha].filter(id =>
+    id !== null && !barriers.has(id) && needsCalcWrapper(dag.nodes[id])).length;
+}
+
 // Can this node legally become a CSS @property barrier?
 // Checked strictly by static types — zero regex allowlists!
 export function canBarrier(dag, id, explicit = false) {
@@ -161,7 +187,7 @@ export function canBarrier(dag, id, explicit = false) {
   }
   if (n.type.kind === 'num') {
     // Only barrier top-level (channel-free) numbers — relative-color channel expressions cannot be lifted out of rel()!
-    return !usesRelativeChannel(dag, id);
+    return !n.type.noBarrier && n.op !== 'raw' && !usesRelativeChannel(dag, id);
   }
   return false;
 }
@@ -191,6 +217,7 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
   const relD = new Map();
   const calcD = new Map();
   const subTerms = new Map();
+  const parseCost = new Map();
 
   for (const id of postOrder) {
     const n = dag.nodes[id];
@@ -198,6 +225,14 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
     let ct = m.tok, st = m.tok, rd = 0, cd = 0, tm = m.terms;
 
     const kids = childIds(n);
+    let ownParseCost = m.colorParses * COLOR_PARSE + (m.calcParses + channelWrappers(dag, n, barriers)) * CALC_PARSE;
+    let branchPrice = 0;
+    for (const c of kids) {
+      const cost = barriers.has(c) ? 0 : parseCost.get(c);
+      if (n.op === 'select') branchPrice = Math.max(branchPrice, cost);
+      else ownParseCost += cost;
+    }
+    parseCost.set(id, ownParseCost + branchPrice);
     if (n.op === 'select') {
       // Only one branch executes at runtime; worst branch bounds cost/tokens/depth.
       let maxCt = 0, maxSt = 0, maxRd = 0, maxCd = 0, maxTm = 0;
@@ -257,7 +292,7 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
     maxCalcD = Math.max(maxCalcD, calcD.get(r));
     if (!counted.has(r)) totalEvalTerms += subTerms.get(r);
   }
-  return { maxConcTok, maxSymTok, maxRelD, maxCalcD, totalEvalTerms, concTok, symTok, relD, calcD, subTerms };
+  return { maxConcTok, maxSymTok, maxRelD, maxCalcD, totalEvalTerms, concTok, symTok, relD, calcD, subTerms, parseCost };
 }
 
 // Full unified barrier scheduler for a DAG.
@@ -294,7 +329,8 @@ export function scheduleDag(dag, opts = {}) {
     const overTok = evalRes.maxConcTok > cfg.concreteTokenBudget;
     const overRel = evalRes.maxRelD > cfg.colorFromDepthBudget;
     const overCalc = evalRes.maxCalcD > cfg.calcDepthBudget;
-    if (!overTok && !overRel && !overCalc) break;
+    const overSymbolic = cfg.strictSymbolic && evalRes.maxSymTok > cfg.symbolicTokenBudget;
+    if (!overTok && !overRel && !overCalc && !overSymbolic) break;
 
     let bestId = -1, bestScore = -Infinity;
     for (const id of eligible) {
@@ -303,7 +339,17 @@ export function scheduleDag(dag, opts = {}) {
       const tokGain = overTok ? evalRes.concTok.get(id) * fo : 0;
       const relGain = overRel ? evalRes.relD.get(id) * 500 : 0;
       const calcGain = overCalc ? evalRes.calcD.get(id) * 500 : 0;
-      const sc = tokGain + relGain + calcGain;
+      // Registered symbolic colors still substitute their entire token stream.
+      // Repair a symbolic overflow only with a cut that really shortens it.
+      let symbolicGain = 0;
+      if (overSymbolic) {
+        const node = dag.nodes[id];
+        if (node.type.kind === 'color' && node.type.symbolic) continue;
+        const trial = evaluateSchedule(dag, rootIds, postOrder, new Set([...barriers, id]));
+        symbolicGain = evalRes.maxSymTok - trial.maxSymTok;
+        if (symbolicGain === 0 && !overTok && !overRel && !overCalc) continue;
+      }
+      const sc = tokGain + relGain + calcGain + symbolicGain;
       if (sc > bestScore) { bestScore = sc; bestId = id; }
     }
     if (bestId < 0) break;
@@ -311,19 +357,51 @@ export function scheduleDag(dag, opts = {}) {
     evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
   }
 
-  // Phase B: Cost-driven evaluate-once promotion (fanOut >= 2, positive term savings, within maxBarriers).
-  for (let iter = 0; iter < cfg.maxBarriers; iter++) {
-    if (barriers.size >= cfg.maxBarriers) break;
-    let bestId = -1, bestGain = cfg.minPromoteGainTerms;
+  // A registered declaration computes even if no consumer selects its branch. Count
+  // uses reachable from outputs without crossing a conditional or an input fallback.
+  const eagerUses = new Map();
+  const eagerSeen = new Set();
+  const visitEager = id => {
+    eagerUses.set(id, (eagerUses.get(id) ?? 0) + 1);
+    if (eagerSeen.has(id)) return;
+    eagerSeen.add(id);
+    const n = dag.nodes[id];
+    if (n.op === 'select' || n.op === 'readback' || n.op === 'input') return;
+    for (const child of childIds(n)) visitEager(child);
+  };
+  for (const id of rootIds) visitEager(id);
+
+  // Phase B: register repeated parse work only when its saving pays the write and reads.
+  // A part can borrow unused descriptors of its own bank only. Semantic pins
+  // still count toward the ordinary limit. Keep color and number pools distinct.
+  const bankFree = { ...cfg.bankSlots };
+  function occupy(id) {
+    const n = dag.nodes[id];
+    const kind = n.type.kind;
+    const initial = kind === 'color' ? 'transparent' : '0';
+    if (Object.hasOwn(bankFree, kind) && (n.initial == null || n.initial === initial)) bankFree[kind]--;
+  }
+  for (const id of barriers) occupy(id);
+  for (;;) {
+    let bestId = -1, bestGain = 0, bestTokens = 0;
     for (const id of eligible) {
       if (barriers.has(id)) continue;
-      const fo = fanOut.get(id) ?? 1;
+      const fo = eagerUses.get(id) ?? 0;
       if (fo < 2) continue;
-      const gain = (fo - 1) * evalRes.subTerms.get(id) - cfg.barrierCostTerms;
-      if (gain > bestGain) { bestGain = gain; bestId = id; }
+      const node = dag.nodes[id];
+      if (barriers.size >= cfg.maxBarriers && !(bankFree[node.type.kind] > 0)) continue;
+      const standalone = needsCalcWrapper(node) ? CALC_PARSE : 0;
+      const gain = (fo - 1) * evalRes.parseCost.get(id) - REGISTER - fo * SUBSTITUTE - standalone;
+      const tokens = (fo - 1) * evalRes.concTok.get(id);
+      if (gain > bestGain || (gain > 0 && gain === bestGain && tokens > bestTokens)) {
+        bestId = id;
+        bestGain = gain;
+        bestTokens = tokens;
+      }
     }
     if (bestId < 0) break;
     barriers.add(bestId);
+    occupy(bestId);
     evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
   }
 

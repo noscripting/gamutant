@@ -13,7 +13,7 @@
 import zlib from 'node:zlib';
 import { pick, open, runEngines } from './engines.mjs';
 import { evalIccCmykJs } from '../src/modules/icc-cmyk.mjs';
-import { evalPool } from '../src/modules/functions.mjs';
+import { readFileSync } from 'node:fs';
 import {
   PRESS_PROFILES,
   evalPressCmykJs,
@@ -23,7 +23,6 @@ import {
   softProofAlarmPart,
   softProofPressProfilesPart,
   softProofEcgPart,
-  softProofDirectFunctions,
 } from '../src/modules/soft-proof.mjs';
 
 const br11 = (s) => zlib.brotliCompressSync(Buffer.from(s), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
@@ -105,9 +104,8 @@ const alarmCss = softProofAlarmPart();
 const profilesCss = softProofPressProfilesPart();
 const ecgCss = softProofEcgPart();
 
-const fnPool = evalPool();
-const { softProofFn, cmykFromFn } = softProofDirectFunctions(fnPool);
-const fnCss = `${fnPool.emit()}\n${softProofFn}\n${cmykFromFn}`;
+const shippedPart = readFileSync(new URL('../dist/parts/soft-proof.css', import.meta.url), 'utf8');
+const shippedFunctions = readFileSync(new URL('../dist/fn.css', import.meta.url), 'utf8');
 
 const coreBr = br11(coreCss);
 const alarmBr = br11(`${coreCss}\n${alarmCss}`) - coreBr;
@@ -213,71 +211,67 @@ const OUTPUT_ABI = [
 // Build HTML test page
 const html = `<!doctype html><meta charset="utf-8"><style>
 ${OUTPUT_ABI}
-${coreCss}
-${alarmCss}
-${profilesCss}
-${ecgCss}
+${shippedPart}
 </style>
 <body>
   <div id="in-wrap">
-    ${inGamut.map((c, i) => `<i id="ig${i}" class="soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
+    ${inGamut.map((c, i) => `<i id="ig${i}" class="gamut-soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
   </div>
   <div id="oog-wrap">
-    ${oogColors.map((c, i) => `<i id="og${i}" class="soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
+    ${oogColors.map((c, i) => `<i id="og${i}" class="gamut-soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
   </div>
 
   <!-- Live oklch() & color-mix() inputs -->
-  <i id="live-oklch" class="soft-proof" style="--gamut-in:oklch(0.68 0.25 145)"></i>
-  <i id="live-mix" class="soft-proof" style="--gamut-in:color-mix(in oklch, color(display-p3 1 0 0) 60%, color(display-p3 0 0 1))"></i>
+  <i id="live-oklch" class="gamut-soft-proof" style="--gamut-in:oklch(0.68 0.25 145)"></i>
+  <i id="live-mix" class="gamut-soft-proof" style="--gamut-in:color-mix(in oklch, color(display-p3 1 0 0) 60%, color(display-p3 0 0 1))"></i>
 
   <!-- GCR sweep on interior dark teal/brown -->
-  <i id="gcr0" class="soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:0"></i>
-  <i id="gcr5" class="soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:0.5"></i>
-  <i id="gcr1" class="soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:1"></i>
+  <i id="gcr0" class="gamut-soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:0"></i>
+  <i id="gcr5" class="gamut-soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:0.5"></i>
+  <i id="gcr1" class="gamut-soft-proof" style="--gamut-in:${inGamut[2].css};--gamut-gcr:1"></i>
 
   <!-- TAC sweep on rich black -->
-  <i id="tac22" class="soft-proof" style="--gamut-in:#000;--gamut-tac:2.2"></i>
-  <i id="tac26" class="soft-proof" style="--gamut-in:#000;--gamut-tac:2.6"></i>
-  <i id="tac30" class="soft-proof" style="--gamut-in:#000;--gamut-tac:3.0"></i>
+  <i id="tac22" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-tac:2.2"></i>
+  <i id="tac26" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-tac:2.6"></i>
+  <i id="tac30" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-tac:3.0"></i>
 
   <!-- BPC & Paper-white simulation -->
-  <i id="bpc0" class="soft-proof" style="--gamut-in:#181818;--gamut-bpc:0"></i>
-  <i id="bpc1" class="soft-proof" style="--gamut-in:#181818;--gamut-bpc:1"></i>
-  <i id="pap0" class="soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:0"></i>
-  <i id="pap1" class="soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i>
+  <i id="bpc0" class="gamut-soft-proof" style="--gamut-in:#181818;--gamut-bpc:0"></i>
+  <i id="bpc1" class="gamut-soft-proof" style="--gamut-in:#181818;--gamut-bpc:1"></i>
+  <i id="pap0" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:0"></i>
+  <i id="pap1" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i>
 
   <!-- Follow-Up 1: OOG alarm, heatmap & CMYK plate previews -->
-  <i id="al-in" class="soft-proof soft-proof-alarm soft-proof-heatmap" style="--gamut-in:${inGamut[0].css}"></i>
-  <i id="al-p3g" class="soft-proof soft-proof-alarm soft-proof-heatmap" style="--gamut-in:color(display-p3 0 1 0)"></i>
-  <i id="pl-c" class="soft-proof cmyk-plate-c" style="--gamut-in:${inGamut[1].css}"></i>
-  <i id="pl-m" class="soft-proof cmyk-plate-m" style="--gamut-in:${inGamut[1].css}"></i>
-  <i id="pl-y" class="soft-proof cmyk-plate-y" style="--gamut-in:${inGamut[1].css}"></i>
-  <i id="pl-k" class="soft-proof cmyk-plate-k" style="--gamut-in:${inGamut[1].css}"></i>
+  <i id="al-in" class="gamut-soft-proof gamut-soft-proof-alarm gamut-soft-proof-heatmap" style="--gamut-in:${inGamut[0].css}"></i>
+  <i id="al-p3g" class="gamut-soft-proof gamut-soft-proof-alarm gamut-soft-proof-heatmap" style="--gamut-in:color(display-p3 0 1 0)"></i>
+  <i id="pl-c" class="gamut-soft-proof gamut-cmyk-plate-c" style="--gamut-in:${inGamut[1].css}"></i>
+  <i id="pl-m" class="gamut-soft-proof gamut-cmyk-plate-m" style="--gamut-in:${inGamut[1].css}"></i>
+  <i id="pl-y" class="gamut-soft-proof gamut-cmyk-plate-y" style="--gamut-in:${inGamut[1].css}"></i>
+  <i id="pl-k" class="gamut-soft-proof gamut-cmyk-plate-k" style="--gamut-in:${inGamut[1].css}"></i>
 
   <!-- Follow-Up 2: Multi-substrate press profiles (@container style() + modifier classes) -->
-  <div style="--gamut-press:uncoated"><i id="uc-cq" class="soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
-  <div style="--gamut-press:uncoated"><i id="uc-pap" class="soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
-  <div style="--gamut-press:newsprint"><i id="np-cq" class="soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
-  <div style="--gamut-press:newsprint"><i id="np-pap" class="soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
-  <i id="uc-cls" class="soft-proof press-uncoated" style="--gamut-in:${evalPressCmykJs(0.4, 0.5, 0.2, 0.3, { press: 'uncoated' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
-  <i id="np-cls" class="soft-proof press-newsprint" style="--gamut-in:${evalPressCmykJs(0.3, 0.4, 0.25, 0.25, { press: 'newsprint' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
+  <div style="--gamut-press:uncoated"><i id="uc-cq" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
+  <div style="--gamut-press:uncoated"><i id="uc-pap" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
+  <div style="--gamut-press:newsprint"><i id="np-cq" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
+  <div style="--gamut-press:newsprint"><i id="np-pap" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
+  <i id="uc-cls" class="gamut-soft-proof gamut-press-uncoated" style="--gamut-in:${evalPressCmykJs(0.4, 0.5, 0.2, 0.3, { press: 'uncoated' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
+  <i id="np-cls" class="gamut-soft-proof gamut-press-newsprint" style="--gamut-in:${evalPressCmykJs(0.3, 0.4, 0.25, 0.25, { press: 'newsprint' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
 
   <!-- Follow-Up 3: 5th-ink Extended-Gamut (ECG) overprint & automatic separation -->
-  <i id="ecg-man" class="soft-proof soft-proof-ecg ecg-orange" style="--gamut-in:${inGamut[0].css};--gamut-spot:0.7"></i>
-  <i id="ecg-in" class="soft-proof soft-proof-ecg ecg-orange" style="--gamut-in:${inGamut[0].css}"></i>
-  <i id="ecg-org" class="soft-proof soft-proof-ecg ecg-orange" style="--gamut-in:#ff7000"></i>
-  <i id="ecg-grn" class="soft-proof soft-proof-ecg ecg-green" style="--gamut-in:color(display-p3 0 1 0.25)"></i>
-  <div style="--gamut-spot-ink:violet"><i id="ecg-vio" class="soft-proof soft-proof-ecg" style="--gamut-in:color(display-p3 0.35 0.05 0.95)"></i></div>
+  <i id="ecg-man" class="gamut-soft-proof gamut-soft-proof-ecg gamut-ecg-orange" style="--gamut-in:${inGamut[0].css};--gamut-spot:0.7"></i>
+  <i id="ecg-in" class="gamut-soft-proof gamut-soft-proof-ecg gamut-ecg-orange" style="--gamut-in:${inGamut[0].css}"></i>
+  <i id="ecg-org" class="gamut-soft-proof gamut-soft-proof-ecg gamut-ecg-orange" style="--gamut-in:#ff7000"></i>
+  <i id="ecg-grn" class="gamut-soft-proof gamut-soft-proof-ecg gamut-ecg-green" style="--gamut-in:color(display-p3 0 1 0.25)"></i>
+  <div style="--gamut-spot-ink:violet"><i id="ecg-vio" class="gamut-soft-proof gamut-soft-proof-ecg" style="--gamut-in:color(display-p3 0.35 0.05 0.95)"></i></div>
 
   <!-- Live DOM mutation target -->
-  <i id="mut" class="soft-proof" style="--gamut-in:${inGamut[0].css};--gamut-gcr:0.2;--gamut-tac:3.0"></i>
+  <i id="mut" class="gamut-soft-proof" style="--gamut-in:${inGamut[0].css};--gamut-gcr:0.2;--gamut-tac:3.0"></i>
 </body>`;
 
 const fnHtml = `<!doctype html><meta charset="utf-8"><style>
 ${OUTPUT_ABI}
-${coreCss}
-${profilesCss}
-${fnCss}
+${shippedPart}
+${shippedFunctions}
 #fn-in { --gamut-out: --gamut-soft-proof(${inGamut[0].css}, 0.5, 3, 0, 0, fogra39); --gamut-cmyk-cmy: --gamut-cmyk-from(${inGamut[0].css}, 0.5, 3, 0, fogra39); }
 #fn-p3 { --gamut-out: --gamut-soft-proof(color(display-p3 1 0 0), 0.5, 3, 0, 0, fogra39); }
 #fn-np { --gamut-out: --gamut-soft-proof(#fff, 0.5, 2.2, 0, 1, newsprint); }

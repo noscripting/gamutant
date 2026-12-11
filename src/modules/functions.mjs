@@ -1580,6 +1580,39 @@ export function orderFnForBrotli(root, compactFn = quickCompactPrivs) {
   for (const i of bestOrd) root.append(fns[i]);
 }
 
+// The order search above scores helper names before the last compaction pass.
+// Try adjacent groups on the actual shipped bytes if the function sheet is over budget.
+export function fitFunctionSheet(css, limit) {
+  const size = text => brotliCompressSync(text, { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 } }).length;
+  let best = size(css);
+  if (best <= limit) return css;
+  const root = postcss.parse(css);
+  const [banner, ...functions] = root.nodes;
+  if (banner?.type !== 'comment' || functions.some(n => n.type !== 'atrule' || n.name !== 'function')
+    || new Set(functions.map(fnNameOf)).size !== functions.length) return css;
+  let rules = functions.map(n => n.toString());
+  const render = list => banner.toString() + '\n' + list.join('\n') + '\n';
+  if (render(rules) !== css) return css;
+  for (const width of [8, 4]) {
+    const pairs = [];
+    for (let i = 0; i + 2 * width <= rules.length; i += width) {
+      const bytes = rules.slice(i, i + 2 * width).reduce((sum, rule) => sum + rule.length, 0);
+      pairs.push({ i, bytes });
+    }
+    for (const { i } of pairs.sort((a, b) => b.bytes - a.bytes).slice(0, 8)) {
+      const trial = rules.toSpliced(i, 2 * width, ...rules.slice(i + width, i + 2 * width), ...rules.slice(i, i + width));
+      const sheet = render(trial);
+      const bytes = size(sheet);
+      if (bytes >= best) continue;
+      rules = trial;
+      best = bytes;
+      css = sheet;
+      if (best <= limit) return css;
+    }
+  }
+  return css;
+}
+
 // ---- Pass 5B: Safe Pure Micro-Macro Inlining + Spectral 11-Bank Quadrature + Brotli-Gated Kernel Factorer ----
 
 function maxFlatCalcTerms(s) {
@@ -2098,7 +2131,7 @@ function factorSharedKernels(root, { maxHelpers = 30, minSave = 300 } = {}) {
       const hazard = sheetHasBlinkHazard(root);
       const nextB = hazard ? Infinity : quickBrotliProxy(root, 7);
       const delta = nextB - curB;
-      if (!hazard && (delta <= -3 || (delta <= 15 && cand.netSave >= 1500))) {
+      if (!hazard && (delta <= -3 || (delta <= 25 && cand.netSave >= 1500))) {
         curB = nextB;
         fkIdx++;
         picked = true;
@@ -2135,6 +2168,104 @@ export function optimizeFnSheet(root, { skip = null } = {}) {
   for (const [name, fn] of FN_PASSES) {
     if (skip?.has(name)) continue;
     fn(root);
+  }
+}
+
+// Numeric helper crossover in engine-counts/fn-vs-class.json. Below the observed
+// ladder, leave the expression as tokens unless its consumer requires a computed value.
+export function worthTypedLocal(reads, operations) {
+  return reads >= 2 && operations >= 8 || reads >= 4 && operations >= 3;
+}
+
+function localProfile(rule) {
+  const reads = new Map(), bodies = new Map(), queries = new Set();
+  const references = /(?:var|style)\(\s*(--[\w-]+)/g;
+  const recordReads = text => {
+    for (const match of text.matchAll(references)) {
+      reads.set(match[1], (reads.get(match[1]) ?? 0) + 1);
+      if (match[0].startsWith('style')) queries.add(match[1]);
+    }
+  };
+  rule.walkDecls(decl => {
+    recordReads(decl.value);
+    if (decl.prop.startsWith('--')) bodies.set(decl.prop, decl.value);
+  });
+  rule.walkAtRules(at => recordReads(at.params));
+  const costs = new Map();
+  function ops(name, active = new Set()) {
+    if (costs.has(name)) return costs.get(name);
+    if (active.has(name) || !bodies.has(name)) return 0;
+    active.add(name);
+    const expression = bodies.get(name);
+    // The slash separating alpha is a color delimiter. Count arithmetic signs
+    // only within math functions, where binary + and - are whitespace-delimited.
+    let count = 0;
+    const math = [false];
+    const tokens = /([\w-]*)\(|\)|[*/]|\s[+-]\s/g;
+    for (const token of expression.matchAll(tokens)) {
+      if (token[1] !== undefined) {
+        const fn = token[1];
+        const numeric = /^(?:calc|min|max|clamp|abs|sign|sqrt|hypot|pow|exp|log|round|mod|sin|cos|atan2|progress)$/.test(fn);
+        if (numeric && fn !== 'calc' || /^(?:color|color-mix|oklab|oklch|lab|lch|hsl|hwb|rgb|alpha)$/.test(fn)) count++;
+        math.push(numeric || (!fn && math.at(-1)));
+      } else if (token[0] === ')') math.pop();
+      else if (math.at(-1)) count++;
+    }
+    for (const match of expression.matchAll(references)) {
+      if (count >= 8) break;
+      count += ops(match[1], active);
+    }
+    active.delete(name);
+    costs.set(name, count);
+    return count;
+  }
+  return { reads, bodies, queries, ops };
+}
+
+// The inverse OKHSL curve only supplies a missing saturation. Typed locals
+// live in the private kernel, so move its exclusive inputs with the expression.
+function splitOkhslInverse(kernel, typedSpecs) {
+  const head = 'oklab(from color-mix(';
+  const declarations = new Map();
+  kernel.walkDecls(d => { if (d.prop.startsWith('--')) declarations.set(d.prop, d); });
+  for (const target of declarations.values()) {
+    if (!target.value.startsWith(head)) continue;
+    const end = findClose(target.value, head.length - 1);
+    if (end < 0) continue;
+    const tail = target.value.slice(end + 1);
+    const select = /\(a \+ max\(0,sign\(var\((--[\w-]+)\) \+ 20\)\)\*\(clamp\(-2,var\(\1\),4\) - a\)\)/.exec(tail);
+    if (!select) continue;
+    const [lightness, saturation, extra] = splitTopLevel(target.value.slice(head.length, end));
+    if (!saturation || extra) continue;
+    function dependencies(text, found) {
+      for (const [, name] of text.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)) {
+        if (!declarations.has(name) || found.has(name)) continue;
+        found.add(name);
+        dependencies(declarations.get(name).value, found);
+      }
+    }
+    const conditional = new Set(), shared = new Set();
+    dependencies(saturation, conditional);
+    dependencies(lightness + tail, shared);
+    // Trace the result without following the inverse through its target.
+    shared.add(target.prop);
+    kernel.walkDecls('result', d => dependencies(d.value, shared));
+    const moved = [...conditional].filter(name => !shared.has(name));
+    const params = typedSpecs.filter(spec => moved.includes(spec.split(' ')[0]));
+    const inverse = '--gamut--inverse-okhsl-s';
+    const helper = postcss.atRule({ name: 'function', params: inverse + '(' + params.join(',') + ') returns <color>', raws: { before: '\n', between: '', after: '' } });
+    kernel.before(helper);
+    for (const [name, decl] of declarations) if (moved.includes(name)) helper.append(decl);
+    helper.append(postcss.decl({ prop: 'result', value: saturation, raws: { before: '', between: ':' } }));
+    // Keep the typed frame inside the branch. Eager parameter evaluation
+    // would otherwise compute the source saturation even when it is replaced.
+    const present = '--gamut--has-saturation';
+    const input = select[1];
+    target.before(postcss.decl({ prop: present, value: 'max(0,sign(var(' + input + ') + 20))', raws: { before: '', between: ':' } }));
+    kernel.params = kernel.params.slice(0, kernel.params.indexOf('(') + 1)
+      + [...typedSpecs.filter(spec => !params.includes(spec)), present + ' <number>:0'].join(',') + ') returns <color>';
+    target.value = head + lightness + ',if(style(' + present + ':0):' + inverse + '();else:oklab(none clamp(-2,var(' + input + '),4) none/none)))' + tail.replace(select[0], 'a');
+    return;
   }
 }
 
@@ -2232,6 +2363,25 @@ export function materializeTypedFnLocals(root) {
       }
     }
 
+    const profile = localProfile(a);
+    const paysForFrame = name => worthTypedLocal(profile.reads.get(name) ?? 0, profile.ops(name));
+    const existingFrame = fnName.startsWith('--gamut--') || [...typedMap.keys()].some(paysForFrame);
+    for (const [name, helper] of typedMap) {
+      if (paysForFrame(name)) continue;
+      // An unchecked argument can be a percentage, length, or CSS keyword.
+      // Typing it also enforces the specified default at computed-value time.
+      // Only literals already in the required scalar syntax need no conversion.
+      const body = profile.bodies.get(name)?.trim() ?? '';
+      const scalar = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?(%?)$/i.exec(body);
+      const typedLiteral = scalar && ((helper.syntax === 'number' && !scalar[1])
+        || (helper.syntax === 'percentage' && scalar[1] === '%'));
+      if (!typedLiteral || profile.queries.has(name)) {
+        if (existingFrame) continue;
+        const identity = fnNameOf(helper.rule);
+        a.walkDecls(name, decl => { decl.value = `${identity}(${decl.value})`; });
+      }
+      typedMap.delete(name);
+    }
     if (!typedMap.size) continue;
     const typedSpecs = [...typedMap.entries()].map(([nm, info]) => `${nm} <${info.syntax}>:${info.init}`);
     const open = a.params.indexOf('(');
@@ -2253,6 +2403,7 @@ export function materializeTypedFnLocals(root) {
       });
       for (const child of [...a.nodes]) kernel.append(child);
       a.before(kernel);
+      if (fnName === '--gamut-okhsl-from') splitOkhslInverse(kernel, typedSpecs);
       a.append(postcss.decl({ prop: 'result', value: `${kernelName}()`, raws: { before: '', between: ':' } }));
     }
   }

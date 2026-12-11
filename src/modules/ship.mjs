@@ -27,11 +27,7 @@ The licenses are in LICENSE and LICENSE-THIRD-PARTY.`;
 
 export const ALL_BANNER = `/* gamutant.css
 ${LICENSE_LINES}
-
-Add a part's class to an element and set its custom properties, or link fn/gamutant-fn.css for --gamut-*() functions (README.md lists the parts):
-
-<div class="gamut-fit-screen"
-     style="--gamut-in: oklch(0.75 0.4 60); background: var(--gamut-out)"></div>
+CSS functions use dist/fn.css.
 */`;
 
 function condChainOf(r) {
@@ -101,7 +97,7 @@ function injectLeakResets(root) {
   root.prepend(...resets);
 }
 
-function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', mapOut = null, boost = null, exclusiveGroupsFor }) {
+function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', mapOut = null, boost = null, alphabet = null, exclusiveGroupsFor }) {
   let css = body;
   const linkRenames = new Map();
   if (link) {
@@ -125,7 +121,7 @@ function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pi
   if (css === body || !recompact) return css;
   const finalMap = new Map();
   const boostMid = boost ? new Set([...boost].map((n) => linkRenames.get(n) ?? n)) : null;
-  const out = compactPrivates(css, { outPrefix, pin, mapOut: finalMap, boost: boostMid });
+  const out = compactPrivates(css, { outPrefix, pin, mapOut: finalMap, boost: boostMid, alphabet });
   if (mapOut) {
     for (const [k, v] of finalMap) mapOut.set(k, v);
     for (const [k, mid] of linkRenames) mapOut.set(k, finalMap.get(mid) ?? mid);
@@ -161,7 +157,7 @@ export function shipFunctions(fnCss, { plain = false, hintMap = null, classProps
   return root.toString().replace(/\n\s*\n/g, '\n').trim();
 }
 
-export function shipSheet(css, { plain = false, classPrefix, final = {}, defaultLink, fnCss = '', outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', banner = ALL_BANNER, exclusiveGroupsFor }) {
+export function shipSheet(css, { plain = false, classPrefix, final = {}, defaultLink, fnCss = '', outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', banner = ALL_BANNER, alphabet = null, exclusiveGroupsFor }) {
   let root = postcss.parse(css);
   root.walkRules((rule) => {
     if (rule.selector !== '.palette-step' || !rule.nodes.some((d) => d.prop?.startsWith('--gamut--mt-') || d.prop === '--gamut--rel')) return;
@@ -193,7 +189,7 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
     coalesceSupports(root);
     mergeSameSelectorRules(root);
   }
-  root.prepend(postcss.atRule({ name: 'layer', params: 'gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4' }));
+  root.prepend(postcss.atRule({ name: 'layer', params: 'gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4' }));
   if (!plain) {
     canonicalizeAtRules(root, { sortProperties: true, sortKeyframes: true, groupFontFaces: false });
     hoistProperties(root);
@@ -208,9 +204,9 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
       for (const m of r.toString().matchAll(/--gamut--[a-zA-Z0-9_-]+/g)) coreSyms.add(m[0]);
     });
     const map1 = new Map(), map2 = new Map();
-    const first = compactPrivates(bodyCss, { outPrefix, pin, mapOut: map1, boost: coreSyms });
+    const first = compactPrivates(bodyCss, { outPrefix, pin, mapOut: map1, boost: coreSyms, alphabet });
     const coreMid = new Set([...coreSyms].map((n) => map1.get(n) ?? n));
-    classCss = finalStages(first, { link: defaultLink, ...final, outPrefix, pin, poolPrefix, mapOut: map2, boost: coreMid, exclusiveGroupsFor });
+    classCss = finalStages(first, { link: defaultLink, ...final, outPrefix, pin, poolPrefix, mapOut: map2, boost: coreMid, alphabet, exclusiveGroupsFor });
     for (const [orig, mid] of map1) {
       const fin = map2.get(mid) ?? mid;
       if (fin.startsWith('--gamut--')) hintMap.set(orig, fin.slice('--gamut--'.length));
@@ -226,11 +222,7 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
 }
 
 export function formatFnSheet(fnOut) {
-  return `/* gamutant-fn.css: standalone CSS @function add-on for gamutant.css (--gamut-*() calls where @function parses)
+  return `/* gamutant.css functions
 ${LICENSE_LINES}
-
-Link beside any gamutant bundle or standalone to call --gamut-*() functions directly in CSS:
-
-.badge { background: --gamut-fit-screen(oklch(0.75 0.4 60)); }
 */\n${fnOut}\n`;
 }

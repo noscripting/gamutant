@@ -10,18 +10,23 @@ export const GUARD = '(color: color(from red srgb-linear calc(mod(atan2(r, g) / 
 export const IF_SUPPORTS = '@supports (color: if(style(--a: b): red))';
 export const NOT_IF_SUPPORTS = '@supports not (color: if(style(--a: b): red))';
 
-// CSS Color 5 alpha() — true in Chrome 158 and Firefox 161, false in WebKit 26.4
+// The Apple system font is available in WebKit (26.4 and 27.2), where Q3 (none-hue greying)
+// and scaled OKLab serialization still apply even after WebKit 27.2 shipped alpha() and if().
+export const APPLE_SYSTEM_FONT = '(font: -apple-system-body)';
 
-export const ALPHA_SUPPORTS = '@supports (color: alpha(from red / 0.5))';
-export const NOT_ALPHA_SUPPORTS = '@supports not (color: alpha(from red / 0.5))';
+// CSS Color 5 alpha() + non-WebKit — true in Chrome 159 and Firefox 162, false in WebKit 26.4/27.2
+
+export const ALPHA_SUPPORTS = `@supports (color: alpha(from red / 0.5)) and (not ${APPLE_SYSTEM_FONT})`;
+export const NOT_ALPHA_SUPPORTS = `@supports (not (color: alpha(from red / 0.5))) or ${APPLE_SYSTEM_FONT}`;
+export const NOT_NATIVE_ALPHA_SUPPORTS = '@supports not (color: alpha(from red / 0.5))';
 
 // Gecko/Firefox quirk isolation (-moz-orient: inline): isolates Firefox alpha rounding (Q4/Q77) and
 
 export const FIREFOX_SUPPORTS = '@supports (-moz-orient: inline)';
 export const NOT_FIREFOX_SUPPORTS = '@supports not (-moz-orient: inline)';
 
-// Chrome/non-Firefox alpha()-capable path (single-read .current resolution).
-export const ALPHA_NOT_FIREFOX_SUPPORTS = '@supports (color: alpha(from red / 0.5)) and (not (-moz-orient: inline))';
+// Chrome/non-Firefox non-WebKit alpha()-capable path (single-read .current resolution).
+export const ALPHA_NOT_FIREFOX_SUPPORTS = `@supports (color: alpha(from red / 0.5)) and (not (-moz-orient: inline)) and (not ${APPLE_SYSTEM_FONT})`;
 
 // CSS Color 4 display-p3-linear space support.
 export const P3_LINEAR_SUPPORTS = '@supports (color: color(display-p3-linear 1 0 0))';
@@ -33,5 +38,8 @@ export const NOT_COLOR_MIX_3_SUPPORTS = '@supports not (color: color-mix(in srgb
 // CSS Values 4 typed division calc(10% / 1%) support.
 export const NOT_PCT_DIV_SUPPORTS = '@supports not (flex-grow: calc(10% / 1%))';
 
-// Guard for @function bodies relying on if(), IN0_ONE (no WebKit Q3), and alpha-2sec:6 (no Firefox Q4/Q77).
+// Guard for @function bodies relying on if(), alpha(), and alpha-2sec:6 (no Firefox Q4/Q77).
 export const FN_SUPPORTS = `${IF_SUPPORTS} and (color: alpha(from red / 0.5)) and (not (-moz-orient: inline))`;
+
+// Chrome-only @function / native sRGB gradient guard (excludes WebKit 27.2 and Firefox).
+export const CHROME_FN_SUPPORTS = `${FN_SUPPORTS} and (not ${APPLE_SYSTEM_FONT})`;

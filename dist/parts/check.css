@@ -1,6 +1,6 @@
-/*! gamutant.css 0.2.1, check.css: the check part alone
+/*! gamutant.css 0.2.2, check.css: the check part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut-in-gamut{syntax:'<color>';inherits:true;initial-value:rgb(0 0 0)}
 @property --gamut--tgt{syntax:'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';inherits:false;initial-value:srgb}
 @media (color-gamut:p3){

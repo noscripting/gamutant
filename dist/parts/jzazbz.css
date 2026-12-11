@@ -1,8 +1,8 @@
-/*! gamutant.css 0.2.1, jzazbz.css: the jzazbz part alone
+/*! gamutant.css 0.2.2, jzazbz.css: the jzazbz part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut--v1{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut--v2{syntax:'<color>';inherits:false;initial-value:transparent}
@@ -11,9 +11,9 @@
 @property --gamut--vn1{syntax:'<number>';inherits:false;initial-value:0}
 @layer gamutant{
 :root{--gamut-surround-average:1;--gamut-surround-dark:.8;--gamut-surround-dim:.9}
-.gamut-jzazbz{--gamut--s1:xyz calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)}
-.gamut-jzazbz{--gamut--su:xyz calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--sah)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--sah)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--sah)) - 1)}
-.gamut-jzazbz{--gamut--sa2:color(from color-mix(in xyz,color-mix(in xyz,color(from var(--gamut--v0) xyz x none none/1),color(from var(--gamut--v1) xyz none calc(var(--gamut--vn0) + var(--gamut--s3)*(x - var(--gamut--vn0))) none/none)),color(from var(--gamut--v2) xyz none none calc(var(--gamut--vn1) + var(--gamut--s3)*(x - var(--gamut--vn1)))/none)) xyz x y z/var(--gamut--saq))}
-.gamut-jzazbz{--gamut--sah:(320/42891)}
-.gamut-jzazbz{--gamut-out:color(from color(from color(from color(from color(from color(from var(--gamut--sa2) xyz calc((x + 1.62955e-11)/max(1e-9,.44 + .56*x)) y z) xyz calc(x + .13861*y + .058047*z) calc(x - .13861*y - .058047*z) calc(x - .096019*y - .81189*z)) var(--gamut--su)) xyz calc((21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc((21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc((21/128 + z)/max(1e-9,21/128 - 299/16*z))) var(--gamut--s1)) xyz calc(1.66137*x - .914523*y + .231362*z) calc(-.325076*x + 1.57185*y - .218254*z) calc(-.0909828*x - .312728*y + 1.52277*z))}
-.gamut-jzazbz{--gamut--s3:.21;--gamut--saq:var(--gamut-jzazbz-alpha,1);--gamut--v0:color(xyz var(--gamut-jzazbz-jz,0) 0 0);--gamut--v1:color(xyz var(--gamut-jzazbz-az,0) 0 0);--gamut--v2:color(xyz var(--gamut-jzazbz-bz,0) 0 0);--gamut--vn0:var(--gamut-jzazbz-az,0);--gamut--vn1:var(--gamut-jzazbz-bz,0)}}
+.gamut-jzazbz{--gamut--s0e:xyz calc(sign(x)*pow(max(1e-30,abs(x)),8192/1305)*10000/203) calc(sign(y)*pow(max(1e-30,abs(y)),8192/1305)*10000/203) calc(sign(z)*pow(max(1e-30,abs(z)),8192/1305)*10000/203)}
+.gamut-jzazbz{--gamut--s10:xyz calc(sign(x)*pow(max(1e-30,abs(x)),var(--gamut--s11)) - 1) calc(sign(y)*pow(max(1e-30,abs(y)),var(--gamut--s11)) - 1) calc(sign(z)*pow(max(1e-30,abs(z)),var(--gamut--s11)) - 1)}
+.gamut-jzazbz{--gamut--s2b:color(from color-mix(in xyz,color-mix(in xyz,color(from var(--gamut--v0) xyz x none none/1),color(from var(--gamut--v1) xyz none calc(var(--gamut--vn0) + var(--gamut--s2c)*(x - var(--gamut--vn0))) none/none)),color(from var(--gamut--v2) xyz none none calc(var(--gamut--vn1) + var(--gamut--s2c)*(x - var(--gamut--vn1)))/none)) xyz x y z/var(--gamut--s2d))}
+.gamut-jzazbz{--gamut--s11:(320/42891)}
+.gamut-jzazbz{--gamut-out:color(from color(from color(from color(from color(from color(from var(--gamut--s2b) xyz calc((x + 1.62955e-11)/max(1e-9,.44 + .56*x)) y z) xyz calc(x + .13861*y + .058047*z) calc(x - .13861*y - .058047*z) calc(x - .096019*y - .81189*z)) var(--gamut--s10)) xyz calc((21/128 + x)/max(1e-9,21/128 - 299/16*x)) calc((21/128 + y)/max(1e-9,21/128 - 299/16*y)) calc((21/128 + z)/max(1e-9,21/128 - 299/16*z))) var(--gamut--s0e)) xyz calc(1.66137*x - .914523*y + .231362*z) calc(-.325076*x + 1.57185*y - .218254*z) calc(-.0909828*x - .312728*y + 1.52277*z))}
+.gamut-jzazbz{--gamut--s2c:.21;--gamut--s2d:var(--gamut-jzazbz-alpha,1);--gamut--v0:color(xyz var(--gamut-jzazbz-jz,0) 0 0);--gamut--v1:color(xyz var(--gamut-jzazbz-az,0) 0 0);--gamut--v2:color(xyz var(--gamut-jzazbz-bz,0) 0 0);--gamut--vn0:var(--gamut-jzazbz-az,0);--gamut--vn1:var(--gamut-jzazbz-bz,0)}}

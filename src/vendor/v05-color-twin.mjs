@@ -176,13 +176,11 @@ const a98Encode = (eng, c) => {
   return Math.sign(c) * (Math.abs(c) ** g);
 };
 const prophotoDecode = (eng, c) => {
-  if (eng === 'WebKit' && c < 0) return 0;
   const a = Math.abs(c);
   if (eng === 'Chrome') return Math.sign(c) * (a ** 1.8);
   return Math.sign(c) * (a <= 16 / 512 ? a / 16 : a ** 1.8);
 };
 const prophotoEncode = (eng, c) => {
-  if (eng === 'WebKit' && c < 0) return 0;
   const a = Math.abs(c);
   if (eng === 'Chrome') return Math.sign(c) * (a ** (1 / 1.8));
   return Math.sign(c) * (a < 1 / 512 ? 16 * a : a ** (1 / 1.8));
@@ -190,13 +188,13 @@ const prophotoEncode = (eng, c) => {
 const R20_A = 1.09929682680944;
 const R20_B = 0.018053968510807;
 const rec2020Decode = (eng, c) => {
-  if (eng === 'WebKit' && c < 0) return 0;
   const a = Math.abs(c);
+  if (eng === 'WebKit') return Math.sign(c) * (a ** 2.4);
   return Math.sign(c) * (a < R20_B * 4.5 ? a / 4.5 : ((a + R20_A - 1) / R20_A) ** (1 / 0.45));
 };
 const rec2020Encode = (eng, c) => {
-  if (eng === 'WebKit' && c < 0) return 0;
   const a = Math.abs(c);
+  if (eng === 'WebKit') return Math.sign(c) * (a ** (1 / 2.4));
   return Math.sign(c) * (a < R20_B ? 4.5 * a : R20_A * (a ** 0.45) - (R20_A - 1));
 };
 

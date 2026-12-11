@@ -16,6 +16,7 @@
 
 import { brotliCompressSync, constants as zlib } from 'node:zlib';
 import { Dag, fmtDagNum, isRef } from '../ir.mjs';
+import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
@@ -401,18 +402,15 @@ function buildOkGetCs(d, lSrc, cb, cusp, midCol, slots, tag, { forClass = false 
     d.sub(d.mul(1.5625, 'r'), d.add('g', d.mul(0.5625, 'b'))),
     d.add(d.sub('g', d.mul(1.25, 'r')), d.mul(0.25, 'b')),
   ], 1);
-  const mq2 = d.rel(mq1, 'srgb-linear', [
-    d.clamp(0, d.div(d.mul(0.25, 'r'), d.max(1e-30, d.add('g', d.sqrt(d.max(0, d.add(d.mul('g', 'g'), d.mul(4, 'b', 'r'))))))), 1),
-    0,
-    0,
-  ], 1);
-  const mq3 = d.rel(mq2, 'srgb-linear', ['r', 'r', 'r'], 1);
-  const pn = d.rel(
-    d.mix('oklab', d.rel(mq3, 'oklab', [null, 'l', null], 1), d.rel(pa, 'oklab', [null, null, 'a'], null)),
-    'oklab',
-    [d.mul(8, 'b', 'a', 'a', 'a'), null, null],
-    null,
-  );
+  // The root lies in [0,1]. Carry it directly in alpha when crossing to
+  // OKLab, then combine it with the triangle edge from pa.
+  const root = d.clamp(0, d.div(d.mul(0.25, 'r'), d.max(1e-30,
+    d.add('g', d.sqrt(d.max(0, d.add(d.mul('g', 'g'), d.mul(4, 'b', 'r'))))))), 1);
+  const rootAlpha = d.rel(d.rel(mq1, 'srgb-linear', [0, 0, 0], root), 'oklab',
+    [null, null, null], 'alpha');
+  const edge = d.rel(pa, 'oklab', [null, null, 'a'], null);
+  const pn = d.rel(d.mix('oklab', rootAlpha, edge), 'oklab',
+    [d.mul(8, 'b', 'alpha'), null, null], null);
 
   // Cancellation-free branch select: Cmax in l, Ctri in a
   const pc = d.rel(
@@ -455,7 +453,9 @@ function buildOkhslOut(d, tgt, qm, cb, alphaSrc, { forClass = false } = {}) {
   const c1 = d.rel(c1In, 'oklab', [
     d.clamp(0, 'b', 1),
     d.div(d.mul('b', 'a'), d.max(1e-30, d.sub(1, d.mul(d.sub(1.25, d.div('a', d.max(1e-30, 'l'))), 'b')))),
-    d.div(d.mul(3.2, d.sub(1, 'b'), 'a'), d.max(1e-30, d.mul(d.sub('b', 0.8), 'l', 'l'))),
+    // The upper curve is unused below s=.8. Give its reciprocal a finite
+    // denominator there before an engine narrows the OKLab channel to float.
+    d.div(d.mul(3.2, d.sub(1, 'b'), 'a'), d.max(1e-30, d.pos(d.sub(0.8, 'b')), d.mul(d.sub('b', 0.8), 'l', 'l'))),
   ], 1);
   const c2In = d.mix('oklab', d.rel(qm, 'oklab', ['l', 'a', null], 1), d.rel(c1, 'oklab', [null, null, 'b'], null));
   const c2 = d.rel(c2In, 'oklab', [null, null, d.add('l', d.div(1, d.max(1e-30, d.add('b', d.div(1, d.max(1e-30, d.sub('a', 'l')))))))], null);
@@ -616,6 +616,7 @@ function buildOkhslFromCore({ forFn = false, forClass = false } = {}) {
   // as .gamut-okhsl, allowing css-linker to merge the shared cusp + getCs + output declarations across both parts!
   let pIdx = 8;
   const pSlots = { color: () => `--gamut--sc${pIdx++}`, num: slots.num };
+  const inverseStart = d.nodes.length;
   const pm = buildOkGetCs(d, inSafe, cb, cusp, mid, pSlots, 'p', { forClass });
 
   // Invert chroma -> own saturation s
@@ -626,10 +627,12 @@ function buildOkhslFromCore({ forFn = false, forClass = false } = {}) {
     d.div(d.mul(0.3125, 'a', 'a'), d.max(1e-30, 'b')),
   ], 1);
   const sMix = d.mix('oklab', d.rel(sa, 'oklab', [null, 'a', 'b'], 1), d.rel(pm, 'oklab', [d.sub('a', 'l'), null, null], null));
+  // Beyond the upper saturation curve's pole the inverse is signed.
+  const inverseSlope = d.add(1, d.sub(d.div('b', d.max(1e-30, 'a')), d.div('b', d.max(1e-30, 'l'))));
   const sh = d.rel(sMix, 'oklab', [
     null,
     'a',
-    d.add(0.8, d.div(0.2, d.max(1e-30, d.add(1, d.sub(d.div('b', d.max(1e-30, 'a')), d.div('b', d.max(1e-30, 'l'))))))),
+    d.add(0.8, d.div(d.mul(0.2, d.sign(inverseSlope)), d.max(1e-8, d.abs(inverseSlope)))),
   ], 1);
   const sOwn = d.rel(
     d.mix('oklab', sh, d.rel(sa, 'oklab', ['l', null, null], null)),
@@ -646,9 +649,31 @@ function buildOkhslFromCore({ forFn = false, forClass = false } = {}) {
   if (forClass) {
     const lOpt = d.pin(d.add(d.clamp(0, d.input('--gamut-okhsl-l', { kind: 'num' }), 1), 1), { name: slots.num(), initial: '0', reason: 'okf-l' });
     const sOpt = d.pin(d.add(d.clamp(-2, d.input('--gamut-okhsl-s', { kind: 'num' }), 4), 3), { name: slots.num(), initial: '0', reason: 'okf-s' });
+    // Missing or invalid saturation resets sOpt to zero. A valid value is in
+    // [1, 7] after encoding and replaces the entire inverse saturation curve.
+    const inverseColors = new Set([sa.id]);
+    for (let id = inverseStart; id < sa.id; id++) {
+      if (d.nodes[id].op === 'pin') inverseColors.add(id);
+    }
+    d.meta.optionalColors = { signal: sOpt.id, nodes: inverseColors };
     const lNew = okToeInv(d, d.max(0, d.sub(lOpt, 1)));
     const lNode = d.rel(inSafe, 'oklab', [d.add('l', d.mul(d.pos(d.sub(lOpt, 0.5)), d.sub(lNew, 'l'))), null, null], null);
     const sVal = d.add('a', d.mul(d.pos(d.sub(sOpt, 0.5)), d.sub(d.sub(sOpt, 3), 'a')));
+    tgt = d.pin(
+      d.rel(d.mix('oklab', lNode, sOwn), 'oklab', ['l', d.mul(sVal, d.pos(d.sub(d.min('l', d.sub(1, 'l')), 1e-4))), 0], 1),
+      { name: slots.color(), reason: 'ok-tgt' },
+    );
+  } else if (forFn) {
+    // Chrome can read numeric arguments directly in relative-color channels.
+    // Keep the original -20 presence threshold and recompute the pole from the new L.
+    const lRaw = d.input('--gamut-okhsl-l', { kind: 'num', defaultVal: -999 });
+    const sRaw = d.input('--gamut-okhsl-s', { kind: 'num', defaultVal: -999 });
+    const lNew = okToeInv(d, d.clamp(0, lRaw, 1));
+    const lNode = d.rel(inSafe, 'oklab', [
+      d.add('l', d.mul(d.pos(d.add(lRaw, 20)), d.sub(lNew, 'l'))), null, null,
+    ], 1);
+    const sNew = d.clamp(-2, sRaw, 4);
+    const sVal = d.add('a', d.mul(d.pos(d.add(sRaw, 20)), d.sub(sNew, 'a')));
     tgt = d.pin(
       d.rel(d.mix('oklab', lNode, sOwn), 'oklab', ['l', d.mul(sVal, d.pos(d.sub(d.min('l', d.sub(1, 'l')), 1e-4))), 0], 1),
       { name: slots.color(), reason: 'ok-tgt' },
@@ -685,7 +710,7 @@ function buildOkhslFromDag() {
     fnDag: buildOkhslFromCore({ forFn: true, forClass: false }),
     // Multi-stage cusp + 2x getCs solver: bounded concrete tokens (< 48K); currentColor uses .gamut-current gate as in 0.1.5.
     scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 15 },
-    fnScheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 13 },
+    fnScheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 14 },
     clsOpts: {
       selector: '.gamut-okhsl-from',
       prefix: '--gamut--z-',
@@ -1298,12 +1323,19 @@ function buildHdrToneCore(forClass) {
     ? d.input('--gamut--ht-ts', { kind: 'kw' })
     : d.input('--gamut-target', { kind: 'kw', defaultVal: 'srgb', ambient: true });
 
-  // 5-gamut hardware classifier: srgb/a98-rgb/prophoto-rgb -> alpha=0.2, display-p3 -> 0.6, rec2020 -> 1.0
-  const gDen = d.max(1e-9, d.ch('g'));
-  const rg = d.div(d.ch('r'), gDen);
-  const bg = d.div(d.ch('b'), gDen);
-  const tgAlpha = d.add(0.2, d.mul(0.4, d.pos(d.sub(0.115, bg)), d.add(d.pos(d.sub(rg, 0.09)), d.pos(d.sub(rg, 0.27)))));
-  const tgRaw = d.rel(d.color('srgb-linear', [0, 1e-3, 0], 1), tgt, [null, null, null], tgAlpha);
+  // 5-gamut hardware classifier on color(srgb-linear 1 0 0) — invariant to BT.2020 vs CSS Color 4 gamma 2.4:
+  //   srgb (r=1, g=0), a98-rgb (r=.859, g=0), prophoto-rgb (r=.702, g=.276) -> alpha=0.2;
+  //   display-p3 (r=.917, g=.200) -> 0.6; rec2020 (r=.792 BT.2020 / .823 gamma-2.4, g>.23) -> 1.0.
+  const tgAlpha = d.add(
+    0.2,
+    d.mul(
+      0.4,
+      d.pos(d.sub('g', 0.1)),
+      d.pos(d.sub('r', 0.75)),
+      d.add(1, d.pos(d.sub(0.87, 'r'))),
+    ),
+  );
+  const tgRaw = d.rel(d.color('srgb-linear', [1, 0, 0], 1), tgt, [null, null, null], tgAlpha);
   let tgMix;
   if (forClass) {
     d.output('--gamut--ht-tg', d.rel(tgRaw, 'srgb-linear', [null, null, null], 'alpha'));
@@ -1533,6 +1565,30 @@ function buildHdrToneCore(forClass) {
   }
 
   return d;
+}
+
+// Resolve the shared stage-B/P/C method switches once. Each private body is
+// lowered from the original graph with its method fixed, so AgX never binds
+// BT.2390, ICtCp or inverse-PBR intermediates. The public arguments stay intact.
+function lowerHdrMethods(dag, sched, pool, options) {
+  const variants = ['aces', 'pbr-neutral', 'bt2390', 'ictcp', 'inv-pbr', 'agx'];
+  const args = options.args.filter(arg => !arg.startsWith('--gamut-method '));
+  const dispatch = new Dag('hdr-tone-dispatch');
+  const definitions = [];
+  const call = method => {
+    const fnName = '--gamut--tone-' + method;
+    const body = lowerFn(dag, sched, pool, {
+      ...options, fnName, args, styleValues: { '--gamut-method': method },
+    });
+    definitions.push(body.css);
+    return dispatch.raw(fnName + '(var(--gamut-in,black),var(--gamut-headroom,none),var(--gamut-target,none))', { kind: 'color' });
+  };
+  const branches = variants.slice(0, -1).map(method => ({
+    cond: { kind: 'style', prop: '--gamut-method', value: method }, value: call(method),
+  }));
+  dispatch.output('--gamut-out', dispatch.select(branches, call('agx')));
+  const publicFn = lowerFn(dispatch, scheduleDag(dispatch), pool, options);
+  return { ...publicFn, css: [...definitions, publicFn.css].join('\n') };
 }
 
 function buildHdrToneDag() {
@@ -2301,7 +2357,8 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
   for (const [partName, entry] of dags) {
     const { dag, classDag, scheduleOpts } = entry;
     const cDag = classDag ?? dag;
-    scheds.set(partName, scheduleDag(cDag, scheduleOpts));
+    const slots = ['okhsl-from', 'zcam'].includes(partName) ? sharedBankSlots('o', entry.clsOpts.extraRegisters) : null;
+    scheds.set(partName, scheduleDag(cDag, { ...scheduleOpts, bankSlots: slots }));
   }
 
   // Pass 2: lower every part and collect top-level base rules, scoped @supports/@media rules,
@@ -2322,7 +2379,7 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
     if (fnOpts) {
       const fDag = fnDag ?? dag;
       const fSched = fDag !== cDag ? scheduleDag(fDag, entry.fnScheduleOpts ?? entry.scheduleOpts) : sched;
-      fnOut = lowerFn(fDag, fSched, pool, fnOpts);
+      fnOut = partName === 'hdr-tone' ? lowerHdrMethods(fDag, fSched, pool, fnOpts) : lowerFn(fDag, fSched, pool, fnOpts);
     }
     if (fnOut) fnByPart.set(partName, fnOut.css);
 

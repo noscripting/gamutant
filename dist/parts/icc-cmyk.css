@@ -1,6 +1,6 @@
-/*! gamutant.css 0.2.1, icc-cmyk.css: the icc-cmyk part alone
+/*! gamutant.css 0.2.2, icc-cmyk.css: the icc-cmyk part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @property --gamut--vn0{syntax:'<number>';inherits:false;initial-value:0}
 @property --gamut--vn1{syntax:'<number>';inherits:false;initial-value:0}

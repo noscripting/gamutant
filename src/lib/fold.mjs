@@ -113,6 +113,8 @@ export function across(css, { prefix = '', minLength = 60, scope = false } = {})
     '@supports (-moz-orient: inline)', '@supports not (-moz-orient: inline)',
     '@supports (container-type: scroll-state)', '@supports not (container-type: scroll-state)',
     '@supports (color: alpha(from red / 0.5))', '@supports not (color: alpha(from red / 0.5))',
+    '@supports (color: alpha(from red / 0.5)) and (not (font: -apple-system-body))',
+    '@supports (not (color: alpha(from red / 0.5))) or (font: -apple-system-body)',
     '@supports (color: if(style(--a: b): red))', '@supports not (color: if(style(--a: b): red))',
     '@supports (color: color-mix(in srgb, red 50%, red 50%, red 0%))', '@supports not (color: color-mix(in srgb, red 50%, red 50%, red 0%))',
   ]);

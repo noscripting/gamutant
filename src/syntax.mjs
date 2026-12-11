@@ -28,7 +28,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { REGISTRY } from './registry.mjs';
-import { GUARD, IF_SUPPORTS, IN0, SEED } from './modules/common.mjs';
+import { ALPHA_SUPPORTS, GUARD, IF_SUPPORTS, IN0, NOT_ALPHA_SUPPORTS, SEED } from './modules/common.mjs';
 import { A75, ADAPTIVE_TARGETS, ES_ENC, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, rayTrace, secRows, secVals } from './modules/mapping.mjs';
 import { gradientMinde } from './modules/mix.mjs';
 
@@ -402,11 +402,11 @@ function paletteData() {
     if (p?.type === 'atrule' && p.name === 'supports' && p.params.includes('atan2') && isStep) {
       r.each((d) => { if (d.type === 'decl' && d.prop !== '--gamut--step-t') bodyDecls.push([d.prop, d.value]); });
     } else if (p?.type === 'atrule' && p.name === 'supports' && (p.params.includes('scroll-state') || p.params.includes('alpha(from red')) && isStep) {
-      const dst = /^\s*not\b/i.test(p.params) ? noScrollIn0Decls : scrollIn0Decls;
+      const dst = /^\s*\(?not\b/i.test(p.params) ? noScrollIn0Decls : scrollIn0Decls;
       r.each((d) => { if (d.type === 'decl') dst.push([d.prop, d.value]); });
     } else if (p?.type === 'atrule' && p.name === 'container' && p.params.includes('--gamut--mt-yf') && isStep) {
       r.each((d) => { if (d.type === 'decl' && d.prop.startsWith('--gamut--') && d.value.trim() === '1') yellowVar = d.prop; });
-    } else if (p?.type === 'atrule' && p.name === 'supports' && p.params.includes('if(') && isStep) {
+    } else if (p?.type === 'atrule' && p.name === 'supports' && p.params.includes('if(') && !p.params.includes('apple-system-body') && isStep) {
       const isNot = /^\s*not\b/i.test(p.params);
       r.each((d) => {
         if (d.type !== 'decl') return;
@@ -507,8 +507,8 @@ function emitPaletteGroup(sel, items, propsOut, isRoot, fullSel = sel) {
   const inner = [`${sel} { ${mainDecls.join(' ')} }`];
   if (nthBlocks.length) inner.push(`@supports not (order: sibling-index()) {\n${nthBlocks.join('\n')}\n}`);
   const outer = parentDecls.length ? [`@supports ${GUARD} {\n:where(:has(> ${fullSel})) { ${parentDecls.join(' ')} }\n${contBlocks.join('\n')}\n}`] : [];
-  if (noScrollDecls.length) inner.push(`@supports not (color: alpha(from red / 0.5)) { ${sel} { ${noScrollDecls.join(' ')} } }`);
-  if (scrollDecls.length) inner.push(`@supports (color: alpha(from red / 0.5)) { ${sel} { ${scrollDecls.join(' ')} } }`);
+  if (noScrollDecls.length) inner.push(`${NOT_ALPHA_SUPPORTS} { ${sel} { ${noScrollDecls.join(' ')} } }`);
+  if (scrollDecls.length) inner.push(`${ALPHA_SUPPORTS} { ${sel} { ${scrollDecls.join(' ')} } }`);
   if (notIfDecls.length) inner.push(`@supports not ${IF_SUPPORTS.slice(10)} { ${sel} { ${notIfDecls.join(' ')} } }`);
   if (ifDecls.length) inner.push(`${IF_SUPPORTS} { ${sel} { ${ifDecls.join(' ')} } }`);
   return { local: [`@supports ${GUARD} {\n${inner.join('\n')}\n}`], outer };

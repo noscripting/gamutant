@@ -12,11 +12,12 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { launch, pick, runEngines } from './engines.mjs';
 import { toLch, toLin, edgeExits } from './ref/methods.mjs';
+import { rec2020ReferenceSpace } from './ref/gradient-cases.mjs';
 const C0 = createRequire(import.meta.url)('colorjs.io'), Color = C0.default ?? C0;
 const css = readFileSync(process.env.SHEET ?? new URL('../gamutant.css', import.meta.url), 'utf8');
 const fitOnly = process.env.FIT_ONLY === '1';
-// rec2020 by BT.2020's curve, as all three engines encode it (not CSS Color 4's 2.4 power): Color.js 0.7.1 calls that space --rec2020-oetf, its
-// rec2020 being CSS Color 4's gamma 2.4; the gamut is the same, only the encoding compared differs
+// rec2020: Chrome/Firefox use BT.2020 (--rec2020-oetf); WebKit 27.2 uses CSS Color 4 gamma 2.4 (rec2020).
+// Probed per engine via rec2020ReferenceSpace(p).
 const N = +(process.argv[2] ?? (process.env.QUICK ? 50 : 150)); if (!(N >= 1)) { console.log(`FAIL ${process.argv[2]} cases: at least 1`); process.exit(1); }
 const TARGETS = { rec2020: '--rec2020-oetf', 'a98-rgb': 'a98rgb', 'prophoto-rgb': 'prophoto' };
 let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -32,9 +33,8 @@ for (let L = 0.42; L <= 0.561; L += 0.02) for (let h = 196; h <= 206; h += 2) in
 // and at L 0.99 h 103, where green passes 1 by up to 0.0034 and the line comes back in for 0.0028 of chroma (an audit,
 // 2026-11-01: oklch(0.99 0.3 103.1) was 100/255 short)
 for (const L of [0.985, 0.99, 0.995]) for (let h = 102; h <= 104.01; h += 0.5) inputs.push([L, 0.3, r6(h)]);
-const lin = (sp) => (sp === '--rec2020-oetf' ? 'rec2020-linear' : `${sp}-linear`); // the linear space a target's gamut is tested in
-// an engine's color(rec2020 ...) is BT.2020-encoded in all three engines: read it as that, not as Color.js 0.7.1's gamma-2.4 rec2020
-const engine = (css) => css.replace(/^color\(rec2020 /, 'color(--rec2020-oetf ');
+const lin = (sp) => (sp === '--rec2020-oetf' || sp === 'rec2020' ? 'rec2020-linear' : `${sp}-linear`); // the linear space a target's gamut is tested in
+const engineColor = (css, r20) => css.replace(/^color\(rec2020 /, `color(${r20} `);
 const inGamut = (sp, l, c, h) => new Color('oklch', [l, c, h]).to(lin(sp)).coords.every((v) => v >= -1e-9 && v <= 1 + 1e-9);
 const MS = { rec2020: 'rec2020', 'a98-rgb': 'a98', 'prophoto-rgb': 'prophoto' }; // methods.mjs's names
 const edge = (g, l, c, h) => edgeExits(MS[g], [l, c, h]); // where the line at l and h leaves the target: the last is the most chroma
@@ -44,25 +44,28 @@ const PRE = Object.fromEntries(Object.keys(TARGETS).map((g) => {
   const sp = TARGETS[g];
   return [g, inputs.map(([l, c, h]) => {
     const inside = inGamut(sp, l, c, h);
-    const fitWant = inside ? null : new Color('oklch', [l, c, h]).toGamut({ space: sp, method: 'css' }).to(sp).coords;
+    const mapped = inside ? null : new Color('oklch', [l, c, h]).toGamut({ space: sp, method: 'css' });
+    const fitWant = inside ? null : mapped.to(sp).coords;
+    const fitWantG24 = inside || g !== 'rec2020' ? null : mapped.to('rec2020').coords;
     const edgeWant = fitOnly ? null : (() => { const { L, H, exits } = edge(g, l, c, h); return exits.map((C) => toLin(MS[g], [L, C, H])); })();
-    return { inside, fitWant, edgeWant };
+    return { inside, fitWant, fitWantG24, edgeWant };
   })];
 }));
 const runs = await runEngines(pick(), async (e) => {
   const [name] = e, b = await launch(e), p = await b.newPage();
-  let got, own;
+  let got, own, r20;
   try {
     await p.setContent(html, { timeout: 300000 });
+    r20 = await rec2020ReferenceSpace(p);
     got = await p.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => [el.tagName, el.dataset.g, +el.dataset.k, getComputedStyle(el).getPropertyValue('--gamut-out').trim()]), fitOnly ? 'i' : 'i, b');
     own = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('s')].map((el) => [`${el.dataset.g} ${el.dataset.k}`, getComputedStyle(el).color])));
   } finally { await b.close(); }
   const res = {}, lines = []; let badAny = false;
   for (const [tag, g, k, out] of got) {
-    const sp = TARGETS[g], [l, c, h] = inputs[k], key = `${g} ${tag === 'I' ? 'fit-screen' : 'screen-edge'}`, r = (res[key] ??= { n: 0, bad: [], worst: 0 });
+    const sp = g === 'rec2020' ? r20 : TARGETS[g], [l, c, h] = inputs[k], key = `${g} ${tag === 'I' ? 'fit-screen' : 'screen-edge'}`, r = (res[key] ??= { n: 0, bad: [], worst: 0 });
     const pre = PRE[g][k];
-    const want = tag === 'I' ? (pre.inside ? new Color(engine(own[`${g} ${k}`])).to(sp).coords : pre.fitWant) : pre.edgeWant;
-    let have; try { const o = new Color(engine(out)); have = tag === 'I' ? o.to(sp).coords : toLin(MS[g], o.to('oklch').coords.map((v) => v || 0)); } catch { r.n++; r.bad.push(`oklch(${l} ${c} ${h}): ${out}`); continue; }
+    const want = tag === 'I' ? (pre.inside ? new Color(engineColor(own[`${g} ${k}`], r20)).to(sp).coords : (g === 'rec2020' && r20 === 'rec2020' ? pre.fitWantG24 : pre.fitWant)) : pre.edgeWant;
+    let have; try { const o = new Color(engineColor(out, r20)); have = tag === 'I' ? o.to(sp).coords : toLin(MS[g], o.to('oklch').coords.map((v) => v || 0)); } catch { r.n++; r.bad.push(`oklch(${l} ${c} ${h}): ${out}`); continue; }
     // .gamut-screen-edge: the nearest exit of the line passes; one short of the most chroma is counted apart
     const ds = tag === 'I' ? [off(have, want)] : want.map((w) => off(have, w)), d = Math.min(...ds); if (tag !== 'I' && d <= 1 && ds.at(-1) > 1) r.early = (r.early ?? 0) + 1;
     const tol = tag === 'B' || pre.inside ? 1 : 2; r.n++; r.worst = Math.max(r.worst, d);

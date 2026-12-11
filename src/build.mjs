@@ -7,8 +7,9 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { across, share } from './lib/fold.mjs';
-import { ALL, BUNDLES, FN_SHEET, REGISTRY } from './registry.mjs';
+import { ALL, BUNDLES, FN_SHEET, REGISTRY, SIZE_LIMITS } from './registry.mjs';
 import { compileDagBundleByName, compileAllDagFunctions } from './modules/dag/bundles/index.mjs';
+import { fitFunctionSheet } from './modules/functions.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
 import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
 import { BUNDLE_TAG, isFixedAbi, bankFixedAbi, formatBundleBanner, composeAllFromBundles } from './modules/bundle-abi.mjs';
@@ -79,10 +80,10 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
 export function bundleRaw(name) {
   const { classCss } = compileDagBundleByName(name);
   const tag = BUNDLE_TAG[name];
-  const ml = name === 'contrast' ? 250 : 80;
+  const ml = ({ contrast: 250, spectral: 32, analysis: 64, mix: 144 })[name] ?? 80;
   let folded = classCss;
-  if (!PLAIN && (name === 'spectral' || name === 'mix' || name === 'contrast' || name === 'spaces' || name === 'core')) {
-    folded = share(across(classCss, { prefix: `${tag}_`, minLength: ml, scope: true }).css, { prefix: `${tag}_`, minLength: ml }).css
+  if (!PLAIN) {
+    folded = share(across(classCss, { prefix: `${tag}_`, minLength: name === 'spectral' ? 64 : ml, scope: true }).css, { prefix: `${tag}_`, minLength: ml }).css
       .replaceAll('--_s-', '--gamut--s-').replaceAll('--_x-', '--gamut--x-');
   }
   const flat = [folded];
@@ -115,6 +116,10 @@ export function buildBundle(name, { final = {} } = {}) {
     outPrefix: `--gamut--${tag}`,
     pin: isFixedAbi,
     poolPrefix: `--gamut--${tag}g`,
+    // The narrower alphabets compress repeated private names in these bundles.
+    // Fixed register names and the bundle prefix keep independent sheets compatible.
+    alphabet: ({ core: '0123456789abcdef', spaces: '0123456789abcdef', analysis: '0123456789abcdef',
+      mix: '0123456789', contrast: '0123456789', spectral: '0123456789' })[name],
     banner: formatBundleBanner(name),
     exclusiveGroupsFor,
   });
@@ -175,7 +180,8 @@ export function shippedFnSheet(fnCss, { rawCss } = {}) {
   const fnSrc = fnCss ?? compileAllDagFunctions({ FUNCTIONS }).fnCss;
   const raw = rawCss ?? composeAll(buildBundles());
   const bodyRegs = new Set([...raw.matchAll(/@property\s+(--[\w-]+)/g)].map((m) => m[1]));
-  return formatFnSheet(shippedFunctions(fnSrc, { bodyRegs }));
+  const sheet = formatFnSheet(shippedFunctions(fnSrc, { bodyRegs }));
+  return PLAIN ? sheet : fitFunctionSheet(sheet, SIZE_LIMITS.functionsBrotli);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

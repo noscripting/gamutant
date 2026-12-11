@@ -358,8 +358,8 @@ export function hwFitScreenPart({ cls = '.gamut-fit-screen', n = 6, aim = 0.0199
     `  ${b1Decl}`,
     `  --gamut-out: ${outExpr};`,
     `}`,
-    `@supports (color: alpha(from red / 0.5)) { ${cls} { --gamut--src: ${SRC_DIRECT}; } }`,
-    `@supports not (color: alpha(from red / 0.5)) { ${cls} { --gamut--src: ${SRC_WEBKIT}; } }`,
+    `${ALPHA_SUPPORTS} { ${cls} { --gamut--src: ${SRC_DIRECT}; } }`,
+    `${NOT_ALPHA_SUPPORTS} { ${cls} { --gamut--src: ${SRC_WEBKIT}; } }`,
   ].join('\n');
 }
 

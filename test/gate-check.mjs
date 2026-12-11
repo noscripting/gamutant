@@ -95,7 +95,7 @@ for (const g of ['srgb', 'display-p3']) {
     if (!fits && out < n) { out++; cases.push({ g, input: fmt(lch), lch: toOklch(fmt(lch)) }); } else if (fits && inn < k) { inn++; cases.push({ g, input: fmt(lch), lch: toOklch(fmt(lch)) }); } }
   for (const [s] of wpt[sp(g)]) cases.push({ g, input: s, lch: toOklch(s.replace(/(\d+)%/, (_, p) => `${p / 100}`)) });
   for (const s of ['oklch(0.452 0.313 264.052)', 'oklch(0.01 0.4 30)', 'oklch(0.995 0.4 200)', 'oklch(0.5 0.5 0)', 'oklch(0.7 0.6 145)', 'oklch(0.3 0.4 300)',
-    'color(display-p3 1 0 0)', 'color(display-p3 0 1 0)', 'lab(50 100 -100)', 'oklch(0.6 0.3 none)', 'oklch(0.6 0 none)', 'rgb(255 0 0)', 'oklch(0.98 0.02 110)'])
+    'color(display-p3 1 0 0)', 'color(display-p3 0 1 0)', 'lab(50 100 -100)', 'oklch(0.6 0.3 none)', 'lch(60 60 none)', 'oklch(0.6 0 none)', 'rgb(255 0 0)', 'oklch(0.98 0.02 110)'])
     cases.push({ g, input: s, lch: toOklch(s) });
 }
 // each gamut's elements in a wrapper that sets --gamut-target (gamutant.css reads it from an ancestor), and on each element too

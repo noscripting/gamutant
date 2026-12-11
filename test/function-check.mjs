@@ -14,6 +14,7 @@ const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../gamuta
 let seed = 5; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
 const colors = [...Array.from({ length: 200 }, (_, i) => `oklch(${(0.02 + 0.96 * rnd()).toFixed(4)} ${(0.4 * rnd()).toFixed(4)} ${(360 * rnd()).toFixed(2)}${i % 10 ? '' : ` / ${rnd().toFixed(2)}`})`),
   ...Array.from({ length: 100 }, (_, i) => `rgb(${(255 * rnd()).toFixed(1)} ${(255 * rnd()).toFixed(1)} ${(255 * rnd()).toFixed(1)}${i % 10 ? '' : ` / ${rnd().toFixed(2)}`})`)];
+colors.push('oklch(0.623456789 0.289123213 none / 0.145391523)', 'lch(60.2849226 63.15555555 none)');
 const byTarget = [...colors.slice(0, 25), ...colors.slice(200, 225)];
 const G = ['srgb', 'display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb'];
 const pair = (c, call) => `<i style="background: ${call}"></i><i class="gamut-fit-screen" style="--gamut-in: ${c}; background: var(--gamut-out)"></i>`;
@@ -69,7 +70,7 @@ for (const e of pick()) {
     if (off.length) fail++;
     console.log(`${e[0]}: ${off.length ? 'FAIL' : 'PASS'}: --gamut-fit-screen() is .gamut-fit-screen within 1e-4 a channel, every method to every gamut, in ${v.length / 2 - off.length} of ${v.length / 2} (${sweep.length} colors x ${M.length}; worst ${w.toExponential(1)})${off.length ? `; off: ${off.slice(0, 3).join(' / ')}` : ''}`);
   }
-  console.log(`${e[0]}: ${same === n ? 'PASS' : 'FAIL'}: --gamut-fit-screen() is .gamut-fit-screen within 1e-4 a channel in ${same} of ${n} (300 colors to 5 gamuts by argument, 100 of them rgb(), 50 to 5 by --gamut-target; worst ${worst.toExponential(1)})${bad.length ? `\n  ${bad.slice(0, 5).join('\n  ')}` : ''}`);
+  console.log(`${e[0]}: ${same === n ? 'PASS' : 'FAIL'}: --gamut-fit-screen() is .gamut-fit-screen within 1e-4 a channel in ${same} of ${n} (${colors.length} colors to 5 gamuts by argument, 100 of them rgb(), 50 to 5 by --gamut-target; worst ${worst.toExponential(1)})${bad.length ? `\n  ${bad.slice(0, 5).join('\n  ')}` : ''}`);
   } finally { await browser.close(); }
 }
 process.exit(fail ? 1 : 0);

@@ -233,7 +233,7 @@ X2S_M.forEach((r, i) => REF.push([`CSS Color 4 XYZ->sRGB-linear x ${SRGB_RAT_DEN
 // the rows: three products, each a number times a variable (a channel name or a var()), not a call
 const N = String.raw`(-?\d*\.?\d+(?:e-?\d+)?)`, V = String.raw`([a-z]\w*(?![\w(])|var\(--[\w-]+\))`;
 const ROW = new RegExp(`${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V}`, 'g');
-const owner = (at) => { const before = sheet.slice(0, at), f = before.lastIndexOf('@function'), r = before.lastIndexOf('}\n'); return f > r ? sheet.slice(f, f + 60) : sheet.slice(r, r + 200); };
+const owner = (at) => { const before = sheet.slice(0, at), f = before.lastIndexOf('@function'), o = before.lastIndexOf('{'); if (f > o) return sheet.slice(f, f + 60); const s = Math.max(before.lastIndexOf('}', o), before.lastIndexOf('\n', o)); return sheet.slice(Math.max(0, s), o + 1); };
 const rows = new Map(), derivedRows = [...cieRows, ...networkRows];
 for (const x of sheet.matchAll(ROW)) {
   const firstSign = sheet.slice(Math.max(0, x.index - 3), x.index) === '-1*' || sheet.slice(Math.max(0, x.index - 2), x.index) === '- ' ? -1 : 1;

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { ENV, hung } from './hung.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CHECKS = [
-  ['gate', 'gate-check.mjs', [process.env.SHEET ?? '../gamutant.css', '--oracle', 'css', '--no-time', '--engine', 'all'], '.gamut-fit-screen: 2,855 colors, CSS Color 4 gamut mapping (Color.js 0.7.1)'],
+  ['gate', 'gate-check.mjs', [process.env.SHEET ?? '../gamutant.css', '--oracle', 'css', '--no-time', '--engine', 'all'], '.gamut-fit-screen: 2,857 colors, CSS Color 4 gamut mapping (Color.js 0.7.1)'],
   ['mapper', 'mapper-check.mjs', [], '.gamut-fit-screen and .gamut-screen-edge: WPT\'s 29, random colors, alpha, system colors', { QUICK: '1' }],
   ['fit-screen()', 'function-check.mjs', [], '--gamut-fit-screen(): .gamut-fit-screen as one CSS function, where @function parses'],
   ['functions', 'functions-check.mjs', [], 'every other part\'s function form against its class, where @function parses'],

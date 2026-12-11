@@ -1,6 +1,6 @@
-/*! gamutant.css 0.2.1, crisp.css: the crisp part alone
+/*! gamutant.css 0.2.2, crisp.css: the crisp part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 :root{--gamut-deutan:color(srgb-linear 0 1 0);--gamut-protan:color(srgb-linear 1 0 0);--gamut-tritan:color(srgb-linear 0 0 1)}

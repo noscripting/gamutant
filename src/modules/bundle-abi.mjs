@@ -23,6 +23,25 @@ export const BUNDLE_TAG = Object.freeze({
   spectral: 'e',
 });
 
+// Largest existing shared transparent-color and zero-number pools in the 0.2.1
+// all.css ABI. Bank e is local to the extractor and has no shared descriptors.
+const SHARED_CAPACITY = {
+  o: { color: 20, num: 7 }, t: { color: 13, num: 0 },
+  g: { color: 15, num: 0 }, e: { color: 0, num: 0 },
+};
+
+export function sharedBankSlots(bank, extraRegisters = []) {
+  const slots = { ...SHARED_CAPACITY[bank] };
+  if (!Object.hasOwn(SHARED_CAPACITY, bank)) throw Error('Unknown gamutant register bank ' + bank);
+  for (const reg of extraRegisters) {
+    if (reg.inherits) continue;
+    const kind = reg.syntax === '<color>' && reg.initial === 'transparent' ? 'color'
+      : reg.syntax === '<number>' && reg.initial === '0' ? 'num' : null;
+    if (kind) slots[kind] = Math.max(0, slots[kind] - 1);
+  }
+  return slots;
+}
+
 // Pinned cross-bundle & syntax-compiler ABI names (never renamed by banking, linking, or compaction).
 export const FIXED_ABI_EXACT = new Set([
   '--gamut--res', '--gamut--cc', '--gamut--rb-o', '--gamut--rb-t', '--gamut--rb-d',
@@ -79,7 +98,6 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
   for (const [n, p] of props) {
     if (p.inh !== 'false' || !p.syn || p.syn === '*' || !p.ini) pinned.add(n);
   }
-  for (const m of whole.matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
 
   const splitTopWord = (s, sep) => {
     const out = []; let d = 0, st = 0;
@@ -148,17 +166,29 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
     for (const p of pieces(src)) {
       if (p.kind !== 'rule') continue;
       const t = p.text.trimStart();
-      if (t.startsWith('@property') || t.startsWith('@function')) continue;
+      if (t.startsWith('@property')) continue;
+      if (t.startsWith('@function')) {
+        for (const m of t.matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
+        continue;
+      }
       if (t.startsWith('@keyframes')) { for (const m of t.matchAll(/(--[\w-]+)/g)) pinned.add(m[1]); continue; }
       const o = p.text.indexOf('{'), c = p.text.lastIndexOf('}');
       if (o < 0 || c < 0) continue;
       if (t.startsWith('@')) {
+        // Queries in an at-rule can read an ancestor outside this unit.
+        for (const m of t.slice(0, t.indexOf('{')).matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
         const am = t.slice(0, t.indexOf('{')).match(/^@([a-z-]+)\s*([\s\S]*)$/i);
         const nextChain = am ? [...chain, { name: am[1].toLowerCase(), params: am[2].trim() }] : chain;
         scan(p.text.slice(o + 1, c), nextChain);
         continue;
       }
       const sel = p.text.slice(0, o), body = p.text.slice(o + 1, c);
+      // A direct if(style()) reads the current element. Only a simple part
+      // class has an unambiguous owner for register interference.
+      const subject = /^\.([\w-]+)$/.exec(sel.trim());
+      if (!subject || !Object.hasOwn(groups, subject[1])) {
+        for (const m of body.matchAll(/style\(\s*(--[\w-]+)/g)) pinned.add(m[1]);
+      }
       const hit = partRe ? new Set([...sel.matchAll(partRe)].map((m) => m[1])) : new Set();
       for (const m of body.matchAll(/(--[\w-]+)/g)) {
         const n = m[1];
@@ -325,12 +355,10 @@ export function formatBundleBanner(name) {
   const { file, what, parts: list } = BUNDLES[name];
   const from = list.flatMap((p) => FROM[p] ?? []).filter((f, i, a) => a.findIndex((g) => g[0] === f[0] && g[1] === f[1]) === i);
   const spdx = ['MIT', ...new Set(from.map(([, , id]) => id).filter(Boolean))].join(' AND ');
-  const others = Object.entries(BUNDLES).filter(([k]) => k !== name).map(([, b]) => b.file);
   return (`/*! gamutant.css ${VERSION}, ${file}: ${what} (${list.join(', ')})\n   SPDX-License-Identifier: ${spdx}\n`
     + [...new Set(from.filter(([h]) => h).map(([h]) => `   Copyright (c) ${h}\n`))].join('')
     + from.map(([, w]) => `   ${w}\n`).join('')
     + (from.length ? '   Their licences are in LICENSE-THIRD-PARTY.\n' : '')
-    + `   The other parts are in ${others.join(', ')}; ${ALL} holds every part, and parts/ each part alone.\n`
     + (name === 'core' ? `\n   Add a part's class to an element and set its custom properties (README.md lists the parts):\n\n   <div class="gamut-fit-screen"\n        style="--gamut-in: oklch(0.75 0.4 60); background: var(--gamut-out)"></div>\n` : '')).trimEnd() + ' */';
 }
 
@@ -396,29 +424,42 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
 
   const out = postcss.root();
   for (const lo of layerOrder) out.append(lo);
-  const propList = [...propsByName.values()].map((x) => x.node)
-    .sort((a, b) => {
-      const sa = a.toString(), sb = b.toString();
-      return sa.slice(sa.indexOf('{')).localeCompare(sb.slice(sb.indexOf('{'))) || sa.localeCompare(sb);
-    });
-  for (const p of propList) { p.raws.before = '\n'; out.append(p); }
-  for (const mp of mediaPropsByKey.values()) { mp.raws.before = '\n'; out.append(mp); }
-  const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
-  for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
   for (const [ln, nodes] of slotLayers) {
     const blk = postcss.atRule({ name: 'layer', params: ln, raws: { before: '\n', between: '', after: '' } });
     for (const c of nodes) blk.append(c);
     out.append(blk);
-  }
-  if (animNodes.length) {
-    const animBlk = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
-    for (const c of animNodes) animBlk.append(c);
-    out.append(animBlk);
   }
   if (mainNodes.length) {
     const mainBlk = postcss.atRule({ name: 'layer', params: 'gamutant', raws: { before: '\n', between: '', after: '' } });
     for (const c of mainNodes) mainBlk.append(c);
     out.append(mainBlk);
   }
+  if (animNodes.length) {
+    const animBlk = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
+    for (const c of animNodes) animBlk.append(c);
+    out.append(animBlk);
+  }
+  const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
+  for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
+  // Keep identical descriptors adjacent and numbered bank slots in numeric order.
+  // Conditional registrations follow these defaults in their original order.
+  const names = new Intl.Collator('en', { numeric: true });
+  const propList = [...propsByName.values()].map(({ text, node }) => ({
+    node, descriptors: text.slice(text.indexOf('{')),
+  })).sort((a, b) => {
+    if (a.descriptors < b.descriptors) return -1;
+    if (a.descriptors > b.descriptors) return 1;
+    return names.compare(a.node.params, b.node.params);
+  }).map(({ node }) => node);
+  for (const p of propList) { p.raws.before = '\n'; out.append(p); }
+  for (const mp of mediaPropsByKey.values()) { mp.raws.before = '\n'; out.append(mp); }
+  // Keep directive boundaries visible and adjacent qualified rules compact.
+  out.walk(n => {
+    if (n.type === 'rule' && n.parent?.name !== 'keyframes') n.raws.before = '';
+    if (n.type === 'atrule') {
+      const compact = n.name === 'property' || (n.name === 'media' && n.prev()?.nodes);
+      n.raws.before = compact ? '' : '\n';
+    }
+  });
   return `${banner}\n${out.toString().replace(/\n\s*\n/g, '\n').trim()}\n`;
 }

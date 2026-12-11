@@ -20,7 +20,7 @@ import { lowerClass } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
 import { evalDag, parseColor, convertColor, mixColors } from '../eval-js.mjs';
 import { ADAPT_ILLUMINANTS, BRADFORD_FWD, BRADFORD_INV, WHITE_POINTS_XYZ } from '../../adapt.mjs';
-import { MACHADO_MATRICES, NOT_FIREFOX_SUPPORTS, SEED } from '../../common.mjs';
+import { IF_SUPPORTS, MACHADO_MATRICES, NOT_FIREFOX_SUPPORTS, SEED, APPLE_SYSTEM_FONT, restoreMissingHue } from '../../common.mjs';
 import { hwTargetDispatch } from '../../hw-alu.mjs';
 import { RELIGHT_MATRICES } from '../../relight.mjs';
 import { PIPE_V2_OPS, opToken } from '../../stage-mux.mjs';
@@ -138,7 +138,11 @@ export function buildFitScreenDag({ n = 6, aim = 0.01995, forFn = false } = {}) 
     d.rel(src, 'oklab', [d.sub(1, l), d.neg(a), d.neg(b)], 1),
     { name: '--gamut--c1', reason: 'fit-n' },
   );
-  const n2 = d.rel(nCol, 'oklab', [d.div(l, INV_U), 'a', 'b'], 1);
+  const scaled = d.rel(nCol, 'oklab', [d.div(l, INV_U), 'a', 'b'], 1);
+  const n2 = forFn ? d.pin(scaled, { name: 'scaled', reason: 'fit-distance-target' }) : scaled;
+  // Eight reads share the scaled target. WebKit needs the original expression
+  // at each read to preserve sub-millipercent lightness in typed function locals.
+  if (forFn) d.meta.untypedColorWhen = new Map([[n2.id, APPLE_SYSTEM_FONT]]);
 
   const atLab = (t) => d.rel(d.mix('oklab', srcNoA, t), 'oklab', ['l', d.mul(a, al), d.mul(b, al)], 'alpha');
   const clipP = (p) => d.rel(p, tgt, [d.clamp(0, r, 1), d.clamp(0, g, 1), d.clamp(0, b, 1)], 'alpha');
@@ -640,9 +644,12 @@ export function buildAlphaDag({ forFn = false } = {}) {
   const inSafe = d.guardNoneHue(inForGuard, { preserveAlpha: true, preserveHdr: true });
   const alphaVal = d.input('--gamut-alpha-value', { kind: 'num', fallback: d.ch('alpha') });
 
-  const nativeAlpha = d.alphaFn(rawIn, alphaVal);
+  const nativeIn = forFn
+    ? d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true })
+    : d.input('--gamut--al-in', { kind: 'color', fallback: rawIn, noneSafe: false, symbolic: true });
+  const nativeAlpha = d.alphaFn(nativeIn, alphaVal);
   const webkitFallback = d.rel(inSafe, 'srgb', ['r', 'g', 'b'], alphaVal);
-  const out = d.select([{ cond: { kind: 'supports', feature: 'not-alpha' }, value: webkitFallback }], nativeAlpha);
+  const out = d.select([{ cond: { kind: 'supports', feature: 'not-native-alpha' }, value: webkitFallback }], nativeAlpha);
   d.output('--gamut-out', out);
   return d;
 }
@@ -865,6 +872,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
         },
         fnOpts: {
           fnName: '--gamut-fit-screen',
+          normalizeHue: APPLE_SYSTEM_FONT,
           args: ['--gamut-in', '--_t: var(--gamut-target, screen)'],
           fallback: 'var(--gamut-in)',
           fnDag: buildFitScreenDag({ forFn: true }),
@@ -888,6 +896,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
         },
         fnOpts: {
           fnName: '--gamut-screen-edge',
+          normalizeHue: APPLE_SYSTEM_FONT,
           args: ['--gamut-in', '--gamut-rel: 1', '--_t: var(--gamut-target, screen)'],
           fallback: 'var(--gamut-in)',
           fnDag: buildScreenEdgeDag({ forFn: true }),
@@ -930,9 +939,14 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
           selector: '.gamut-alpha',
           prefix: '--gamut--al-',
           publicRegisters: [PUBLIC_OUT],
+          extraRegisters: [{ name: '--gamut--res', syntax: '<color>', inherits: false, initial: 'transparent' }],
+          extraRules: [
+            `${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT} { .gamut-alpha { --gamut--res: var(--gamut-in); --gamut--al-in: ${restoreMissingHue('--gamut--res', 'var(--gamut-in)')}; } }`,
+          ],
         },
         fnOpts: {
           fnName: '--gamut-alpha',
+          normalizeHue: APPLE_SYSTEM_FONT,
           args: ['--gamut-in', '--gamut-alpha-value none'],
           fallback: 'var(--gamut-in)',
           fnDag: buildAlphaDag({ forFn: true }),
@@ -1122,5 +1136,6 @@ export function compileCoreBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
     byPart,
   };
 
-  return { classCss, fnByPart, pool, dags, stats };
+  const extraFns = [`@function --gamut--missing-hue(--raw, --probe <color>: var(--raw)) { result: ${restoreMissingHue('--probe', 'var(--raw)', 'var(--probe)')}; }`];
+  return { classCss, fnByPart, pool, dags, stats, extraFns };
 }

@@ -1,4 +1,4 @@
-// 3-engine oracle verification for src/modules/palette-solve.mjs (.palette-solve):
+// 3-engine oracle verification for dist/parts/palette-solve.css:
 //   1. Static budgets: br11 <= 4500 B, <= 20 <color> @property, 0 <number> @property, 0 @font-face, 0 animations, 0 @container, 0 if()
 //   2. 50 hostile 6-color palettes (25 dark #0f172a, 25 light #f8fafc): before vs after worst-pair 4-observer OkLab distance,
 //      APCA |Lc| >= 60 pass rate across all 300 repaired colors, zero collapses, and 3-engine parity (Chrome, WebKit, Firefox)
@@ -6,11 +6,12 @@
 //   4. Faithfulness: already-good palette (near-zero drift) & mild 1-pair collision (non-colliding peers stay anchored)
 //   5. Breakthrough #1: Zero-input harmonic 6-color generator (only --gamut-c1 & --gamut-bg given)
 //   6. Breakthrough #2: Locked-anchor mode (.palette-lock / --gamut-lock: 1) pins --gamut-out-1 while c2..c6 arrange around it
-//   7. Live mutation latency benchmark (--gamut-bg and --gamut-c1 live updates on ONE element, 0 resting animations)
+//   7. Live mutation check (--timing also measures latency) (--gamut-bg and --gamut-c1 live updates on ONE element, 0 resting animations)
 // Usage: node test/palette-solve-check.mjs [--engines=chrome,webkit,firefox]
 import { brotliCompressSync, constants as zlibConst } from 'node:zlib';
 import { open, pick, runEngines } from './engines.mjs';
-import { paletteSolvePart, PALETTE_ANCHORS } from '../src/modules/palette-solve.mjs';
+import { readFileSync } from 'node:fs';
+import { PALETTE_ANCHORS } from '../src/modules/palette-solve.mjs';
 import { MACHADO_MATRICES as MACHADO, evalApcaLc, srgbToLinear as decode, linearToSrgb as encode, matVec3 } from '../src/modules/common.mjs';
 const _RGB_LMS = [[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566], [0.0883024619, 0.2817188376, 0.6299787005]];
 const _LMS_LAB = [[0.2104542553, 0.793617785, -0.0040720468], [1.9779984951, -2.428592205, 0.4505937099], [0.0259040371, 0.7827717662, -0.808675766]];
@@ -29,7 +30,7 @@ function worstPair(colors) {
   return worst;
 }
 
-const css = paletteSolvePart();
+const css = readFileSync(new URL('../dist/parts/palette-solve.css', import.meta.url), 'utf8');
 const rawB = Buffer.byteLength(css);
 const br11B = brotliCompressSync(Buffer.from(css), { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 } }).length;
 const colorProps = (css.match(/syntax:\s*'<color>'/g) || []).length;
@@ -163,15 +164,29 @@ const LOCK_CASES = LOCK_BRANDS.map((brand, idx) => ({
 const styleOf = (bg, hexes, extra = '') =>
   `--gamut-bg:${bg};${hexes.map((h, i) => `--gamut-c${i + 1}:${h}`).join(';')};${extra}`;
 
+// Blue-channel readbacks from the pre-rewrite sheet at 9871aa8e7 in Chrome 159,
+// WebKit 27.2 and Firefox 162. Each pair is [inherited severity 0, explicit 1].
+// The fractional case changes its winning color if separation is rounded in alpha.
+const GAP_CASES = [
+  { id: 'gap-lock', cls: 'gamut-palette-solve gamut-palette-lock', bg: '#f4f4f4', colors: ['#6a2384', '#3b3388', '#653d6b', '#3c158f', '#481575', '#5c1d6d'],
+    sep: 0.23, slot: 6, blue: { Chrome: [0.0426441, 0.395412], WebKit: [0.042638, 0.39536], Firefox: [0.0426383, 0.39536] } },
+  { id: 'gap-audit', cls: 'gamut-palette-solve gamut-palette-audit', bg: '#f4f4f4', colors: ['#9ecacc', '#9fcada', '#aacae7', '#c1d2b2', '#93b8cd', '#9fbcc9'],
+    sep: 0, slot: 3, blue: { Chrome: [0.267424, 0.267424], WebKit: [0.267426, 0.267426], Firefox: [0.268313, 0.268313] } },
+  { id: 'gap-fractional', cls: 'gamut-palette-solve', bg: '#bc286c', colors: ['#c041aa', '#aa6887', '#935174', '#954496', '#9e4a85', '#b75092'],
+    sep: 0.008615220978390424, slot: 1, blue: { Chrome: [0.929934, 0.99859], WebKit: [0.92978, 0.998448], Firefox: [0.928437, 0.998448] } },
+];
+
 const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><body>
-  ${HOSTILE.map((p) => `<div id="${p.id}" class="palette-solve palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
-  <div id="good" class="palette-solve" style="${styleOf('#f8fafc', GOOD_HEXES)}"></div>
-  <div id="mild" class="palette-solve" style="${styleOf('#f8fafc', MILD_HEXES)}"></div>
-  ${HARMONIC_CASES.map((h) => `<div id="${h.id}" class="palette-solve" style="--gamut-bg:${h.bg};--gamut-c1:${h.c1}"></div>`).join('\n')}
-  ${LOCK_CASES.map((l) => `<div id="${l.id}" class="palette-solve palette-lock" style="${styleOf(l.bg, l.hexes)}"></div>`).join('\n')}
-  <div id="live" class="palette-solve" style="${styleOf('#f8fafc', ARCHETYPES[0])}"></div>
+  ${HOSTILE.map((p) => `<div id="${p.id}" class="gamut-palette-solve gamut-palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
+  ${GAP_CASES.map((c) => `<section><div id="${c.id}" class="${c.cls}" style="${styleOf(c.bg, c.colors, `--gamut-sep:${c.sep}`)}"></div></section>`).join('')}
+  <div id="good" class="gamut-palette-solve" style="${styleOf('#f8fafc', GOOD_HEXES)}"></div>
+  <div id="mild" class="gamut-palette-solve" style="${styleOf('#f8fafc', MILD_HEXES)}"></div>
+  ${HARMONIC_CASES.map((h) => `<div id="${h.id}" class="gamut-palette-solve" style="--gamut-bg:${h.bg};--gamut-c1:${h.c1}"></div>`).join('\n')}
+  ${LOCK_CASES.map((l) => `<div id="${l.id}" class="gamut-palette-solve gamut-palette-lock" style="${styleOf(l.bg, l.hexes)}"></div>`).join('\n')}
+  <div id="live" class="gamut-palette-solve" style="${styleOf('#f8fafc', ARCHETYPES[0])}"></div>
 </body>`;
 
+const timing = process.argv.includes('--timing');
 const engineResults = {};
 const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) => {
   const name = e[0];
@@ -180,7 +195,7 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
     await page.setContent(html, { timeout: 120000 });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-    const data = await page.evaluate(({ hostileIds, harmonicIds, lockIds }) => {
+    const data = await page.evaluate(({ hostileIds, harmonicIds, lockIds, gapCases, timing }) => {
       const readEl = (id) => {
         const el = document.getElementById(id);
         const cs = getComputedStyle(el);
@@ -196,6 +211,21 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
       const harmonic = harmonicIds.map(readEl);
       const locked = lockIds.map(readEl);
 
+      const gapSamples = gapCases.map(({ id, slot }) => {
+        const swatch = document.getElementById(id);
+        const host = swatch.parentElement;
+        const read = () => getComputedStyle(swatch).getPropertyValue(`--gamut-out-${slot}`);
+        const initial = read();
+        host.style.setProperty('--gamut-severity', '0');
+        const inherited = read();
+        swatch.style.setProperty('--gamut-severity', '1');
+        const local = read();
+        swatch.style.removeProperty('--gamut-severity');
+        const unshadowed = read();
+        host.style.removeProperty('--gamut-severity');
+        return [initial, inherited, local, unshadowed, read()];
+      });
+
       // Resting animations check
       const restAnims = document.getAnimations().length;
 
@@ -208,28 +238,39 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
       live.style.setProperty('--gamut-c1', '#111827');
       const afterC1 = readEl('live');
 
-      const bgs = ['#0f172a', '#f8fafc'];
-      const c1s = ['#dc2626', '#2563eb', '#16a34a', '#eab308'];
-      const ITERS = 20;
-      const t0 = performance.now();
-      let sink = 0;
-      for (let it = 0; it < ITERS; it++) {
-        live.style.setProperty('--gamut-bg', bgs[it & 1]);
-        live.style.setProperty('--gamut-c1', c1s[it & 3]);
-        const cs = getComputedStyle(live);
-        for (let k = 1; k <= 6; k++) sink += cs.getPropertyValue(`--gamut-out-${k}`).length;
-        sink += cs.getPropertyValue('--gamut-palette-audit').length;
+      let mutMs = null, sink = 0;
+      if (timing) {
+        const bgs = ['#0f172a', '#f8fafc'];
+        const c1s = ['#dc2626', '#2563eb', '#16a34a', '#eab308'];
+        const ITERS = 20;
+        const t0 = performance.now();
+        for (let it = 0; it < ITERS; it++) {
+          live.style.setProperty('--gamut-bg', bgs[it & 1]);
+          live.style.setProperty('--gamut-c1', c1s[it & 3]);
+          const cs = getComputedStyle(live);
+          for (let k = 1; k <= 6; k++) sink += cs.getPropertyValue(`--gamut-out-${k}`).length;
+          sink += cs.getPropertyValue('--gamut-palette-audit').length;
+        }
+        mutMs = (performance.now() - t0) / ITERS;
       }
-      const mutMs = (performance.now() - t0) / ITERS;
 
-      return { hostile, good, mild, harmonic, locked, restAnims, beforeMut, afterDark, afterC1, mutMs, sink };
+      return { hostile, good, mild, harmonic, locked, gapSamples, restAnims, beforeMut, afterDark, afterC1, mutMs, sink };
     }, {
+      timing,
+      gapCases: GAP_CASES.map(({ id, slot }) => ({ id, slot })),
       hostileIds: HOSTILE.map((p) => p.id),
       harmonicIds: HARMONIC_CASES.map((h) => h.id),
       lockIds: LOCK_CASES.map((l) => l.id),
     });
 
     engineResults[name] = data;
+
+    for (const [i, c] of GAP_CASES.entries()) {
+      const [zero, full] = c.blue[name];
+      const expected = [full, zero, full, zero, full];
+      const error = Math.max(...data.gapSamples[i].map((v, j) => Math.abs(parseColorLin(v)[2] - expected[j])));
+      ok(error < 1e-4, `${name} ${c.id} live severity inheritance and reset, max blue error ${error.toExponential(2)}`);
+    }
 
     // Evaluate 50 hostile palettes
     let beforeSum = 0, afterSum = 0, darkSum = 0, lightSum = 0;
@@ -306,7 +347,7 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
     ok(lkMaxC1Drift < 0.002 && lkMinSep >= 0.08 && lkApcaRest === 30,
       `${name} locked-anchor mode (6 brands): c1 maxDrift=${lkMaxC1Drift.toFixed(5)}, worst min4Sep=${lkMinSep.toFixed(4)}, c2..c6 APCA ${lkApcaRest}/30`);
     ok(data.restAnims === 0 && darkMutApca === 6 && darkMutSep >= 0.10,
-      `${name} live mutation & 0-anim: restAnims=${data.restAnims}, dark-switch APCA ${darkMutApca}/6 (min4Sep ${darkMutSep.toFixed(4)}), latency ${data.mutMs.toFixed(2)} ms/solve`);
+      `${name} live mutation & 0-anim: restAnims=${data.restAnims}, dark-switch APCA ${darkMutApca}/6 (min4Sep ${darkMutSep.toFixed(4)})${timing ? `, latency ${data.mutMs.toFixed(2)} ms/solve` : ''}`);
   } finally {
     await browser.close();
   }

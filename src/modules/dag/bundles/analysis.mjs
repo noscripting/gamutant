@@ -15,6 +15,7 @@
 
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { Dag } from '../ir.mjs';
+import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
@@ -237,15 +238,14 @@ export function buildCiede2000FitDag() {
   const yC = d.div(d.mul(2, d.sub('a', d.mul(2, 'b'))), scE);
   const lm50 = d.sub('l', 50);
   const yH = d.mul(0.08, d.sqrt(d.max(0, d.mul('b', amb))), lm50);
-  const yH2 = d.mul(0.0064, 'b', amb, lm50, lm50);
   const hRt = d.sub(1, 'alpha');
   const dyC = d.div(d.add(1, d.mul(0.09, 'b')), d.mul(scE, scE));
-  const kC = d.sub(d.div(0.25, amb), d.div(0.0075, d.add(1, d.mul(0.015, aPos))));
-  const gC2 = d.add(
-    d.mul(d.sub(yC, d.mul(hRt, yH)), dyC),
-    d.mul(d.sub(yH2, d.mul(hRt, yC, yH)), kC),
-  );
-  const uA = d.mul(d.sub(yH, d.mul(hRt, yC)), d.sqrt(d.max(0, d.div('b', amb))));
+  // Factor the hue derivative out of the chroma derivative. Lab a and b
+  // carry the two signed terms. L = 50 + 50 * coefficient lies in [0, 100]:
+  // b >= 0 and amb = max(1e-4, a - b), so the multiplier on lm50 is in [-1, 1].
+  const gradBase = d.mul(d.sub(yC, d.mul(hRt, yH)), dyC);
+  const gradHue = d.sub(d.mul(0.08, 'b', lm50), d.mul(hRt, yC, d.sqrt(d.max(0, d.div('b', amb)))));
+  const gradMix = d.add(50, d.mul(lm50, d.sub(1, d.div(d.mul(0.03, amb), d.add(1, d.mul(0.015, aPos))))));
 
   // Single Source Barrier Register p1 (evaluates inSafe ONCE across the entire ciede2000-fit DAG!)
   const sg0Lab = d.rel(
@@ -337,26 +337,25 @@ export function buildCiede2000FitDag() {
   );
   const shOf = (mh) => d.rel(mh, 'lch', [d.add(50, d.div(d.mul(50, d.sin(dh2)), shC)), d.mul(0.1, 'c'), 0], rtAl);
 
+  // The final gradient and line search share this chroma residual. Storing
+  // it as a CSS color shifts Firefox's P3 magenta fit by more than 0.5/255.
+  const chromaResidual = mh => d.lockF64(d.mix('lab', shOf(mh), sC1a), 'c2k-chroma-residual');
   const evalGrad = (eExpr) => {
     const aL = d.rel(d.mix('lab', d.rel(eExpr, 'lab', ['l', null, null], 1), sL1), 'lab', [gLCh, null, null], 1);
     const p2 = p2Of(eExpr);
     const mhRaw = d.mix('lch', p2, p1N, { hue: 'shorter' });
     const mh = d.mix('lch', d.rel(mhRaw, 'lch', [null, 'c', 'h'], 1), sH1a);
-    const wRaw = d.rel(d.mix('lab', shOf(mh), sC1a), 'lab', [d.clamp(0, d.add(50, d.mul(0.25, gC2)), 100), uA, null], 1);
+    const partials = d.rel(chromaResidual(mh), 'lab', [gradMix, gradBase, gradHue], 1);
+    const chromaStep = d.add(50, d.mul(0.25, 'a'), d.mul(0.005, d.sub('l', 50), 'b'));
+    const wRaw = d.rel(partials, 'lab', [d.clamp(0, chromaStep, 100), 'b', null], 1);
     const h2b = d.rel(d.rel(mhRaw, 'lch', [50, d.div(100, shC), 90], 1), 'lab', [null, null, 'b'], 1);
     const tA = d.rel(d.mix('lab', wRaw, h2b), 'lab', [null, d.mul(4, d.sub('l', 50)), d.mul(0.01, 'a', 'b')], null);
     const h2 = d.rel(d.rel(p2, 'lch', [d.mul(0.25, 'h'), 0, 0], 1), 'lab', ['l', null, null], null);
-    const ang = d.mul(PI45, 'l');
-    const gCH = d.rel(
-      d.mix('lab', d.mix('lab', tA, h2), sg0),
-      'lab',
-      [
-        null,
-        d.mul(0.5, 'alpha', d.sub(d.mul('a', d.cos(ang)), d.mul('b', d.sin(ang)))),
-        d.mul(0.25, d.add(d.mul('a', d.sin(ang)), d.mul('b', d.cos(ang)))),
-      ],
-      1,
-    );
+
+    // Adding that hue in LCh rotates the two opponent axes together.
+    const direction = d.mix('lab', d.mix('lab', tA, h2), sg0);
+    const turned = d.rel(direction, 'lch', ['l', 'c', d.add('h', d.mul(4, 'l'))], 'alpha');
+    const gCH = d.rel(turned, 'lab', [null, d.mul(0.5, 'alpha', 'a'), d.mul(0.25, 'b')], 1);
     return { expr: d.mix('lab', aL, gCH), mh };
   };
 
@@ -364,7 +363,7 @@ export function buildCiede2000FitDag() {
     const aL = d.rel(d.mix('lab', d.rel(eExpr, 'lab', ['l', null, null], 1), sL1), 'lab', [wLCh, null, null], 1);
     const mh = mhReuse ?? mhOf(p2Of(eExpr));
     const wCH = d.rel(
-      d.mix('lab', shOf(mh), sC1a),
+      chromaResidual(mh),
       'lab',
       [null, d.mul(0.25, d.sub(yC, d.mul(hRt, yH))), d.mul(0.25, d.sqrt(d.max(1e-6, d.sub(1, d.mul(hRt, hRt)))), yH)],
       1,
@@ -485,12 +484,11 @@ export function buildCam16FitDag() {
       d.log(d.add(1, d.mul(d.num(kM, 5), d.pow(d.max(1e-12, d.div(d.mul(d.num(kT, 5), mEhRd), d.max(1e-9, 'alpha'))), d.num(0.9, 2)), d.sqrt(d.max(0, 'x'))))),
       d.num(0.0228, 4),
     );
-    const u2a = d.rel(u1, 'xyz-d65', [
-      d.div(d.mul(170, 'x'), d.add(1, d.mul(0.7, d.max(0, 'x')))),
-      mMp,
-      d.div('y', mRd),
-    ], d.add(0.5, d.mul(0.5, d.div('z', mRd))));
-    return d.rel(u2a, 'xyz-d65', ['x', d.mul('y', 'z'), d.mul('y', d.sub(d.mul(2, 'alpha'), 1))], 1);
+    // J' stays below 170 / 0.7. Carry J' / 255 in alpha so both
+    // opponent axes can share one radial scale in XYZ.
+    const lightness = d.div('x', d.add(1.5, d.mul(1.05, d.max(0, 'x'))));
+    const radial = d.rel(u1, 'xyz-d65', [d.div(mMp, mRd), 'y', 'z'], lightness);
+    return d.rel(radial, 'xyz-d65', [d.mul('alpha', 255), d.mul('x', 'y'), d.mul('x', 'z')], 1);
   };
 
   const h0 = 0.135, fdH = 0.002, g1 = 0.95, g2 = 1.0, alphaMax = 2.0;
@@ -571,7 +569,7 @@ export function buildPaintUnmixDag() {
   const RGB = ['r', 'g', 'b'];
 
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: '#7e3e80', noneSafe: false, symbolic: true });
-  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: false, preserveHdr: false });
+  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
   const p1 = d.input('--gamut-1', { kind: 'color', defaultVal: '#1c3cbe', noneSafe: true, symbolic: false });
   const p2 = d.input('--gamut-2', { kind: 'color', defaultVal: '#f5dc20', noneSafe: true, symbolic: false });
   const p3 = d.input('--gamut-3', { kind: 'color', defaultVal: '#d62d84', noneSafe: true, symbolic: false });
@@ -848,7 +846,7 @@ const ALPHA_P = 2 ** 19 - 1; // 524,287 (19 bits over [0, 1], worst rounding < 1
 export function buildColorExtractDag() {
   const d = new Dag('color-extract');
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'red', noneSafe: false, symbolic: true });
-  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: false, preserveHdr: true });
+  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
 
   // 8-bit sRGB detector (pre-scaled by 1e-4 into sRGB linear toe <= 0.0255 < 0.04045; s8 flag in alpha)
   const errOf = (c) => d.abs(d.sub(d.mul(c, 255), d.round(d.mul(c, 255))));
@@ -912,11 +910,12 @@ function buildColorExtractReadbackRules() {
   const mulDiv = (rows, v) => rows.map(([r, d]) => `((${r.flatMap((m, i) => (m === 0 ? [] : [m === 1 ? v[i] : `${m} * ${v[i]}`])).join(' + ').replace(/\+ -/g, '- ')}) / ${d})`);
 
   const containerRules = [], bitResets = [], readNoIf = [], readIf = [];
+  // Subtract u - 1 so the first integer with this bit set yields opaque alpha.
   const bitCond = (src, kw, j, isMsb) => {
     const u = 2 ** j;
     const bit = j === 0 ? `mod(${kw}, 2)`
-      : isMsb ? `calc(1 + ${kw} - ${u})`
-        : `calc(1 + mod(${kw}, ${u * 2}) - ${u})`;
+      : isMsb ? `calc(${kw} - ${u - 1})`
+        : `calc(mod(${kw}, ${u * 2}) - ${u - 1})`;
     const qSrc = src === '--gamut--cx-p1' ? '--gamut--cx-q1' : '--gamut--cx-q2';
     return `style(${src}:color(from var(${qSrc}) / ${bit}))`;
   };
@@ -1384,7 +1383,8 @@ export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {
     const entry = dags.get(part);
     const { dag, scheduleOpts, clsOpts, fnOpts } = entry;
 
-    const sched = scheduleDag(dag, scheduleOpts);
+    const sched = scheduleDag(dag, ['ciede2000-fit', 'cam16-fit'].includes(part)
+      ? { ...scheduleOpts, bankSlots: sharedBankSlots('o', clsOpts.extraRegisters) } : scheduleOpts);
     const clsOut = lowerClass(dag, sched, clsOpts);
     let partCss = BANK_O_PARTS.has(part) ? poolBankORegisters(clsOut.css, clsOut.registers) : clsOut.css;
     if (GMA_PARTS.has(part)) {

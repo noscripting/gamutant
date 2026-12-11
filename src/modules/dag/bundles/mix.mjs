@@ -1,7 +1,7 @@
 // Typed Color-Math DAG Port of the `mix` Bundle (`modules/dag/bundles/mix.mjs`).
 //
 // Ports all 6 parts of `BUNDLES.mix` onto `Dag` + `scheduleDag` + `lowerClass` + `lowerFn`:
-//   1. `fit-gradient`      — 9-stop OKLCH mapped gradient, 4-step V-bisect [0.2, 0.1, 0.05, 0.025],
+//   1. `fit-gradient`      — 9-stop OKLCH mapped gradient, 3-step V-bisect [0.2, 0.1, 0.05],
 //                            single-level 3-per-register `zb0..zb2` packing (`symTok <= 56,000`),
 //                            all 5 gamuts, all 4 hue modes, `.gradient-ease`, `--gamut-fit-gradient()`.
 //   2. `color-mix`         — 6-color CSS Color 5 `color-mix()` with exact 0%+0% -> 50% `share(k)`,
@@ -21,11 +21,12 @@
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import paintData from '../../../paint.json' with { type: 'json' };
 import {
-  FN_SUPPORTS, IF_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS,
+  CHROME_FN_SUPPORTS, FN_SUPPORTS, IF_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS, SEED,
 } from '../../common.mjs';
-import { gamutTransformDecls } from '../../active-set-gma.mjs';
+import { gamutSpace, gamutTransformDecls } from '../../active-set-gma.mjs';
 import { ALL_GMA_TARGETS } from '../../direct-3d-gma.mjs';
 import { Dag } from '../ir.mjs';
+import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
@@ -717,10 +718,10 @@ function buildLayersModifierRules() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. `fit-gradient` (9-stop OKLCH mapped gradient, 4-step V-bisect + zb0..zb2)
+// 4. `fit-gradient` (9-stop OKLCH mapped gradient, 3-step V-bisect + zb0..zb2)
 // ---------------------------------------------------------------------------
 
-export function buildFitGradientDag({ forFn = false } = {}) {
+export function buildFitGradientDag({ forFn = false, forClass = false } = {}) {
   const d = new Dag('fit-gradient');
   const fromIn = d.input('--gamut-gradient-from', { kind: 'color', defaultVal: 'black', symbolic: true });
   const toIn = d.input('--gamut-gradient-to', { kind: 'color', defaultVal: 'white', symbolic: true });
@@ -743,7 +744,7 @@ export function buildFitGradientDag({ forFn = false } = {}) {
   // tokens!) to decode the 2-bit method `(b_pos, b_neg)`, then combines with ONE read of `(fromIn, toIn)`
   // via `dWrap = 180 - mod(180 - (h2 - h1), 360)` to pack the exact ±360° arc shift into `gdPin`'s alpha.
   let gdPin = null;
-  if (!forFn) {
+  if (forClass) {
     const c0 = d.color('oklch', [0.5, 0.1, 0], 1);
     const c1 = d.color('oklch', [0.5, 0.1, 120], 1);
     const probePair = (kw) => {
@@ -806,7 +807,7 @@ export function buildFitGradientDag({ forFn = false } = {}) {
       const vPinned = d.pin(lab, { name: `--gamut--fg-v${k}`, reason: 'fg-stop-src' });
       return d.rel(vPinned, 'oklab', ['l', 'a', 'b'], null);
     }
-    if (forFn) {
+    if (!forClass) {
       const rawS = d.select([
         { cond: { kind: 'style', prop: '--gamut-gradient-hue', value: 'longer' }, value: d.mix('oklch', a, b, { pB: q, hue: 'longer' }) },
         { cond: { kind: 'style', prop: '--gamut-gradient-hue', value: 'longer hue' }, value: d.mix('oklch', a, b, { pB: q, hue: 'longer' }) },
@@ -833,13 +834,13 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     return d.rel(vPinned, 'oklab', ['l', 'a', 'b'], null);
   };
 
-  // Zero-matrix ray-cube seed T_HYB + 4-step V-bisect [0.2, 0.1, 0.05, 0.025]
+  // Zero-matrix ray-cube seed T_HYB + 3-step V-bisect [0.2, 0.1, 0.05]
   const tHyb = d.min(
     d.clamp(0.5, d.add(0.5, d.sign(d.sub(d.min('r', 'g', 'b'), 1e-6))), 1),
     d.div(d.sub(1, 'alpha'), d.max(1e-9, d.sub(d.max('r', 'g', 'b'), 'alpha'))),
     d.div('alpha', d.max(1e-9, d.sub('alpha', d.min('r', 'g', 'b')))),
   );
-  const okExpr = d.sign(d.sub(d.min('r', 'g', 'b', d.sub(1, 'r'), d.sub(1, 'g'), d.sub(1, 'b')), 1e-6));
+  const okExpr = d.sign(d.sub(d.min('r', 'g', 'b', d.sub(1, d.max('r', 'g', 'b'))), 1e-6));
   const el2 = d.hypot(
     d.sub(d.mul(512, 'alpha', 'l'), 1),
     d.mul(d.sub(d.mul(4, 'alpha'), 2), 'alpha', 'a'),
@@ -849,23 +850,25 @@ export function buildFitGradientDag({ forFn = false } = {}) {
   const srcs = [];
   const curs = [];
   const qs = [];
-  const V_STEPS = [0.2, 0.1, 0.05, 0.025];
+  const V_STEPS = [0.2, 0.1, 0.05];
 
   // Missing-alpha `vSrc` preserves full 1/255 alpha resolution in Firefox when mixed with `oklab(0 0 0 / t)`.
+  // The zero-weight black contributes the missing alpha before interpolation.
+  // Keeping all of the source lightness and chroma avoids doubling each lane.
   const atLabOf = (vSrc) => (tCol) => d.rel(
-    d.mix('oklab', vSrc, tCol),
+    d.mix('oklab', vSrc, tCol, forClass ? { pA: 1, pB: 0 } : {}),
     'oklab',
-    [d.mul(2, 'l'), d.mul(2, 'alpha', 'a'), d.mul(2, 'alpha', 'b')],
+    forClass ? ['l', d.mul('alpha', 'a'), d.mul('alpha', 'b')]
+      : [d.mul(2, 'l'), d.mul(2, 'alpha', 'a'), d.mul(2, 'alpha', 'b')],
     'alpha',
   );
 
   for (let k = 0; k < GRAD_STOPS; k++) {
-    // `--gamut--q0..q8` are registered `<number>` `@property` with initial-value `k / 8`, so class mode
-    // needs zero `, 0.125` fallback literals (matching 0.1.5); `@function` mode folds constant `k / 8` directly!
+    // The position is k/8 by default. The easing modifier supplies its sampled number.
     const qVal = k / (GRAD_STOPS - 1);
     const q = forFn
       ? d.num(qVal, 6)
-      : d.raw(`var(--gamut--q${k})`, {
+      : d.raw(`var(--gamut--${forClass ? 'fg-pos' : 'q'}${k})`, {
           kind: 'num',
           range: [0, 1],
           jsEval: (env) => Number(env?.inputs?.[`--gamut--q${k}`] ?? qVal),
@@ -882,13 +885,17 @@ export function buildFitGradientDag({ forFn = false } = {}) {
   }
 
   const testLabOf = (vSrc) => {
+    // The shortest probe radius is .002. A color read through the easing
+    // register crosses the CSS type boundary, so retain that bound here.
+    const denL = forClass ? d.max(0.512, d.mul(256, 'alpha')) : d.mul(256, 'alpha');
+    const denAB = forClass ? d.max(4e-6, d.mul('alpha', 'alpha')) : d.mul('alpha', 'alpha');
     const nExpr = d.rel(vSrc, 'oklab', [d.div(d.sub(1, 'l'), 256), d.neg('a'), d.neg('b')], 1);
     return (p) => d.mix(
       'oklab',
       d.rel(
         d.rel(p, tgt, [d.clamp(0, 'r', 1), d.clamp(0, 'g', 1), d.clamp(0, 'b', 1)], 'alpha'),
         'oklab',
-        [d.div('l', d.mul(256, 'alpha')), d.div('a', d.mul('alpha', 'alpha')), d.div('b', d.mul('alpha', 'alpha'))],
+        [d.div('l', denL), d.div('a', denAB), d.div('b', denAB)],
         'alpha',
       ),
       nExpr,
@@ -920,8 +927,17 @@ export function buildFitGradientDag({ forFn = false } = {}) {
     const bn = d.rel(tbMix, 'oklab', ['alpha', t1Expr, null], 1);
     const e1 = testLab(atLab0(d.rel(tbMix, 'oklab', [0, 0, 0], t1Expr)));
     const s1 = d.mix('oklab', bn, d.rel(e1, 'oklab', [null, null, elHalf], 1));
-    const p2 = d.rel(s1, 'oklab', [null, 'b', d.sub(t2Expr, 'a')], t2Expr);
-    const q2 = d.rel(s1, 'oklab', [0, 0, 0], t2Expr);
+    let p2 = d.rel(s1, 'oklab', [null, 'b', d.sub(t2Expr, 'a')], t2Expr);
+    let q2 = d.rel(s1, 'oklab', [0, 0, 0], t2Expr);
+    if (forClass) {
+      // Keep t2 in L as well as reconstructing alpha at the consumer. A
+      // registered alpha alone loses enough precision to move a gradient stop.
+      const packed = d.rel(s1, 'oklab', [t2Expr, 'b', d.sub(t2Expr, 'a')], 1);
+      d.output(`--gamut--fg-probe${k}`, packed);
+      const saved = d.input(`--gamut--fg-val${k}`, { kind: 'color', noneSafe: true });
+      p2 = d.rel(saved, 'oklab', [null, 'a', 'b'], 'l');
+      q2 = d.rel(saved, 'oklab', [0, 0, 0], 'l');
+    }
     const e2 = d.rel(testLab(atLab0(q2)), 'oklab', [elHalf, null, null], null);
     const tf = d.rel(
       d.mix('oklab', p2, e2),
@@ -964,7 +980,11 @@ function buildFitGradientExtraRules() {
     .join(' or ');
   const nativeEase = ks.map((k) => `color-mix(var(--gamut--fg-na, 0) calc(100% * var(--gamut--q${k})))`).join(', ');
   return [
-    `${FN_SUPPORTS} { :root { --gamut--gradient-native-srgb: 1; --gamut--gradient-native-display-p3: 1; } }`,
+    // In the default class the nine easing registers hold the second probe.
+    // Easing supplies a number to each register and reads the same probe inline.
+    `.fit-gradient { ${ks.map(k => `--gamut--fg-pos${k}: ${k / (GRAD_STOPS - 1)}; --gamut--fg-val${k}: var(--gamut--q${k}); --gamut--q${k}: var(--gamut--fg-probe${k});`).join(' ')} }`,
+    `.fit-gradient.gradient-ease { ${ks.map(k => `--gamut--fg-pos${k}: var(--gamut--q${k}); --gamut--fg-val${k}: var(--gamut--fg-probe${k}); --gamut--q${k}: ${k / (GRAD_STOPS - 1)};`).join(' ')} }`,
+    `${CHROME_FN_SUPPORTS} { :root { --gamut--gradient-native-srgb: 1; --gamut--gradient-native-display-p3: 1; } }`,
     `@supports (-moz-orient: inline) { :root { --gamut--gradient-native-display-p3: 1; } }`,
     `.fit-gradient { --gamut--fg-tgt: var(${spaceInput}, var(--gamut-target, var(--gamut--fg-scr, srgb))); --gamut-gradient-space: var(--gamut--fg-tgt); }`,
     `@media (color-gamut: p3) { .fit-gradient { --gamut--fg-scr: display-p3; } }`,
@@ -1036,14 +1056,13 @@ function cam16HueDegJs(env) {
 }
 
 // Shared Material 3 NJ=1 CAM16/HCT solver DAG kernel — used identically by `palette-step` and `hct`!
-function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
+function addHctKernel(d, { s2, tone, yellow, ONE_RAD, palette = false, sharedTargets = true, matrixChannels = false }) {
   const lin = (cs, vars, sf = 5) => d.add(...cs.map((c, i) => d.mul(d.num(c, sf), typeof vars[i] === 'string' ? d.ch(vars[i]) : vars[i])));
 
-  // Optional 5-gamut linear RGB matrix inputs (--gamut--gt-i00..i22, default sRGB identity I);
-  // inverse `gtOt` is derived algebraically from `gtIn` (exact 3x3 adjugate/det, matching 0.1.5)
-  // so the 4 `@container style(--gamut-target: ...)` rules emit ONLY sparse forward entries (29 vs 72 floats!).
+  // The numeric DAG accepts a forward matrix and derives its inverse. Class CSS
+  // selects precomputed channel formulas for both directions in the target rule.
   const gtMat = (tag) => [0, 1, 2].map((r) => [0, 1, 2].map((c) => d.input(`--gamut--gt-${tag}${r}${c}`, { kind: 'num', defaultVal: r === c ? 1 : 0 })));
-  const gtIn = sharedTargets ? gtMat('i') : null;
+  const gtIn = sharedTargets && !matrixChannels ? gtMat('i') : null;
   let gtOt = null;
   let gtDet = null;
   if (gtIn) {
@@ -1065,8 +1084,16 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
       }), alpha)
     : src);
 
+  const matrix = (src, dir, alpha) => {
+    if (matrixChannels) {
+      const lanes = ['r', 'g', 'b'].map((c) => d.input(`--gamut--gt-${dir}${c}`, { kind: 'num' }));
+      return d.rel(src, 'srgb-linear', lanes, alpha);
+    }
+    return dir === 'i' ? applyGt(src, gtIn, alpha) : applyGt(src, gtOt, alpha, gtDet);
+  };
   const yt = d.mul(d.clamp(0, d.sub(1, d.mul(d.abs(d.sub(tone, 99)), 1e6)), 1), yellow);
-  const te = d.sub(tone, yt);
+  const adjustedTone = d.sub(tone, yt);
+  const te = matrixChannels ? d.pin(adjustedTone, { name: MIX_NUM_BANK[5], reason: 'hct-adjusted-tone' }) : adjustedTone;
   const above = d.clamp(0, d.sign(d.sub(te, 8)), 1);
   const te16 = d.add(te, 16);
   const Y = d.pin(d.add(d.div(d.mul(above, te16, te16, te16), 1560896), d.mul(d.sub(1, above), te, d.num(27 / 24389, 5))), { name: MIX_NUM_BANK[4], reason: 'hct-luma-y' });
@@ -1097,14 +1124,14 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
   const pLin = d.mat3(pi, LIN_S.map((r) => r.map((v) => v / 100)), { space: 'srgb-linear', alpha: 1, minSf: 5 });
   const wYExpr = d.clamp(0, d.sign(d.sub(d.div(Y, 100), d.abs(d.sub(lin(K_S, ['r', 'g', 'b'], 5), Y)))), 1);
   const pSrgb = d.rel(pLin, 'srgb-linear', ['r', 'g', 'b'], wYExpr);
-  const pDest = applyGt(pSrgb, gtIn, 'alpha');
+  const pDest = matrix(pSrgb, 'i', 'alpha');
   const wExpr = d.mul('alpha', d.clamp(0, d.sign(d.add(d.min('r', 'g', 'b'), 0.00001)), 1), d.clamp(0, d.sign(d.sub(1.0001, d.max('r', 'g', 'b'))), 1));
   const ec1 = d.pin(d.rel(pDest, 'srgb-linear', ['r', 'g', 'b'], wExpr), { name: MIX_COLOR_BANK[1], reason: 'hct-interior' });
 
-  // 5-step 1-eval-per-step Secant tonal boundary solver (with Firefox sign(0) guard in denominator!)
-  const dcsOf = (cs) => applyGt(
+  // Secant tonal boundary solver. The Fourier seed needs four hue evaluations.
+  const dcsOf = (cs) => matrix(
     d.rel(cs, 'srgb-linear', [0, 1, 2].map((i) => d.add(d.mul(d.num(U_S[i], 4), 'r'), d.mul(d.num(V_S[i], 4), 'g'))), 'alpha'),
-    gtIn,
+    'i',
     'alpha',
   );
   const muOf = (ds) => d.rel(ds, 'srgb-linear', [null, null, d.div(1, d.max(1e-30, d.mul(d.max('r', 'g', 'b'), iy1), d.mul(-1, d.min('r', 'g', 'b'), iy0)))], null);
@@ -1121,18 +1148,40 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
     return d.rel(dm, 'srgb-linear', [d.mul(2, d.sub(d.mod(d.add(d.sub('r', 'g'), d.num(3 * Math.PI, 6)), d.num(2 * Math.PI, 6)), d.num(Math.PI, 6))), 0, 0], 1);
   };
 
-  const srgbOnly = sharedTargets ? d.sub(1, d.sign(d.abs(d.sub(gtIn[0][0], 1)))) : d.num(1);
+  const srgbOnly = matrixChannels
+    ? d.input('--gamut--gt-srgb', { kind: 'num' })
+    : (sharedTargets ? d.sub(1, d.sign(d.abs(d.sub(gtIn[0][0], 1)))) : d.num(1));
   const sm = d.mul(srgbOnly, d.clamp(0, d.sign(d.sub(te, 98.5)), 1), d.pos(d.sub(1.91, d.abs(d.sub('b', 0.077)))));
+  let seedAngle;
+  if (palette) {
+    // The sRGB palette seed uses the three-harmonic fit from 4eeefb6de.
+    // HCT also accepts wide targets and keeps its fifth hue evaluation.
+    const toneFraction = d.mul(te, 0.01);
+    const coefficient = (offset, slope) => d.add(offset, d.mul(slope, toneFraction));
+    seedAngle = d.add(
+      'b', coefficient(-0.052989, 0.072503),
+      d.mul(coefficient(-0.15335, 0.14207), d.cos('b')),
+      d.mul(coefficient(-0.14311, 0.032856), d.sin('b')),
+      d.mul(coefficient(0.0062956, 0.0054667), d.cos(d.mul(2, 'b'))),
+      d.mul(coefficient(-0.016013, -0.010488), d.sin(d.mul(2, 'b'))),
+      d.mul(coefficient(0.13369, -0.084972), d.cos(d.mul(3, 'b'))),
+      d.mul(coefficient(0.066799, -0.029698), d.sin(d.mul(3, 'b'))),
+    );
+  } else {
+    seedAngle = d.sub('b', d.mul(0.24, d.sin(d.add('b', 0.75))));
+  }
   const p0Col = d.pin(
     d.rel(
       s2,
       'srgb-linear',
-      [0, 0, d.add(d.mul(d.sub(1, sm), d.sub('b', d.mul(0.24, d.sin(d.add('b', 0.75))))), d.mul(sm, d.add(-0.5166, d.mul(-0.434, d.clamp(0, d.div(d.sub(-1.297, 'b'), 0.536), 1)), d.num(32 * Math.PI, 6))))],
+      [0, 0, d.add(d.mul(d.sub(1, sm), seedAngle), d.mul(sm, d.add(-0.5166, d.mul(-0.434, d.clamp(0, d.div(d.sub(-1.297, 'b'), 0.536), 1)), d.num(32 * Math.PI, 6))))],
       1,
     ),
     { name: MIX_COLOR_BANK[7], reason: 'secant-p0' },
   );
   const e0Col = edgeErr(p0Col);
+  // Align the last three secant updates in the two class register layouts.
+  const firstUpdate = palette ? 2 : 1;
   let st = d.pin(
     d.rel(
       d.mix('srgb-linear', d.rel(p0Col, 'srgb-linear', [d.mul(2, 'b'), 0, 0], 1), d.rel(e0Col, 'srgb-linear', [0, 'r', 0], 1)),
@@ -1140,12 +1189,12 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
       ['r', 'g', d.sub('r', d.mul(0.65, d.pos(d.sub(50, 'r')), 'g'))],
       1,
     ),
-    { name: MIX_COLOR_BANK[2], reason: 'secant-0' },
+    { name: MIX_COLOR_BANK[1 + firstUpdate], reason: 'secant-0' },
   );
 
   // Firefox sign(0) guard: (2 * max(0, sign(r - g)) - 1) is strictly +-1 (never 0 at r == g)!
   const dcDenom = d.mul(d.sub(d.mul(2, d.pos(d.sub('r', 'g'))), 1), d.max(1e-7, d.abs(d.sub('r', 'g'))));
-  for (let k = 1; k <= 4; k++) {
+  for (let k = firstUpdate; k <= 4; k++) {
     const dMix = d.mix('srgb-linear', edgeErr(st), d.rel(st, 'srgb-linear', [0, d.mul(2, 'g'), d.mul(2, d.sub('b', 'r'))], 1));
     const dc = d.rel(dMix, 'srgb-linear', [0, d.mul(2, 'r'), d.mul(2, d.clamp(-0.8, d.div(d.mul('r', 'b'), dcDenom), 0.8))], 1);
     const updMix = d.mix('srgb-linear', d.rel(st, 'srgb-linear', [d.mul(2, 'b'), 0, 0], 1), dc);
@@ -1172,11 +1221,11 @@ function addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets = true }) {
     'alpha',
   );
   const destClamped = d.rel(d.mix('srgb-linear', ec1, edge), 'srgb-linear', [d.clamp(0, 'r', 1), d.clamp(0, 'g', 1), d.clamp(0, 'b', 1)], 1);
-  const clamped = applyGt(destClamped, gtOt, 1, gtDet);
+  const clamped = matrix(destClamped, 'o', 1);
   return d.mix('srgb', clamped, d.color('srgb', [1, 1, 1], 1), { pB: d.mul(yt, 0.5) });
 }
 
-export function buildPaletteStepDag({ forFn = false } = {}) {
+export function buildPaletteStepDag({ forFn = false, matrixChannels = false } = {}) {
   const d = new Dag('palette-step');
   const ONE_RAD = d.raw('1rad', { kind: 'kw', range: [1, 1], jsEval: () => 1 });
 
@@ -1196,7 +1245,13 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
   );
 
   // `sibling-index()` gated behind `if()` (`supports: 'if'` select; `sibNode` has fanOut=2 across both branches!).
-  const sibNode = d.raw('calc((sibling-index() - 1) / max(1, sibling-count() - 1))', {
+  // WebKit 27.2 can reuse one function result across identical siblings.
+  // random(1,1) keeps the denominator floor exactly one and binds it to the
+  // calling element. Only the implicit function position needs this guard.
+  const span = forFn
+    ? 'max(if(supports(opacity:random(1,1)):random(1,1);else:1),sibling-count() - 1)'
+    : 'max(1, sibling-count() - 1)';
+  const sibNode = d.raw(`calc((sibling-index() - 1) / ${span})`, {
     kind: 'kw',
     range: [0, 1],
     jsEval: (env) => {
@@ -1289,12 +1344,15 @@ export function buildPaletteStepDag({ forFn = false } = {}) {
   // Share the exact same `sharedTargets: !forFn` CAM16/HCT kernel with `.hct` (like 0.1.5):
   // `.palette-step` never receives `--gamut--gt-*` overrides, so P7 sRGB invariant holds while
   // `.gamut-palette-step, .gamut-hct` share the entire ~9 KB solver!
-  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets: !forFn });
+  // Only the emitted palette class and function guarantee an sRGB boundary.
+  // The numeric DAG also accepts caller-supplied forward matrix coefficients.
+  const srgbPalette = forFn || matrixChannels;
+  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, palette: srgbPalette, sharedTargets: !forFn, matrixChannels });
   d.output('--gamut-out', out);
   return d;
 }
 
-export function buildHctDag({ forFn = false } = {}) {
+export function buildHctDag({ forFn = false, matrixChannels = false } = {}) {
   const d = new Dag('hct');
   const ONE_RAD = d.raw('1rad', { kind: 'kw', range: [1, 1], jsEval: () => 1 });
 
@@ -1315,9 +1373,29 @@ export function buildHctDag({ forFn = false } = {}) {
   );
   const s2 = d.pin(d.color('srgb-linear', [d.mul(qd, d.cos(hr)), d.mul(qd, d.sin(hr)), hr], 1), { name: MIX_COLOR_BANK[0], initial: 'transparent', reason: 'cam16-s2' });
 
-  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets: !forFn });
+  const out = addHctKernel(d, { s2, tone, yellow, ONE_RAD, sharedTargets: !forFn, matrixChannels });
   d.output('--gamut-out', out);
   return d;
+}
+
+function hctMatrixChannelRules(selector) {
+  const lanes = ['r', 'g', 'b'];
+  return ALL_GMA_TARGETS.map((dest) => {
+    const { IN, OUT } = gamutSpace(dest);
+    const declarations = ['--gamut--gt-srgb: 0;'];
+    for (const [direction, matrix] of [['i', IN], ['o', OUT]]) {
+      matrix.forEach((row, i) => {
+        const terms = [];
+        row.forEach((coefficient, j) => {
+          if (Math.abs(coefficient) >= 1e-7) terms.push(`${Number(coefficient.toPrecision(6))} * ${lanes[j]}`);
+        });
+        const identity = terms.length === 1 && terms[0] === `1 * ${lanes[i]}`;
+        const expression = identity ? lanes[i] : `calc(${terms.join(' + ').replaceAll('+ -', '- ')})`;
+        declarations.push(`--gamut--gt-${direction}${lanes[i]}: ${expression};`);
+      });
+    }
+    return `@container style(--gamut-target: ${dest}) { ${selector} { ${declarations.join(' ')} } }`;
+  });
 }
 
 function buildHctTargetContainerRules(selector) {
@@ -1361,19 +1439,20 @@ function buildPaletteStepExtraRules() {
 // Exact Bundle Export Contract
 // ---------------------------------------------------------------------------
 
-export function buildMixDags() {
+export function buildMixDags({ matrixChannels = false } = {}) {
   const map = new Map();
 
   // 1. fit-gradient
   map.set('fit-gradient', {
     dag: buildFitGradientDag(),
+    classDag: buildFitGradientDag({ forClass: true }),
     scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 15 },
     clsOpts: {
       selector: '.fit-gradient',
       prefix: '--gamut--fg-',
       extraRegisters: [
         { name: '--gamut--fg-tgt', syntax: 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb', inherits: false, initial: 'srgb' },
-        ...Array.from({ length: GRAD_STOPS }, (_, k) => ({ name: `--gamut--q${k}`, syntax: '<number>', inherits: false, initial: String(k / (GRAD_STOPS - 1)) })),
+        ...Array.from({ length: GRAD_STOPS }, (_, k) => ({ name: `--gamut--q${k}`, syntax: '<number> | <color>', inherits: false, initial: String(k / (GRAD_STOPS - 1)) })),
       ],
       extraRules: buildFitGradientExtraRules(),
     },
@@ -1455,10 +1534,11 @@ export function buildMixDags() {
 
   // 5. palette-step
   map.set('palette-step', {
-    dag: buildPaletteStepDag(),
+    dag: buildPaletteStepDag({ matrixChannels }),
     scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 13 },
     clsOpts: {
       selector: '.palette-step',
+      hueRegister: { name: '--gamut--res', source: SEED },
       prefix: '--gamut--ph-',
       contentAddress: '--gamut--ph-',
       publicRegisters: [PUBLIC_OUT],
@@ -1479,14 +1559,14 @@ export function buildMixDags() {
 
   // 6. hct
   map.set('hct', {
-    dag: buildHctDag(),
+    dag: buildHctDag({ matrixChannels }),
     scheduleOpts: { strictSymbolic: true, strictIntervals: false, maxBarriers: 12 },
     clsOpts: {
       selector: '.hct',
       prefix: '--gamut--ph-',
       contentAddress: '--gamut--ph-',
       publicRegisters: [PUBLIC_OUT],
-      extraRules: buildHctTargetContainerRules('.hct'),
+      extraRules: matrixChannels ? hctMatrixChannelRules('.hct') : buildHctTargetContainerRules('.hct'),
     },
     fnOpts: {
       fnName: '--gamut-hct',
@@ -1586,8 +1666,8 @@ function hoistFitGradientTgtMacros(css) {
   let body = m[2];
   const macros = [];
 
-  // 1. Hoist `okExpr` (`sign(min(r, g, b, 1 - r, 1 - g, 1 - b) - 1e-6)`) inside the 4 V-bisect steps (36 uses).
-  const okLiteral = 'sign(min(r, g, b, 1 - r, 1 - g, 1 - b) - 1e-6)';
+  // 1. Hoist `okExpr` (`sign(min(r, g, b, 1 - max(r, g, b)) - 1e-6)`) inside the 3 V-bisect steps (27 uses).
+  const okLiteral = 'sign(min(r, g, b, 1 - max(r, g, b)) - 1e-6)';
   if (body.split(okLiteral).length - 1 >= 4) {
     body = body.replaceAll(okLiteral, 'var(--gamut--fg-ok, 0)');
     macros.push({ name: '--gamut--fg-ok', expr: okLiteral });
@@ -1742,12 +1822,14 @@ function mergeSharedPaletteHct(psCss, hcCss) {
   const sdLin = (row) => ['r', 'g', 'b'].map((c, i) => `${fmt5(row[i] * 100)} * ${c}`).join(' + ').replace(/\+ -/g, '- ');
   const cnInline = `srgb-linear ${SD_S.map((r) => `calc(${sdLin(r)})`).join(' ')} / 1`;
   const adInline = `srgb-linear ${['r', 'g', 'b'].map((c) => `calc(sign(${c}) * 400 / (1 + 27.13 * pow(max(1e-30, abs(${c})), -.42)))`).join(' ')}`;
-  // Strip repeated `, 0` / `, 1` defaults on `--gamut--gt-i*` and emit the 9 identity defaults once on `.palette-step, .hct`.
-  const gtDefaults = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => ({ name: `--gamut--gt-i${r}${c}`, expr: r === c ? '1' : '0' })));
-  shared.push(...gtDefaults);
-  const stripGtFb = (s) => s.replace(/var\((--gamut--gt-i[0-2][0-2]), [01]\)/g, 'var($1)');
+  // Reset both transforms locally. A palette under a wide-gamut HCT element
+  // still uses the sRGB hue boundary.
+  for (const direction of ['i', 'o']) {
+    for (const lane of ['r', 'g', 'b']) shared.push({ name: `--gamut--gt-${direction}${lane}`, expr: lane });
+  }
+  shared.push({ name: '--gamut--gt-srgb', expr: '1' });
   const fmt = (entries) => [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    .map((d) => `${d.name}: ${stripGtFb(d.expr)};`).join(' ');
+    .map((d) => `${d.name}: ${d.expr};`).join(' ');
   const toArr = (map) => [...map.entries()].map(([name, expr]) => ({ name, expr }));
   const sharedRule = `.palette-step, .hct { ${fmt(shared)} }`;
   const psBody = fmt(toArr(ps.decls))
@@ -1759,7 +1841,7 @@ function mergeSharedPaletteHct(psCss, hcCss) {
 }
 
 export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
-  const dags = buildMixDags();
+  const dags = buildMixDags({ matrixChannels: true });
   const classChunks = [];
   const fnByPart = new Map();
   const partStats = {};
@@ -1770,8 +1852,20 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
   // `--gamut--mt-rmN` names and share the entire CAM16/HCT solver in one `.palette-step, .hct` rule.
   const psSpec = dags.get('palette-step');
   const hcSpec = dags.get('hct');
-  const psSchedPre = scheduleDag(psSpec.dag, psSpec.scheduleOpts);
-  const hcSchedPre = scheduleDag(hcSpec.dag, hcSpec.scheduleOpts);
+  // The linker assigns both selectors to the same allocation unit. A fixed
+  // register exclusive to the sibling still occupies its descriptor in that unit.
+  function paletteSchedule(spec, sibling) {
+    const named = dag => dag.nodes.filter(n => n.op === 'pin' && n.pin && n.name);
+    const owned = new Set(named(spec.dag).map(n => n.name));
+    const reserved = named(sibling.dag).filter(n => !owned.has(n.name)).map(n => ({
+      syntax: n.type.kind === 'color' ? '<color>' : n.type.kind === 'num' ? '<number>' : '*',
+      initial: n.initial ?? (n.type.kind === 'color' ? 'transparent' : '0'),
+    }));
+    const bankSlots = sharedBankSlots('o', [...(psSpec.clsOpts.extraRegisters ?? []), ...reserved]);
+    return scheduleDag(spec.dag, { ...spec.scheduleOpts, bankSlots });
+  }
+  const psSchedPre = paletteSchedule(psSpec, hcSpec);
+  const hcSchedPre = paletteSchedule(hcSpec, psSpec);
   const mtRelCounts = new Map();
   const mtRelOwners = new Map();
   lowerClass(psSpec.dag, psSchedPre, { ...psSpec.clsOpts, collectRelCounts: mtRelCounts, collectRelOwners: mtRelOwners });
@@ -1793,13 +1887,14 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
 
   for (const name of MIX_PARTS) {
     const spec = dags.get(name);
+    const classDag = spec.classDag ?? spec.dag;
     const sched = name === 'palette-step' ? psSchedPre
       : name === 'hct' ? hcSchedPre
-      : scheduleDag(spec.dag, spec.scheduleOpts);
+      : scheduleDag(classDag, spec.scheduleOpts);
     const clsOpts = (name === 'palette-step' || name === 'hct')
       ? { ...spec.clsOpts, sharedRelMacros: sharedMtRelMacros }
       : spec.clsOpts;
-    const cls = lowerClass(spec.dag, sched, clsOpts);
+    const cls = lowerClass(classDag, sched, clsOpts);
     if (name === 'fit-gradient') {
       chunksByPart.set('fit-gradient', [hoistFitGradientTgtMacros(cls.css)]);
     } else if (name === 'color-mix') {

@@ -4,10 +4,10 @@ import { steps as stepGraph, REGISTERED } from '../lib/steps.mjs';
 import { okLit } from './oklab.mjs';
 import { NOT_ALPHA_SUPPORTS } from './capabilities.mjs';
 export {
-  GUARD, IF_SUPPORTS, NOT_IF_SUPPORTS, ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS,
+  GUARD, IF_SUPPORTS, NOT_IF_SUPPORTS, APPLE_SYSTEM_FONT, ALPHA_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_NATIVE_ALPHA_SUPPORTS,
   FIREFOX_SUPPORTS, NOT_FIREFOX_SUPPORTS, ALPHA_NOT_FIREFOX_SUPPORTS,
   P3_LINEAR_SUPPORTS, COLOR_MIX_3_SUPPORTS, NOT_COLOR_MIX_3_SUPPORTS,
-  NOT_PCT_DIV_SUPPORTS, FN_SUPPORTS,
+  NOT_PCT_DIV_SUPPORTS, FN_SUPPORTS, CHROME_FN_SUPPORTS,
 } from './capabilities.mjs';
 // rec2020, a98-rgb and prophoto-rgb have no linear form CSS parses, so for them (--gamut--lin: srgb-linear) a test reads
 // the target's linear channels from srgb-linear's by its matrix, set as text (mapping.mjs secRows(): --gamut--dist, the same
@@ -73,6 +73,13 @@ export const noneHue = (src, prefix) => {
     pick: (space, kw) => `color-mix(in ${space}, ${w(space, kw, src, r('x'))}, ${w(space, kw, r('h'), r('o'))})`,
   };
 };
+
+// The color keeps its authored space and missing channels. Use the typed function
+// parameter on both sides of its comparison, and retain the raw input on the ordinary path.
+export function restoreMissingHue(property, source, comparison = source) {
+  const select = (space) => `style(${property}: ${space}(from ${comparison} l c none / alpha)): ${space}(from ${source} l c calc(h) / alpha)`;
+  return `if(${select('oklch')}; ${select('lch')}; else: ${source})`;
+}
 
 // WebKit Q3 none-hue input guard gated by NOT_ALPHA_SUPPORTS (0 us overhead in Chrome/Firefox;
 // preserves HDR > 1, negative linear channels, alpha, and oklch/lch `none` hue in WebKit 26.4).

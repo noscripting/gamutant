@@ -1,6 +1,6 @@
-/*! gamutant.css 0.2.1, pipe.css: the pipe part alone
+/*! gamutant.css 0.2.2, pipe.css: the pipe part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--v0{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{

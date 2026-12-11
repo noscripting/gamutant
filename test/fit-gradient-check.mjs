@@ -8,7 +8,7 @@
 // it doesn't, a declaration before the call keeps its value. ONLY=function checks the function alone.
 // Usage: node test/fit-gradient-check.mjs [pairs=60]   (SHEET= for another sheet, ONLY=class for a class-only build)
 import { readFileSync } from 'node:fs';
-import { gradientPairs, TARGETS, want, colorsIn, off } from './ref/gradient-cases.mjs';
+import { gradientPairs, TARGETS, want, colorsIn, off, rec2020ReferenceSpace, stopChannels } from './ref/gradient-cases.mjs';
 import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8'));
@@ -24,6 +24,7 @@ for (const e of pick()) {
   for (const fn of forms) {
     const { browser, page } = await open(e);
     await page.setContent(`<style>${sheet}</style>${html(fn)}<b id=fallback style="background-image: linear-gradient(red, blue); background-image: linear-gradient(--gamut-fit-gradient(red, blue))"></b>`, { timeout: 120000 });
+    const rec2020 = await rec2020ReferenceSpace(page);
     const r = await page.evaluate(() => ({
       fn: [...document.styleSheets[0].cssRules].some(function has(x) { return x.constructor.name === 'CSSFunctionRule' || [...(x.cssRules ?? [])].some(has); }),
       v: [...document.querySelectorAll('i')].map((x) => getComputedStyle(x).backgroundImage),
@@ -40,7 +41,7 @@ for (const e of pick()) {
     r.v.forEach((img, i) => {
       const t = TARGETS[Math.floor(i / PAIRS.length)], p = PAIRS[i % PAIRS.length], stops = colorsIn(img), w = want(p, t);
       if (stops.length !== 9) return bad.push(`${t} ${p.join(' ')}: ${stops.length} stops in ${img.slice(0, 80)}`);
-      stops.forEach((s, k) => { const o = off(s, w[k], t); worst = Math.max(worst, o || 0);
+      stops.forEach((s, k) => { const o = off(s, w[k], t, rec2020); worst = Math.max(worst, o || 0);
         if (o <= 2) good++; else bad.push(`${t} ${p.join(' ')} stop ${k}: ${s}, want ${w[k].map((x) => (x * 255).toFixed(1)).join(' ')} (${o.toFixed(2)}/255)`); });
     });
     if (bad.length) fail++;
@@ -56,7 +57,15 @@ for (const e of only === 'class' ? [] : pick()) {
     fn: [...document.styleSheets[0].cssRules].some(function has(x) { return x.constructor.name === 'CSSFunctionRule' || [...(x.cssRules ?? [])].some(has); }) }));
   // whether @function parses, asked of the sheet: a function that gives no gradient where it parses is a failure
   if (!fn) { console.log(`${name} function under --gamut-method: PRECONDITION_FAILED: @function doesn't parse`); await browser.close(); continue; }
-  const same = r.filter(([c, f]) => c === f && c !== 'none').length;
+  // The method must leave each form unchanged. Across forms the shipping
+  // function contract allows 1e-4 per channel, including alpha.
+  const [baseClass, baseFn] = r[0];
+  const same = r.filter(([cls, fn]) => {
+    if (cls !== baseClass || fn !== baseFn) return false;
+    const classStops = colorsIn(cls), fnStops = colorsIn(fn);
+    return classStops.length === 9 && fnStops.length === 9 && classStops.every((s, k) =>
+      off(fnStops[k], stopChannels(s, 'srgb'), 'srgb') <= 255 * 1e-4);
+  }).length;
   if (same !== r.length) fail++;
   console.log(`${name} function under --gamut-method: ${same === r.length ? 'PASS' : 'FAIL'}: ${same} of ${r.length} methods on an ancestor give the class's stops${same === r.length ? '' : `\n  ${r.map(([c, f]) => `${c.slice(0, 70)} | ${f.slice(0, 70)}`).join('\n  ')}`}`);
   await browser.close();

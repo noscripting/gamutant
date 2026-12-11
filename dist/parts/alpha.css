@@ -1,10 +1,19 @@
-/*! gamutant.css 0.2.1, alpha.css: the alpha part alone
+/*! gamutant.css 0.2.2, alpha.css: the alpha part alone
    SPDX-License-Identifier: MIT */
-@layer gamutant-anim, gamutant, gamutant-s1, gamutant-s2, gamutant-s3, gamutant-s4;
+@layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
+@property --gamut--cc{syntax:'<color>';inherits:false;initial-value:transparent}
+@property --gamut--res{syntax:'<color>';inherits:false;initial-value:transparent}
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
+@keyframes gamut-current-in{
+from{--gamut--res:var(--gamut-in,oklch(var(--gamut-l,.5) var(--gamut-c,0) var(--gamut-h,0)));--gamut--cc:currentcolor}
+to{--gamut--res:oklch(0 0 0);--gamut--cc:currentcolor}}
 @layer gamutant{
-.gamut-alpha{--gamut--cd:alpha(from var(--gamut-in)/var(--gamut-alpha-value,alpha));--gamut--cf:var(--gamut--cg,var(--gamut-in));--gamut--cg:var(--gamut-in);--gamut-out:var(--gamut--cd)}
+.gamut-alpha{--gamut--c2:alpha(from var(--gamut--c4,var(--gamut-in))/var(--gamut-alpha-value,alpha));--gamut--c5:var(--gamut--c6,var(--gamut-in));--gamut--c6:var(--gamut-in);--gamut-out:var(--gamut--c2)}
+@supports (color:if(style(--a:b):red)) and (font:-apple-system-body){
+.gamut-alpha{--gamut--c4:if(style(--gamut--res:oklch(from var(--gamut-in) l c none/alpha)):oklch(from var(--gamut-in) l c calc(h)/alpha);style(--gamut--res:lch(from var(--gamut-in) l c none/alpha)):lch(from var(--gamut-in) l c calc(h)/alpha);else:var(--gamut-in));--gamut--res:var(--gamut-in)}}
+@supports (not (color:alpha(from red/0.5))) or (font:-apple-system-body){
+.gamut-alpha{--gamut--c8:color(from color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color(from var(--gamut--c6,var(--gamut-in)) srgb-linear r g b/calc(1 - var(--gamut--c9))),color-mix(in srgb-linear,color(from color-mix(oklab(from var(--gamut--c6,var(--gamut-in)) l a b/max(0,sign(hypot(a,b) - 1e-6))),color-mix(oklab(from color-mix(oklab(from oklch(from var(--gamut--c6,var(--gamut-in)) l c calc(h)/max(0,sign(c - 1e-6))) l a b/alpha),oklab(from lch(from var(--gamut--c6,var(--gamut-in)) l min(400,c) calc(h + .001)) l a b/1e-6)) l a b/none) 100%,oklab(from var(--gamut--c6,var(--gamut-in)) none none none/calc(1 - max(0,sign(hypot(a,b) - 1e-6)))) 0%)) srgb-linear r g b/none),color(from var(--gamut--c6,var(--gamut-in)) srgb-linear none none none/var(--gamut--c9)))) srgb-linear r g b/none),color(from var(--gamut--c6,var(--gamut-in)) srgb-linear none none none/calc(.5 + .5*alpha))) srgb-linear r g b/calc(2*alpha - 1))}
+.gamut-alpha{--gamut--c5:var(--gamut--c8);--gamut--c9:max(0,sign(1e-5 - max(max(r,g,b) - min(r,g,b),-1*min(r,g,b),max(r,g,b) - 1)))}}
 @supports not (color:alpha(from red/0.5)){
-.gamut-alpha{--gamut--cd:color(from var(--gamut--cf) srgb r g b/var(--gamut-alpha-value,alpha))}
-.gamut-alpha{--gamut--cf:color(from color-mix(in srgb-linear,color(from color-mix(in srgb-linear,color(from var(--gamut--cg,var(--gamut-in)) srgb-linear r g b/calc(1 - max(0,sign(1e-5 - max(max(r,g,b) - min(r,g,b),-1*min(r,g,b),max(r,g,b) - 1))))),color-mix(in srgb-linear,color(from color-mix(oklab(from oklch(from var(--gamut--cg,var(--gamut-in)) l c calc(h)/max(0,sign(c - 1e-6))) l a b/alpha),oklab(from lch(from var(--gamut--cg,var(--gamut-in)) l min(400,c) calc(h + .001)) l a b/1e-6)) srgb-linear r g b/none),color(from var(--gamut--cg,var(--gamut-in)) srgb-linear none none none/max(0,sign(1e-5 - max(max(r,g,b) - min(r,g,b),-1*min(r,g,b),max(r,g,b) - 1)))))) srgb-linear r g b/none),color(from var(--gamut--cg,var(--gamut-in)) srgb-linear none none none/calc(.5 + .5*alpha))) srgb-linear r g b/calc(2*alpha - 1))}}
+.gamut-alpha{--gamut--c2:color(from var(--gamut--c5) srgb r g b/var(--gamut-alpha-value,alpha))}}
 :root{--gamut-a:color(xyz 1.0985 1 .35585);--gamut-d50:color(xyz .9643 1 .8251);--gamut-d65:color(xyz .95046 1 1.0891);--gamut-d75:color(xyz .94972 1 1.2264);--gamut-e:color(xyz 1 1 1);--gamut-fl2:color(xyz .99186 1 .67393)}}

@@ -27,12 +27,12 @@ export function extractPart() {
   // alpha: 19 bits over [0, 1] (0 and 1 exact, worst rounding 0.5 / 524287 = 9.54e-7 < 1e-6)
   const P = 2 ** 19 - 1;
   const containerRules = [], bitResets = [], readNoIf = [], readIf = [];
-  // Zero-division self-masked bit predicate reusing power-of-2 bit weights (`1 + mod(ch, 2u) - u`, MSB `1 + ch - u`)
+  // The channel is an integer. Its alpha clamps to one at the first value with this bit set.
   const bitCond = (src, kw, j, isMsb) => {
     const u = 2 ** j;
     const bit = j === 0 ? `mod(${kw}, 2)`
-      : isMsb ? `calc(1 + ${kw} - ${u})`
-        : `calc(1 + mod(${kw}, ${u * 2}) - ${u})`;
+      : isMsb ? `calc(${kw} - ${u - 1})`
+        : `calc(mod(${kw}, ${u * 2}) - ${u - 1})`;
     const qSrc = src === '--gamut--cx-p1' ? '--gamut--cx-q1' : '--gamut--cx-q2';
     return `style(${src}:color(from var(${qSrc}) / ${bit}))`;
   };

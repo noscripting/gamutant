@@ -94,6 +94,11 @@ export function lowerFn(dag, sched, pool, opts = {}) {
   const paramNames = new Set(args.map((a) => /^(--[\w-]+)/.exec(a.trim())?.[1]).filter(Boolean));
   const resolveSupportsBase = (id) => {
     const n = dag.nodes[id];
+    if (n.op === 'select' && opts.styleValues && n.branches.every(({ cond }) =>
+      cond.kind === 'style' && Object.hasOwn(opts.styleValues, cond.prop))) {
+      const branch = n.branches.find(({ cond }) => opts.styleValues[cond.prop] === cond.value);
+      return resolveSupportsBase(branch ? branch.value : n.fallback);
+    }
     if (n.op === 'select' && n.branches.every((b) => b.cond.kind === 'supports')) {
       for (const b of n.branches) if (CHROME_SUPPORTS.has(b.cond.feature)) return resolveSupportsBase(b.value);
       return resolveSupportsBase(n.fallback);
@@ -204,7 +209,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (localName.has(id) || id === outId) continue;
     const isNonSupportsSelect = n.op === 'select' && !n.branches.every((b) => b.cond.kind === 'supports');
     const fo = resolvedFanOut.get(id) ?? 0;
-    if (isNonSupportsSelect) {
+    if (isNonSupportsSelect || (opts.normalizeHue && n.op === 'guardNoneHue')) {
       localName.set(id, `--_u${uIdx++}`);
     } else if (
       fo >= 2
@@ -282,7 +287,16 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     bodyLines.push(`    ${alias}: if(style(${orig}: none): initial; else: var(${orig}));`);
   }
   let rIdx = 0;
+  for (const tuple of dag.meta.fnChannelTuples ?? []) {
+    const channels = tuple.channels.map(ch => emitNumExpr(dag, ch.id, mkRef(-1), { topChannel: true }));
+    const body = [tuple.space, ...channels].join(' ');
+    if (!relCounts.has(body)) continue;
+    const alias = `--_r${rIdx++}`;
+    relMacros.set(body, alias);
+    bodyLines.push(`    ${alias}: ${tuple.value};`);
+  }
   for (const [body, cnt] of relCounts) {
+    if (relMacros.has(body)) continue;
     if (cnt >= 2 && (cnt - 1) * body.length > 10 * (cnt + 1) + 10) {
       const mName = `--_r${rIdx++}`;
       relMacros.set(body, mName);
@@ -304,6 +318,17 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (n.type.kind === 'num' && expr.startsWith('if(')) expr = `calc(${expr})`;
     for (const [rk, rv] of rootMap) expr = expr.replaceAll(`var(${rk})`, rv);
     expr = rewriteNoneSentinels(expr);
+    if (opts.normalizeHue && n.op === 'guardNoneHue') {
+      bodyLines.push(`    ${nm}: ${expr};`, `    @supports ${opts.normalizeHue} { ${nm}: --gamut--missing-hue(${expr}); }`);
+      continue;
+    }
+    const untypedWhen = dag.meta.untypedColorWhen?.get(id);
+    if (untypedWhen && fnReachBarriers.has(id)) {
+      const held = `${nm}-held`;
+      bodyLines.push(`    ${held}: ${pool.colorEval(bDepth.get(id), expr)};`, `    ${nm}: var(${held});`,
+        `    @supports ${untypedWhen} { ${held}: transparent; ${nm}: ${expr}; }`);
+      continue;
+    }
     if (fnReachBarriers.has(id)) {
       const d = bDepth.get(id);
       if (n.type.kind === 'color') expr = pool.colorEval(d, expr);

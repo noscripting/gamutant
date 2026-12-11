@@ -155,6 +155,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(`${e[0]}: ${kept.length ? `FAIL: ${kept.join(', ')} lost the declaration before the call` : `PRECONDITION_FAILED: @function doesn't parse; the declaration before each of ${fns.length} calls keeps its color`}`);
         continue;
       }
+      if (fns.some((f) => f.cls === 'palette-step')) {
+        const lists = await page.evaluate(() => {
+          const host = document.getElementById('cases');
+          host.innerHTML = '<p></p><p style="--gamut-in:#9a405a;--gamut-chroma-scale:.25"></p>';
+          const [list, reference] = host.children;
+          const swatch = document.createElement('i');
+          swatch.style.backgroundColor = '--gamut-palette-step(#9a405a,.25)';
+          const colors = (parent) => Array.from(parent.children, (el) => getComputedStyle(el).backgroundColor);
+          return [4, 7, 4].map((count) => {
+            while (list.children.length < count) list.prepend(swatch.cloneNode());
+            while (list.children.length > count) list.firstElementChild.remove();
+            reference.innerHTML = Array.from({ length: count }, (_, i) =>
+              `<i class="gamut-palette-step" style="--gamut-step:${i / (count - 1)};background:var(--gamut-out)"></i>`).join('');
+            return [colors(list), colors(reference)];
+          });
+        });
+        const passed = lists.every(([actual, expected]) => new Set(expected).size === expected.length
+          && actual.every((color, i) => diff(color, expected[i]) <= 1e-4));
+        if (!passed) fail++;
+        console.log(`${e[0]}: ${passed ? 'PASS' : 'FAIL'}: implicit palette positions match explicit class steps after growing and shrinking a list (4, 7, 4 siblings)`);
+      }
       const MEDIA = { 'readable-text': { name: 'color-gamut', value: 'p3', label: 'P3 screen' } };
       const runs = [...fns.map((f) => [f]), ...(/chrom/i.test(String(e)) ? fns.filter((f) => MEDIA[f.cls]).map((f) => [f, MEDIA[f.cls]]) : [])];
       for (const [f, media] of runs) {

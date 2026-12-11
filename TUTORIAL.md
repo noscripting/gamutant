@@ -186,6 +186,10 @@ Heavy solvers compute their custom properties during style recalculation. Two la
 - **Prefer stylesheet rules over inline `style=""` for inputs on elements whose `opacity` changes.** Moving `--gamut-in` from inline `style` to a class or attribute selector keeps the matched-properties cache warm on `opacity` toggles (measured at 1.04 µs/element against 69.53 µs inline on a 12-stage color chain).
 - **Split compute parent from interactive child when mutating unrelated custom properties or `z-index`.** Because `--gamut-out` and `--gamut-text` inherit, placing the gamutant class on a wrapper and applying hover classes or unrelated `--*` mutations on its child avoids recomputing the color chain (measured at 2.08–2.60 µs per element across all three engines).
 
+When updating 200 swatches from script, a class toggle gave Chrome 158 all 200 matched-properties cache hits on the warmed update. Replacing each complete inline style with `setAttribute('style', text)` gave 199 hits. Changing one property with `style.setProperty()` gave zero. The attribute replacement used 4.53 million tracked style instructions, compared with 3.58 million for the property change. Preserve the other declarations when replacing the inline style. 200-swatch measurements
+
+Keep repeated swatches off a container with many valued style queries when a class can select the same rules. In Chrome 158, increasing both sibling count (1–64) and rule count (1–16) added about 8,154 tracked instructions per extra sibling–rule pair in the measured grid. Style-query measurements
+
 ## Next
 
 - [CSS Color 4 §14: Gamut Mapping](https://drafts.csswg.org/css-color-4/#gamut-mapping)
