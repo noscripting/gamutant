@@ -28,9 +28,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { REGISTRY } from './registry.mjs';
-import { ALPHA_SUPPORTS, GUARD, IF_SUPPORTS, IN0, NOT_ALPHA_SUPPORTS, SEED } from './modules/common.mjs';
-import { A75, ADAPTIVE_TARGETS, ES_ENC, RAY_FAR, STEPS, adaptive, adaptiveConstants, edgeSeeker, hexBody, rayTrace, secRows, secVals } from './modules/mapping.mjs';
-import { gradientMinde } from './modules/mix.mjs';
+import { ALPHA_SUPPORTS, GUARD, IF_SUPPORTS, NOT_ALPHA_SUPPORTS } from './modules/common.mjs';
+
 
 // Read dist/parts/*.css lazily on demand (works from dist/compiler/, scripts/, and src/).
 const PARTS_DIR = ['../parts/', '../dist/parts/', '../../dist/parts/']
@@ -40,16 +39,22 @@ const readPartCss = (file) => readFileSync(new URL(`${file}.css`, PARTS_DIR), 'u
 
 // Load static-fold evaluators lazily on first staticFold / tone-99 yellow check (zero cold-import cost).
 const __req = createRequire(import.meta.url);
-let _staticFold;
-function loadStaticFold() {
-  if (_staticFold) return _staticFold;
-  const spec = existsSync(new URL('./static-fold.mjs', import.meta.url))
-    ? './static-fold.mjs'
-    : existsSync(new URL('./modules/static-fold.mjs', import.meta.url))
-      ? './modules/static-fold.mjs'
-      : '../modules/static-fold.mjs';
-  return (_staticFold = __req(spec));
+// Sibling chunks in dist/compiler, src/modules in a standalone checkout,
+// ../modules when running scripts/syntax.mjs from source.
+function loadFold(file) {
+  const dir = ['./', './modules/', '../modules/'].find(p => existsSync(new URL(p + file, import.meta.url)));
+  if (!dir) throw new Error('Missing compiler module ' + file);
+  return __req(dir + file);
 }
+let _staticFold;
+const loadStaticFold = () => _staticFold ??= loadFold('static-fold.mjs');
+let _specialize;
+const specialize = () => _specialize ??= loadFold('specialize.mjs');
+export const bindBundle = (css, profiles, paths) => specialize().fixedBundle(css, profiles, postcss, readPartCss, ({ method,target }) => {
+  const regs = [];
+  const rules = fitTemplates().emitFitGroup('.gamut-fit-screen',[{k:'fixed',input:'var(--gamut-in,oklch(var(--gamut-l,.5) var(--gamut-c,0) var(--gamut-h,0)))',method,target}],regs);
+  return [...regs.slice(1),...rules].join('').replaceAll('--gamut-out_fixed','--gamut-out');
+}, paths && (o=>loadFold('path-fold.mjs').pressSurfaces(o,paths)),paths,(...args)=>loadStaticFold().systemSeed(...args));
 
 // Compact token/key tables for dynamic argument parsing (keeps scientific evaluator modules out of the main chunk).
 const CVD_TOKENS = {
@@ -481,8 +486,8 @@ function emitPaletteGroup(sel, items, propsOut, isRoot, fullSel = sel) {
     else {
       mainDecls.push(`--gamut--step-t_${k}: clamp(0, calc((sibling-index() - 1) / max(1, sibling-count() - 1)), 1);`);
       const nth = [
-        Array.from({ length: STEPS }, (_, j) => `${sel}:nth-child(${j + 1}) { --gamut--i_${k}: ${j + 1}; }`).join(' '),
-        Array.from({ length: STEPS }, (_, j) => `${sel}:nth-last-child(${j + 1}) { --gamut--m_${k}: ${j + 1}; }`).join(' '),
+        Array.from({ length: fitTemplates().STEPS }, (_, j) => `${sel}:nth-child(${j + 1}) { --gamut--i_${k}: ${j + 1}; }`).join(' '),
+        Array.from({ length: fitTemplates().STEPS }, (_, j) => `${sel}:nth-last-child(${j + 1}) { --gamut--m_${k}: ${j + 1}; }`).join(' '),
         `${sel} { --gamut--step-t_${k}: clamp(0, calc((var(--gamut--i_${k}) - 1) / max(1, var(--gamut--i_${k}) + var(--gamut--m_${k}) - 2)), 1); }`,
       ].join('\n');
       nthBlocks.push(nth);
@@ -521,8 +526,7 @@ function emitPaletteGroup(sel, items, propsOut, isRoot, fullSel = sel) {
 const FIT_TARGETS = new Set(['screen', 'srgb', 'display-p3', 'rec2020', 'a98-rgb', 'prophoto-rgb']);
 const FIT_METHODS = new Set(['css', 'adaptive', 'ray-trace', 'edge-seeker']);
 const GRAD_HUES = new Set(['shorter', 'longer', 'increasing', 'decreasing']);
-const FIT_TAG = { screen: 'scr', srgb: 'srgb', 'display-p3': 'p3', rec2020: 'r20', 'a98-rgb': 'a98', 'prophoto-rgb': 'pp' };
-const FIT_MCH = { css: 'c', grad: 'g', adaptive: 'a', 'ray-trace': 'r', 'edge-seeker': 'e' };
+
 const SCHEME_COLOR = /\b(canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)\b/i;
 const REL_UNIT = /(?:^|[\s(+-])(?:\d+\.?\d*|\.\d+)(?:em|ex|cap|ch|ic|lh|rlh|cq[whib]|cqmin|cqmax)\b/i;
 function fitScreen(args) {
@@ -536,7 +540,8 @@ function fitScreen(args) {
   if (!FIT_METHODS.has(rawMethod)) return { refuse: `"${items[2]}" is not a gamut method` };
   // CSS Color 4 §14.2.4: edge-seeker on prophoto-rgb falls back to css
   const method = rawMethod === 'edge-seeker' && target === 'prophoto-rgb' ? 'css' : rawMethod;
-  return { fit: { input, target, method } };
+  // Only a call naming the CSS method requests the extra test register.
+  return { fit: { input, target, method, fastInside: !isOmitted(items[2]) && rawMethod==='css' } };
 }
 function fitGradient(args) {
   const items = cut(args, ',');
@@ -553,68 +558,7 @@ function fitGradient(args) {
   const stops = Array.from({ length: 9 }, (_, k) => (k === 0 ? ga : k === 8 ? gb : `color-mix(in oklch ${hue} hue, ${ga}, ${gb} ${k * 12.5}%)`));
   return { gradient: { from, to, hue, target, stops } };
 }
-// Hardware-ALU Chord-7 OKLab MINDE emitter for dynamic --gamut-fit-screen() (matches modules/hw-alu.mjs
-// hwCoreMappersPart() bit-for-bit: 6 halvings + e + b1 secant + t2 Chord-Newton + inFlag directly in var(--_t),
-// 5 @property total, 0 CAP_SC, 0 ProPhoto split; ~4.2 KB raw / ~900 B gzipped vs 7,773 B legacy minde()).
-function hwFitMinde() {
-  const AIM = 0.019945, BAND = 0.0001, INV_U = 256, N = 7;
-  const w2 = +(1 / 2 ** N).toPrecision(9);
-  const T = 'var(--_t)';
-  const helperDecls = [
-    '--_a:l calc(a*alpha) calc(b*alpha)/alpha;',
-    `--_c:${T} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/alpha;`,
-    `--_s:calc(l/alpha/${INV_U}) calc(a/(alpha*alpha)) calc(b/(alpha*alpha))/alpha;`,
-    `--_l:hypot(${2 * INV_U}*alpha*l - 1,(4*alpha - 2)*alpha*a,(4*alpha - 2)*alpha*b);`,
-    `--_d:sign(round(to-zero,${+(2 * AIM / BAND).toPrecision(9)} - ${+(2 / BAND).toPrecision(9)}*var(--_l)));`,
-  ];
-  const atLab = (t) => `oklab(from color-mix(in oklab,var(--_r),${t}) var(--_a))`;
-  const testLab = (p) => `color-mix(in oklab,oklab(from color(from ${p} var(--_c)) var(--_s)),var(--_n))`;
-  let cur = 'oklab(from var(--_r) l calc(a*.5) calc(b*.5)/.5)';
-  for (let k = 0; k < N - 1; k++) {
-    const stepW = String(+(0.5 / 2 ** (k + 1)).toPrecision(9)).replace(/^0\./, '.');
-    cur = `oklab(from ${testLab(k ? atLab(cur) : cur)} none none none/calc(2*alpha - 1 + ${stepW}*var(--_d)))`;
-  }
-  const nDecl = `--_n:oklab(from var(--_r) calc((1 - l)/${INV_U}) calc(-1*a) calc(-1*b)/1);`;
-  const eDecl = `--_e:oklab(from ${testLab(atLab(cur))} calc(var(--_l)/2) calc(2*alpha - 1) none/1);`;
-  const other = atLab(`oklab(from var(--_e) none none none/clamp(.004,a + ${w2}*sign(${AIM / 2} - l),1))`);
-  const mixB1 = `color-mix(in oklab,var(--_e),oklab(from ${testLab(other)} none none calc(var(--_l)/2)/none))`;
-  const t1Expr = `round(clamp(.002,a + ${w2}*clamp(-1,(${AIM / 2} - l)/max(1e-6,abs(b - l)),1),1),.002)`;
-  const invSlope = `${w2}/max(1e-6,2*abs(b - l))`;
-  const b1Decl = `--_b:oklab(from ${mixB1} calc(${t1Expr}) calc(${invSlope}) none/1);`;
-  const p1 = atLab('oklab(from var(--_b) none none none/l)');
-  const mixB2 = `color-mix(in oklab,var(--_b),oklab(from ${testLab(p1)} none none calc(var(--_l))/none))`;
-  const fitT2 = `oklab(from ${mixB2} none none clamp(.001,l + clamp(${-w2},(${AIM} - b)*a,${w2}),1)/none)`;
-  const inFlag = `oklab(from ${testLab('oklab(from var(--_r) l a b/1)')} none none none/calc(.5 + .5*max(0,sign(${AIM} - var(--_l)))))`;
-  const fitTFinal = `oklab(from color-mix(in oklab,${fitT2},${inFlag}) none 0 0/calc(.001/max(b,2*alpha - 1) - .001))`;
-  const mappedOpaque = `color(from oklab(from color-mix(in oklab,oklab(from var(--_r) l a b/.001),${fitTFinal}) l a b/1) ${T} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/none)`;
-  const out = `color(from color-mix(in ${T},${mappedOpaque},color(from ${SEED} ${T} none none none/calc(.5 + alpha/2))) ${T} r g b/calc(2*alpha - 1))`;
-  const srcExpr = `oklab(from oklab(from color-mix(in oklab,oklab(from oklch(from ${SEED} l c calc(h)/clamp(0,sign(c - 1e-6),1)) l a b/alpha),oklab(from lch(from ${SEED} l min(c,400) calc(h)) l a b/1e-6)) l a b/calc(max(0,sign(round(l,1e-6)*(1 - round(l,1e-6))))*min(1,4/max(4,hypot(a,b))))) round(l,1e-6) calc(a*alpha) calc(b*alpha)/none)`;
-  return {
-    regs: ['--_r', '--_n', '--_e', '--_b'],
-    noIn0: true,
-    srcExpr,
-    helperDecls,
-    decls: [nDecl, eDecl, b1Decl],
-    out,
-  };
-}
-
-let fitCache;
-function fitData() {
-  if (fitCache) return fitCache;
-  const m = hwFitMinde(), gm = gradientMinde({ halvings: 5 }), ad = adaptive(), rt = rayTrace(), es = edgeSeeker();
-  const n9 = (x) => +x.toPrecision(9);
-  const adHx0 = hexBody(0, 0.5, null), adHxA98 = hexBody(0, 0.5, ES_ENC['a98-rgb'].p);
-  const esHx0 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, null), esHxA98 = hexBody(`var(--gamut--es-a, ${n9(A75)})`, 0.75, ES_ENC['a98-rgb'].p);
-  const kc = Object.fromEntries(Object.keys(ADAPTIVE_TARGETS).map((g) => [g, adaptiveConstants(g, g === 'a98-rgb' ? ES_ENC[g].p : 1)]));
-  const sv = Object.fromEntries(['rec2020', 'a98-rgb', 'prophoto-rgb'].map((g) => [g, secVals(g)]));
-  const kcDecls = (g) => {
-    const kg = g === 'display-p3' ? 'srgb' : g;
-    const prec = ['display-p3', 'rec2020', 'a98-rgb'].includes(g) ? 4 : 5;
-    return `--gamut--ad-s: ${kc[kg].s}; --gamut--ad-h0: ${kc[kg].h0}; --gamut--ad-hx: ${g === 'a98-rgb' ? adHxA98 : adHx0}; --gamut--ad-p: ${kc[g].p}; ${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--gamut--oc${i}: ${+kc[g][`m${i}`].toPrecision(prec)};`).join(' ')}`;
-  };
-  return (fitCache = { m, gm, ad, rt, es, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 });
-}
+const fitTemplates = () => loadFold('fit-call.mjs');
 const inTopScope = (decl) => {
   for (let p = decl.parent?.parent; p && p.type !== 'root'; p = p.parent) {
     if (p.type !== 'atrule' || p.name !== 'layer') return false;
@@ -633,139 +577,6 @@ const canHoist = (inputs, decl, hoistedOuts, pendingOuts) => {
   return true;
 };
 const isRootRule = (rule) => rule.type === 'rule' && /^(:root|html)$/i.test(rule.selector.trim());
-const fitLinOf = (g) => (g === 'srgb' ? 'srgb-linear' : g === 'display-p3' ? 'display-p3-linear' : g);
-
-function emitFitTagSetup(method, target, tag, data, { mainDecls, p3Decls, r20Decls, ffDecls }) {
-  const { m, gm, ad, rt, kc, sv, kcDecls, adHx0, adHxA98, esHx0, esHxA98 } = data;
-  const renT = (t) => t.replace(/--(?:gamut-[a-zA-Z0-9_-]+|_[a-z0-9]+)/g, (n) => `${n}_${tag}`);
-  const g = target === 'screen' ? 'srgb' : target;
-  if (method === 'grad') {
-    mainDecls.push(renT(`--gamut--tgt: ${g};`));
-    for (const d of gm.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'screen') {
-      p3Decls.push(renT('--gamut--tgt: display-p3;'));
-      r20Decls.push(renT('--gamut--tgt: rec2020;'));
-    }
-    return;
-  }
-  if (method === 'css') {
-    mainDecls.push(renT(`--_t:${g};`));
-    for (const d of m.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'screen') {
-      p3Decls.push(renT('--_t:display-p3;'));
-      r20Decls.push(renT('--_t:rec2020;'));
-    }
-    return;
-  }
-  if (method === 'adaptive') {
-    mainDecls.push(renT(`--gamut--lin: ${fitLinOf(g)}; ${kcDecls(g)}`));
-    for (const d of ad.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'screen') {
-      p3Decls.push(renT(`--gamut--lin: display-p3-linear; ${kcDecls('display-p3')}`));
-      r20Decls.push(renT(`--gamut--lin: rec2020; ${kcDecls('rec2020')}`));
-    }
-    return;
-  }
-  if (method === 'ray-trace') {
-    const lin = g === 'display-p3' ? 'display-p3-linear' : 'srgb-linear';
-    const extra = ['rec2020', 'a98-rgb', 'prophoto-rgb'].includes(g) ? ` ${secRows(g)} --gamut--clip: ${g}; --gamut--rk: ${RAY_FAR};` : '';
-    mainDecls.push(renT(`--gamut--lin: ${lin};${extra}`));
-    for (const d of rt.helperDecls ?? []) mainDecls.push(renT(d));
-    if (target === 'screen') {
-      p3Decls.push(renT('--gamut--lin: display-p3-linear;'));
-      r20Decls.push(renT(`--gamut--lin: srgb-linear; ${secRows('rec2020')} --gamut--clip: rec2020; --gamut--rk: ${RAY_FAR};`));
-    }
-    return;
-  }
-  const kg = g === 'display-p3' ? 'srgb' : g;
-  const hx = g === 'a98-rgb' ? `--gamut--ad-hx: ${adHxA98}; --gamut--es-hx: ${esHxA98};` : `--gamut--ad-hx: ${adHx0}; --gamut--es-hx: ${esHx0};`;
-  const extra = ['rec2020', 'a98-rgb'].includes(g) ? ` --gamut--fl: srgb-linear; --gamut--dist: ${sv[g].dist}; --gamut--es-a: ${ES_ENC[g].a}; --gamut--es-p: ${ES_ENC[g].p};` : '';
-  mainDecls.push(renT(`--gamut--lin: ${fitLinOf(g)}; --gamut--ad-s: ${kc[kg].s}; --gamut--ad-h0: ${kc[kg].h0}; ${hx}${extra}`));
-  if (target === 'screen') {
-    p3Decls.push(renT('--gamut--lin: display-p3-linear;'));
-    r20Decls.push(renT(`--gamut--lin: rec2020; --gamut--ad-s: ${kc.rec2020.s}; --gamut--ad-h0: ${kc.rec2020.h0}; --gamut--fl: srgb-linear; --gamut--dist: ${sv.rec2020.dist}; --gamut--es-a: ${ES_ENC.rec2020.a}; --gamut--es-p: ${ES_ENC.rec2020.p};`));
-  }
-}
-
-function emitFitItem(method, { k, input, target, externalInput = false }, ren, { m, gm, ad, rt, es }, { mainDecls, r20Decls, ffDecls }) {
-  if (method === 'css') {
-    if (!externalInput) mainDecls.push(`--_i_${k}:${input};`);
-    mainDecls.push(ren(`--_r:${m.srcExpr};`));
-    for (const d of m.decls) mainDecls.push(ren(d));
-    mainDecls.push(`--gamut-out_${k}:${ren(m.out)};`);
-    return;
-  }
-  if (!externalInput) mainDecls.push(`--gamut-in_${k}: ${input};`);
-  mainDecls.push(`--gamut--in0_${k}: ${ren(IN0)};`);
-  if (method === 'grad') {
-    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) round(l, 0.000001) calc(min(c, 4) * max(0, sign(l * (1 - l)))) h / none);'));
-    for (const d of gm.decls) mainDecls.push(ren(d));
-    mainDecls.push(`--gamut-out_${k}: ${ren(gm.out)};`);
-    return;
-  }
-  if (method === 'adaptive') {
-    mainDecls.push(ren('--gamut--src: oklch(from var(--gamut--in0) l c h / none);'));
-    for (const d of ad.decls) mainDecls.push(ren(d));
-    const wideDecls = [ren(`--gamut--ad-p2: ${ad.p2Expr};`), ren(`--gamut--ad-p3: ${ad.p3Expr};`), ren('--gamut--ad-pf: var(--gamut--ad-p3);')];
-    if (['rec2020', 'a98-rgb', 'prophoto-rgb'].includes(target)) mainDecls.push(...wideDecls);
-    else if (target === 'screen') r20Decls.push(...wideDecls);
-    if (target === 'a98-rgb') mainDecls.push(ren(`--gamut--ad-lpf: ${ad.a98Lp};`), ren(`--gamut--ad-ex: ${ad.a98Exit};`));
-    mainDecls.push(`--gamut-out_${k}: ${ren(ad.out)};`);
-    return;
-  }
-  if (method === 'ray-trace') {
-    mainDecls.push(ren(rt.src));
-    for (const d of rt.decls) mainDecls.push(ren(d));
-    mainDecls.push(`--gamut-out_${k}: ${ren(rt.out)};`);
-    if (rt.ff?.length) ffDecls.push(...rt.ff.map(ren));
-    return;
-  }
-  mainDecls.push(ren(es.src));
-  for (const d of es.decls) mainDecls.push(ren(d));
-  if (target === 'rec2020') mainDecls.push(ren(es.s2Decl), ren('--gamut--es-sf: var(--gamut--es-s2);'));
-  else if (target === 'screen') r20Decls.push(ren(es.s2Decl), ren('--gamut--es-sf: var(--gamut--es-s2);'));
-  mainDecls.push(`--gamut-out_${k}: ${ren(es.out)};`);
-}
-
-const fitTagOf = (method, target) => (method === 'css' ? FIT_TAG[target].slice(0, 2) : `${FIT_MCH[method]}_${FIT_TAG[target]}`);
-
-function emitFitGroup(sel, items, propsOut, { hoistedTags = null } = {}) {
-  const data = fitData();
-  const objs = { css: data.m, grad: { ...data.gm, regs: data.gm.fused }, adaptive: data.ad, 'ray-trace': data.rt, 'edge-seeker': data.es };
-  const regColor = (name, inh = false) => `@property ${name}{syntax:'<color>';inherits:${inh};initial-value:${inh ? 'transparent' : 'black'}}`;
-  const rename = (text, k, regSet, tag, seedVar = 'var(--gamut-in)') => text
-    .replaceAll(SEED, seedVar)
-    .replace(/--(?:gamut-[a-zA-Z0-9_-]+|_[a-z0-9]+)/g, (name) => (regSet.has(name) ? `${name}_${k}` : `${name}_${tag}`));
-  const byMethod = new Map();
-  for (const it of items) {
-    if (!byMethod.has(it.method)) byMethod.set(it.method, []);
-    byMethod.get(it.method).push(it);
-  }
-  const blocks = [];
-  const P3_SUP = '@supports (color: color(display-p3-linear 1 0 0))';
-  for (const [method, list] of byMethod) {
-    const obj = objs[method];
-    const declVars = [...(obj.decls ?? []), ...(obj.ff ?? [])].map((d) => d.match(/^(--[\w-]+):/)?.[1]).filter(Boolean);
-    const regSet = new Set(['--gamut-in', '--gamut-out', '--gamut--in0', '--gamut--src', '--gamut--t2', '--gamut--ad-ex', '--gamut--ad-lpf', '--gamut--ad-pf', '--gamut--es-sf', '--_i', '--_r', '--_m', ...declVars, ...obj.regs]);
-    const buckets = { mainDecls: [], p3Decls: [], r20Decls: [], ffDecls: [] };
-    const seenTags = new Set();
-    for (const item of list) {
-      propsOut.push(regColor(`--gamut-out_${item.k}`, true));
-      const baseRegs = obj.noIn0 ? obj.regs : ['--gamut--in0', '--gamut--src', ...obj.regs];
-      for (const r of baseRegs) propsOut.push(regColor(`${r}_${item.k}`, false));
-      const tag = fitTagOf(method, item.target);
-      if (!seenTags.has(tag) && !hoistedTags?.has(tag)) { seenTags.add(tag); emitFitTagSetup(method, item.target, tag, data, buckets); }
-      const seedVar = method === 'css' ? 'var(--_i)' : 'var(--gamut-in)';
-      emitFitItem(method, item, (t) => rename(t, item.k, regSet, tag, seedVar), data, buckets);
-    }
-    const parts = [`${sel} { ${buckets.mainDecls.join(' ')} }`];
-    if (buckets.p3Decls.length) parts.push(method === 'css' || method === 'grad' ? `@media (color-gamut: p3) { ${sel} { ${buckets.p3Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: p3) { ${sel} { ${buckets.p3Decls.join(' ')} } } }`);
-    if (buckets.r20Decls.length) parts.push(method === 'css' || method === 'grad' ? `@media (color-gamut: rec2020) { ${sel} { ${buckets.r20Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: rec2020) { ${sel} { ${buckets.r20Decls.join(' ')} } } }`);
-    if (buckets.ffDecls.length) parts.push(`@supports (-moz-orient: inline) { ${sel} { ${buckets.ffDecls.join(' ')} } }`);
-    blocks.push(`@supports ${GUARD} {\n${parts.join('\n')}\n}`);
-  }
-  return blocks;
-}
 
 // a part loaded from parts/<file>.css: its base declarations, nested @supports/@media/@container overrides,
 // optional modifier variants (such as .gamut-mix-paint or .gamut-hdr-aces), optional child readback rules for
@@ -1209,6 +1020,12 @@ export const FUNCTIONS = {
   'color-mix': mixPartSpec(colorMix),
   'device-cmyk': part('device-cmyk', '.gamut-device-cmyk', '--gamut-out', deviceCmyk, { hoistable: true }),
   'color-hdr': hdr, 'hdr-color': hdr,
+  '--gamut-cmyk-from': part('soft-proof','.gamut-soft-proof','--gamut-cmyk-cmy',args => {
+    const items=cut(args,',');
+    if (items.length>5) return {refuse:'--gamut-cmyk-from() takes 1 to 5 arguments'};
+    if (items.length===5) items.splice(4,0,'none');
+    return gamutSoftProof(items.join(','));
+  },{hoistable:true,variants:softProofVariants,drop:['--gamut-out','--gamut-cmyk-k']}),
   '--gamut-fit-screen': { out: '--gamut-out', read: fitScreen, ambient: [], hoistable: true },
   '--gamut-fit-gradient': { out: '--gamut-out', read: fitGradient, ambient: [], hoistable: true },
 };
@@ -1245,8 +1062,6 @@ const namedWithMacros = (text, k, keep, macroMap) => text.replace(/--gamut-[a-zA
 ));
 
 const chainKey = (chain) => chain.map(([n, p]) => `${n}\0${p}`).join('\x01');
-const PROFILE_TGT_SET = new Set(['srgb', 'display-p3', 'a98-rgb', 'rec2020', 'prophoto-rgb']);
-const PROFILE_TGT_SYNTAX = 'srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb';
 const HAS_PSEUDO_EL = /::|:(?:before|after|first-line|first-letter|-webkit-|-moz-)\b/i;
 
 function enclosingNonLayerAt(rule) {
@@ -1270,24 +1085,6 @@ function canShareRule(d) {
   const enclosingAt = enclosingNonLayerAt(d.parent);
   if (enclosingAt === null) return null;
   return { fullSel, enclosingAt, atKey: chainKey(enclosingAt) };
-}
-
-function sameRuleLiteralTarget(rule) {
-  let val = null;
-  rule.each((n) => {
-    if (n.type === 'decl' && n.prop === '--gamut-target') val = n.value.trim().toLowerCase();
-  });
-  return val && PROFILE_TGT_SET.has(val) ? val : null;
-}
-
-function profileTgtProps(tgtProp, needsMediaScreen) {
-  const base = `@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:srgb}`;
-  if (!needsMediaScreen) return [base];
-  return [
-    base,
-    `@media (color-gamut:p3){@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:display-p3}}`,
-    `@media (color-gamut:rec2020){@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:rec2020}}`,
-  ];
 }
 
 // Compute pure invariant --gamut--* token macros in a part slice that never depend on slot inputs or @property regs.
@@ -1334,12 +1131,13 @@ function allocPendingHoist(ctx, st, key) {
 }
 
 function ensureFitStop(ctx, d, st, input, target, method, hoist, fromGrad = false) {
-  const normKey = `fit\0${normText(input)}\0${target}\0${method}`;
+  const bounded = method==='css' && target==='srgb' && !!st.bounded?.has(input);
+  const normKey = (bounded ? 'bounded-' : '') + `fit\0${normText(input)}\0${target}\0${method}`;
   if (hoist) {
     const hit = ctx.hoistFitMap.get(normKey) ?? st.pendingHoistFits.find((x) => x.key === normKey)?.k;
     if (hit) return { k: hit, reused: true };
     const k = allocPendingHoist(ctx, st, normKey);
-    st.pendingHoistFits.push({ key: normKey, k, input, target, method, fromGrad, outVar: `--gamut-out_${k}` });
+    st.pendingHoistFits.push({ key: normKey, k, input, target, method, bounded, fromGrad, outVar: `--gamut-out_${k}` });
     st.pendingOuts.add(`--gamut-out_${k}`);
     return { k, reused: false };
   }
@@ -1348,7 +1146,8 @@ function ensureFitStop(ctx, d, st, input, target, method, hoist, fromGrad = fals
   if (lHit) return { k: lHit, reused: true };
 
   // Cross-rule shared template lowering for dynamic --gamut-fit-screen() calls across multiple rules.
-  const shareInfo = !fromGrad ? canShareRule(d) : null;
+  // A shared property template could also receive unrestricted colors.
+  const shareInfo = !fromGrad && !bounded ? canShareRule(d) : null;
   if (shareInfo) {
     const exactKey = `fit\0${shareInfo.atKey}\0${method}\0${target}\0${normText(input)}`;
     const isCustomProp = d.prop.startsWith('--');
@@ -1392,7 +1191,7 @@ function ensureFitStop(ctx, d, st, input, target, method, hoist, fromGrad = fals
   }
 
   const k = `${ctx.scope}${++st.sid}`;
-  st.pendingLocalFits.push({ key: normKey, k, input, target, method });
+  st.pendingLocalFits.push({ key: normKey, k, input, target, method, bounded });
   st.add.push([`--gamut-out_${k}`, input]);
   return { k, reused: false };
 }
@@ -1402,24 +1201,27 @@ function rewriteFitOrGradientCall(ctx, d, st, got, onRoot) {
     const { input, target, method } = got.fit;
     const hoist = onRoot || canHoist([input], d, ctx.hoistedOuts, st.pendingOuts);
     const res = ensureFitStop(ctx, d, st, input, target, method, hoist);
+    if (got.fit.fastInside && ctx.staticFold) ctx.fastFits.add(res.k);
     if (res.reused) st.dDeduped++;
     return `var(--gamut-out_${res.k})`;
   }
   const { from: gFrom, to: gTo, hue, target, stops } = got.gradient;
+  const ends=ctx.staticFold && loadStaticFold().fixedEndpoints(got.gradient);
   const hoist = onRoot || canHoist([gFrom, gTo], d, ctx.hoistedOuts, st.pendingOuts);
+  const outputs=()=>stops.map((s,k)=>ends?.[k] ??
+    'var(--gamut-out_'+ensureFitStop(ctx,d,st,s,target,'grad',hoist,true).k+')').join(', ');
   if (hoist) {
     const gradKey = `grad\0${normText(gFrom)}\0${normText(gTo)}\0${hue}\0${target}`;
     const hit = ctx.hoistGradMap.get(gradKey) ?? st.pendingHoistGrads.find((x) => x.key === gradKey)?.ks;
     if (hit) {
       st.dDeduped++;
-      return hit.map((k) => `var(--gamut-out_${k})`).join(', ');
+      return hit;
     }
-    const ks = stops.map((s) => ensureFitStop(ctx, d, st, s, target, 'grad', true, true).k);
+    const ks = outputs();
     st.pendingHoistGrads.push({ key: gradKey, ks });
-    return ks.map((k) => `var(--gamut-out_${k})`).join(', ');
+    return ks;
   }
-  const ks = stops.map((s) => ensureFitStop(ctx, d, st, s, target, 'grad', false, true).k);
-  return ks.map((k) => `var(--gamut-out_${k})`).join(', ');
+  return outputs();
 }
 
 function rewritePaletteCall(ctx, d, st, got, onRoot) {
@@ -1445,7 +1247,7 @@ function rewritePaletteCall(ctx, d, st, got, onRoot) {
   return `var(--gamut-out_${k})`;
 }
 
-function selectPartSlice(f, got) {
+function selectPartSlice(f, got, name) {
   const outProp = got.out ?? f.out;
   const otherOuts = new Set((f.outs ?? [outProp]).filter((o) => o !== outProp));
   const { decls: baseDecls, paintDecls, variantDecls, variantAt, atRules: rawAtRules, childByOut = {}, childAllEngines = false, props: rawReg } = f.text;
@@ -1460,8 +1262,8 @@ function selectPartSlice(f, got) {
   const hasExplicitVariant = (got.variant && got.variant !== 'paint' && (variantDecls?.[got.variant] !== undefined || got.variant === 'fogra39')) || Boolean(got.variants?.length);
   if (hasExplicitVariant) {
     // Explicit preset (e.g. --gamut-hdr-tone(c, aces), --gamut-zcam(..., dim, ..., d50), --gamut-soft-proof(..., uncoated)):
-    // drop ambient @container queries (and Chrome inline if() VC switches when dropIfOnVariant is set).
-    atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p))));
+    // drop ambient @container queries (and Chrome inline if() VC switches when dropIfOnVariant is set, keeping WebKit's Q3 repair).
+    atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p) && !p.includes('font:-apple-system-body'))));
   } else if (got.targetVariant) {
     // Explicit target (e.g. --gamut-screen-edge(c, 0.8, display-p3)): drop @media/@container target switches and apply target's rules
     atRules = [
@@ -1469,31 +1271,54 @@ function selectPartSlice(f, got) {
       ...(variantAt?.[got.targetVariant] ?? []),
     ];
   }
+  // currentColor stays symbolic through the class's typed grey flag.
+  // Use the same branch-free correction in live and flattened calls.
+  if ((f.read === gamutHdrTone || f.read === gamutCam16Vc) && got.set.some(([p, v]) => p === '--gamut-in' && /currentcolor|var\(/i.test(v))) {
+    const { inlineOpaqueHue, inlineAlphaHue } = loadFold('native-color.mjs');
+    const isCam = f.read === gamutCam16Vc;
+    const flagProp = isCam ? '--gamut--v19' : '--gamut--res';
+    const repair = isCam ? inlineAlphaHue('var(--gamut-in,black)') : inlineOpaqueHue('var(--gamut-in,black)');
+    atRules = atRules.map(a => ({
+      ...a,
+      decls: a.decls.filter(([p]) => p !== flagProp).map(([p, v]) =>
+        [p, v.startsWith(`if(style(${flagProp}:`) ? repair : v]),
+    }));
+  }
+  const fixed = name && specialize().fixedCall(name, got, decls, atRules);
+  if (fixed) decls = fixed.decls;
+  if (fixed?.atRules) atRules = fixed.atRules;
   // Collect custom properties actually referenced by this slice so multi-class parts emit zero dead @property rules.
   const used = new Set([outProp]);
-  const scan = (s) => { for (const m of s.matchAll(/--gamut-[a-zA-Z0-9_-]+/g)) used.add(m[0]); };
-  for (const [p, v] of decls) { used.add(p); scan(v); }
-  for (const a of atRules) {
-    for (const [, pr] of a.chain) scan(pr);
-    for (const [p, v] of a.decls) { used.add(p); scan(v); }
-  }
-  for (const [p, v] of childBase) { used.add(p); scan(v); }
-  for (const a of childAt) {
-    for (const [, pr] of a.chain) scan(pr);
-    for (const [p, v] of a.decls) { used.add(p); scan(v); }
-  }
+  const scan = entries => {
+    for (const [p, v] of entries) {
+      used.add(p);
+      for (const m of v.matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
+    }
+  };
+  scan(decls);
+  scan(childBase);
+  for (const a of [...atRules, ...childAt]) { scan(a.chain); scan(a.decls); }
   const reg = rawReg
     .filter((entry) => !otherOuts.has(entry.name) && used.has(entry.name) && !(got.targetVariant && entry.mediaGamut))
     .map((entry) => entry.text);
-  return { outProp, reg, decls, atRules, childBase, childAt, childAllEngines };
+  // Spectral output is a concrete expression of the registered input.
+  // Keep that pin for invalid inputs and share it across all four banks.
+  if (got.matrix && got.entry==='--gamut-spectral-31')
+  {
+    const i=reg.findIndex(r=>r.startsWith('@property '+outProp+'{'));
+    if (i<0) throw Error('Missing spectral output');
+    reg.splice(i,1);
+  }
+  if (got.project) reg.push("@property --gamut--y-pin{syntax:'<color>';inherits:false;initial-value:transparent}");
+  return { outProp, reg, decls, atRules, childBase, childAt, childAllEngines, key: fixed?.key };
 }
 
 function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
-  const slice = selectPartSlice(f, got);
+  const slice = selectPartSlice(f, got, ctx.staticFold && name);
   const { outProp, reg, decls, atRules, childBase, childAt, childAllEngines } = slice;
   const ambient = got.targetVariant ? f.ambient.filter((a) => a !== '--gamut-target') : f.ambient;
   const mapChain = (chain, k, macroMap = null) => chain.map(([n, p]) => [n, n === 'container' ? namedWithMacros(p, k, ambient, macroMap) : p]);
-  const vTag = got.variants?.length ? got.variants.join(',') : got.variant ?? got.targetVariant ?? '';
+  const vTag = got.matrix ? slice.key : got.variants?.length ? got.variants.join(',') : got.variant ?? got.targetVariant ?? '';
   const partKind = vTag ? `${name}:${outProp}:${vTag}` : `${name}:${outProp}`;
   const normSet = got.set.map(([p, v]) => `${p}=${normText(v)}`).join('\0');
   const normKey = `part\0${partKind}\0${normSet}`;
@@ -1564,7 +1389,7 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
         st.dDeduped++;
         st.pendingPartPropRuleUses.add(propHit);
         st.pendingSharedPartJoins.push({
-          group: propHit, via: 'prop', decl: d, rule: d.parent, fullSel: shareInfo.fullSel,
+          group: propHit, via: 'prop', decl: d, rule: d.parent, fullSel: shareInfo.fullSel, slice,
           set: got.set, normSet, prop: d.prop.toLowerCase(),
         });
         st.pendingLocalParts.push({ key: localKey, outVar: propHit.outVar });
@@ -1574,7 +1399,7 @@ function rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where) {
     const k = `${ctx.scope}${++st.sid}`;
     const outVar = `${outProp}_${k}`;
     const group = {
-      k, outVar, outProp, name, partKind, slice, ambient,
+      k, outVar, outProp, name, partKind, slice, ambient, got,
       enclosingAt: shareInfo.enclosingAt,
       exactKey, propKey,
       firstProp: d.prop.toLowerCase(),
@@ -1707,7 +1532,37 @@ function commitDeclState(ctx, d, st) {
   for (const [name, c] of Object.entries(st.count)) ctx.by[name] = (ctx.by[name] ?? 0) + c;
 }
 
-export function compile(css, { from, all = false, staticFold = false } = {}) {
+// Branches share one used color scheme. Resolve every occurrence with
+// the same choice, including those nested under another light-dark().
+function themeBranches(value) {
+  const calls=scanCssFunctionCalls(value,key=>key==='light-dark');
+  if (!calls.length) return;
+  const results=[];
+  for (const side of [0,1]) {
+    let s=value;
+    for (const [at,,open] of calls.slice().reverse()) {
+      const call=callAt(s,at,open);
+      if (!call) return;
+      const pair=cut(call.args,',');
+      if (pair.length!==2 || !pair.every(x=>x && !isOmitted(x) && loadStaticFold().isStaticColor(x))) return;
+      s=s.slice(0,at)+pair[side]+s.slice(call.end);
+    }
+    results.push(s);
+  }
+  return results;
+}
+
+export function compile(css, { from, all = false, staticFold = false, paths, branchPaths, contrastPaths, guardPaths } = {}) {
+  if (paths !== undefined && staticFold) {
+    return loadFold('path-fold.mjs').compilePaths({
+      css, paths, branchPaths, contrastPaths, guardPaths, themeBranches, postcss, compile: compileRules, opts: { from, all, staticFold }, hashKey,
+      functions: FUNCTIONS, scan: scanCssFunctionCalls, callAt, fold: loadStaticFold().tryStaticFold,
+    });
+  }
+  return compileRules(css, { from, all, staticFold });
+}
+
+function compileRules(css, { from, all, staticFold }, replayGradient) {
   const root = postcss.parse(css, { from });
   const sheetHash = hashKey((from ? `${from}\0` : '') + css);
   const scopeN = parseInt(sheetHash.slice(0, 5), 36);
@@ -1716,7 +1571,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
   const hasAmbientTarget = /--gamut-target\s*:/.test(css);
   const hasAmbientHeadroom = /--gamut-headroom\s*:/.test(css);
   const ctx = {
-    scope, sharedScope, hasAmbientTarget, hasAmbientHeadroom,
+    scope, sharedScope, hasAmbientTarget, hasAmbientHeadroom, staticFold, fastFits: new Set(),
     refused: [], head: [], by: {}, calls: 0, folded: 0, slotId: 0, hoisted: 0, deduped: 0,
     usedHoistIds: new Set(), hoistFitMap: new Map(), hoistFitList: [],
     hoistGradMap: new Map(), hoistPalMap: new Map(), hoistPalList: [],
@@ -1740,17 +1595,26 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
     const st = {
       value: d.value, sid: ctx.slotId, dCalls: 0, dFolded: 0, dDeduped: 0,
       add: [], props: [], count: {}, pendingOuts: new Set(), pendingIds: new Set(),
-      profileTgtProps: new Set(),
+      profileTgtProps: new Set(), knownSRGB: new Set(),
       pendingHoistFits: [], pendingHoistGrads: [], pendingHoistPals: [], pendingHoistParts: [],
       pendingLocalFits: [], pendingLocalPals: [], pendingLocalParts: [], pendingLocalAt: [], pendingLocalParent: [],
       pendingSharedFitNew: [], pendingSharedFitJoins: [], pendingFitPropRuleUses: new Set(),
       pendingSharedPartNew: [], pendingSharedPartJoins: [], pendingPartPropRuleUses: new Set(),
     };
+    const chains=staticFold && starts.length>1 && /--gamut-(adapt|spectral-31)\(/.test(d.value)
+      ? specialize().adaptationChains(d.value,starts,callAt,FUNCTIONS,loadStaticFold()) : null;
     const spans = starts.map(([at, , openIdx]) => [at, callAt(st.value, at, openIdx)?.end ?? at]);
     for (const [at, name, openIdx] of starts.reverse()) {
       const c = callAt(st.value, at, openIdx); if (!c) { ctx.refused.push(`${where}: an unclosed ${name}(`); return; }
       const inner = spans.some(([a, e]) => a < at && e > at);
-      const f = FUNCTIONS[name], got = f.read(c.args, { all: all && !inner });
+      const chain=chains?.get(at);
+      if (chain===false) {
+        st.dCalls++;
+        st.count[name]=(st.count[name]??0)+1;
+        continue;
+      }
+      const entry=chain?.entry ?? name;
+      const f = FUNCTIONS[entry], got = chain ?? f.read(c.args, { all: all && !inner });
       if (got === null) continue;
       if (got.refuse) { ctx.refused.push(`${where}: ${name}(${c.args}): ${got.refuse}`); return; }
       if (d.parent.type !== 'rule') { ctx.refused.push(`${where}: ${name}() outside a style rule`); return; }
@@ -1758,60 +1622,66 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       const targetBlocked = ctx.hasAmbientTarget && amb.includes('--gamut-target');
       const headroomBlocked = ctx.hasAmbientHeadroom && amb.includes('--gamut-headroom');
       let rep = null;
-      if (staticFold && !targetBlocked && !headroomBlocked) {
-        rep = loadStaticFold().tryStaticFold(name, got);
-        if (rep !== null) st.dFolded++;
-      } else if (staticFold && targetBlocked && !headroomBlocked) {
-        const pf = loadStaticFold().tryProfileFold(name, got, { sameRuleTarget: sameRuleLiteralTarget(d.parent) });
-        if (pf?.kind === 'const') {
-          rep = pf.value;
-          st.dFolded++;
-        } else if (pf?.kind === 'color-profile') {
-          st.props.push(...profileTgtProps(pf.tgtProp, pf.needsMediaScreen));
-          st.profileTgtProps.add(pf.tgtProp);
-          rep = pf.expr;
-          st.dFolded++;
-        } else if (pf?.kind === 'num-profile') {
-          const k = `${ctx.scope}${++st.sid}`;
-          const outVar = `--gamut-out_${k}`;
-          const baseV = pf.values.srgb;
-          const diffEntries = Object.entries(pf.values).filter(([t, v]) => t !== 'srgb' && v !== baseV);
-          st.add.push([outVar, baseV]);
-          const ifBranches = diffEntries.map(([t, v]) => `style(--gamut-target:${t}):${v}`).join(';');
-          st.pendingLocalAt.push({
-            chain: [['supports', IF_COND]],
-            decls: [`${outVar}:if(${ifBranches};else:${baseV});`],
-          });
-          for (const [t, v] of diffEntries) {
-            st.pendingLocalAt.push({
-              chain: [['supports', `not ${IF_COND}`], ['container', `style(--gamut-target:${t})`]],
-              decls: [`${outVar}:${v};`],
+      if (staticFold && !chain && !headroomBlocked) {
+        const fold = loadStaticFold();
+        if (!targetBlocked) rep = got.gradient && replayGradient ? replayGradient(name, got) : fold.tryStaticFold(name, got);
+        if (rep===null && !targetBlocked && !got.gradient && name.startsWith('--gamut-') &&
+            /light-dark\(/i.test(c.args) && !/(?:color-equal|contrast-score|delta-e)$/.test(name)) {
+          const pair=themeBranches(c.args);
+          if (pair) {
+            const colors=pair.map(args=>{
+              const branch=f.read(args,{all:all && !inner});
+              return branch && !branch.refuse && fold.tryStaticFold(name,branch);
             });
+            if (colors.every(fold.isStaticColor)) rep='light-dark('+colors.join(',')+')';
           }
-          rep = `var(${outVar})`;
-          st.dFolded++;
+        }
+        if (rep !== null) st.dFolded++;
+        else rep = fold.tryProfileFold(name, got, {
+          state: st, scope: ctx.scope, rule: d.parent, targetBlocked, ifCond: IF_COND, inner,
+        });
+      }
+      if (rep === null && staticFold && at === 0 && c.end === st.value.length &&
+          /^(?:background|background-color)$/.test(d.prop) && got.set?.[0]?.[1]?.toLowerCase() === 'currentcolor' &&
+          name.startsWith('--gamut-') && f.out === '--gamut-out' && !got.fit && !got.gradient && !got.palette) {
+        const tree = loadFold('native-color.mjs').nativeColor(name, got, f, selectPartSlice(f, got, name));
+        if (tree) {
+          rep = tree.value;
+          d.after(postcss.atRule({ name: 'supports', params: '(font:-apple-system-body)' })
+            .append(d.clone({ value: tree.guarded })));
         }
       }
       if (rep === null) {
+        if (name==='--gamut-cam16-fit' && st.spectra?.has(got.set[0][1])) got.spectralInput = true;
         const onRoot = isRootRule(d.parent) && inTopScope(d);
         if (got.fit || got.gradient) rep = rewriteFitOrGradientCall(ctx, d, st, got, onRoot);
         else if (got.palette) rep = rewritePaletteCall(ctx, d, st, got, onRoot);
         else {
-          const res = rewriteGenericPartCall(ctx, d, st, name, f, got, onRoot, where);
+          const res = rewriteGenericPartCall(ctx, d, st, entry, f, got, onRoot, where);
           if (res.refuse) { ctx.refused.push(res.refuse); return; }
           rep = res.rep;
+          if (staticFold && inner && (name==='--gamut-cvd-sim' || name==='--gamut-hdr-tone') &&
+              specialize().boundedProducer(name,got)) (st.bounded ??= new Set()).add(rep);
         }
       }
+      if (staticFold && name==='--gamut-spectral-31' && inner) (st.spectra ??= new Set()).add(rep);
       st.dCalls++;
       st.count[name] = (st.count[name] ?? 0) + 1;
       st.value = `${st.value.slice(0, at)}${rep}${st.value.slice(c.end)}`;
     }
     if (st.dCalls) {
+      if (st.shareResult?.(ctx,d,st)) {
+        ctx.calls += st.dCalls;
+        ctx.deduped += st.dCalls;
+        for (const [name,n] of Object.entries(st.count)) ctx.by[name] = (ctx.by[name]??0)+n;
+        return;
+      }
       ctx.folded += st.dFolded;
       commitDeclState(ctx, d, st);
     }
   });
 
+  ctx.finishChains?.(ctx);
   const {
     refused, head, by, calls, folded, hoisted, deduped,
     hoistFitList, hoistPalList, hoistPartDecls, hoistPartAt,
@@ -1847,22 +1717,22 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
   // Hoist fit-screen tag setup macros onto :root when 2+ emitted fit buckets share the same (method, target) tag.
   const fitTagUses = new Map();
   const countTag = (method, target) => {
-    const tag = fitTagOf(method, target);
+    const tag = fitTemplates().fitTagOf(method, target);
     fitTagUses.set(tag, (fitTagUses.get(tag) ?? 0) + 1);
   };
   for (const list of localFit.values()) {
     const seen = new Set();
-    for (const it of list) { const tag = fitTagOf(it.method, it.target); if (!seen.has(tag)) { seen.add(tag); countTag(it.method, it.target); } }
+    for (const it of list) { const tag = fitTemplates().fitTagOf(it.method, it.target); if (!seen.has(tag)) { seen.add(tag); countTag(it.method, it.target); } }
   }
   for (const g of multiFitGroups) countTag(g.method, g.target);
   if (hoistFitList.length) {
     const seen = new Set();
-    for (const it of hoistFitList) { const tag = fitTagOf(it.method, it.target); if (!seen.has(tag)) { seen.add(tag); countTag(it.method, it.target); } }
+    for (const it of hoistFitList) { const tag = fitTemplates().fitTagOf(it.method, it.target); if (!seen.has(tag)) { seen.add(tag); countTag(it.method, it.target); } }
   }
   const hoistedFitTags = new Set([...fitTagUses.entries()].filter(([, n]) => n >= 2).map(([t]) => t));
   const sharedRootFitBlocks = [];
   if (hoistedFitTags.size) {
-    const data = fitData();
+    const data = fitTemplates().fitData();
     const emittedTags = new Set();
     const P3_SUP = '@supports (color: color(display-p3-linear 1 0 0))';
     const rootFitItems = [
@@ -1871,11 +1741,11 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
       ...hoistFitList,
     ];
     for (const it of rootFitItems) {
-      const tag = fitTagOf(it.method, it.target);
+      const tag = fitTemplates().fitTagOf(it.method, it.target);
       if (!hoistedFitTags.has(tag) || emittedTags.has(tag)) continue;
       emittedTags.add(tag);
       const b = { mainDecls: [], p3Decls: [], r20Decls: [], ffDecls: [] };
-      emitFitTagSetup(it.method, it.target, tag, data, b);
+      fitTemplates().emitFitTagSetup(it.method, it.target, tag, data, b);
       const parts = [`:root { ${b.mainDecls.join(' ')} }`];
       if (b.p3Decls.length) parts.push(it.method === 'css' || it.method === 'grad' ? `@media (color-gamut: p3) { :root { ${b.p3Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: p3) { :root { ${b.p3Decls.join(' ')} } } }`);
       if (b.r20Decls.length) parts.push(it.method === 'css' || it.method === 'grad' ? `@media (color-gamut: rec2020) { :root { ${b.r20Decls.join(' ')} } }` : `${P3_SUP} { @media (color-gamut: rec2020) { :root { ${b.r20Decls.join(' ')} } } }`);
@@ -1886,6 +1756,11 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
   // Finalize cross-rule shared generic part groups + hoist invariant --gamut--* macros across 2+ distinct slots.
   const partKindCounts = new Map();
   for (const g of sharedPartGroups) {
+    // A shared template can only bake controls common to every user.
+    // Never duplicate the whole graph just because a preset differs.
+    if (g.slice.key && g.entries.some(e => e.slice && e.slice.key !== g.slice.key))
+      g.slice = selectPartSlice(FUNCTIONS[g.name], g.got);
+    if (g.slice.key) g.partKind += ':' + g.slice.key;
     partKindCounts.set(g.partKind, (partKindCounts.get(g.partKind) ?? 0) + 1);
   }
   const hoistedPartMacros = new Map(); // partKind -> { macroMap: Map<orig, rootName>, rootDecls: string[] }
@@ -1909,7 +1784,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
     const allSameInput = g.entries.every((e) => e.normIn === g.firstNormIn);
     if (allSameInput) {
       const fb = `${sharedSel} { --gamut-out_${g.k}: ${g.entries[0].input}; }`;
-      const fitBlks = emitFitGroup(sharedSel, [{ k: g.k, input: g.entries[0].input, target: g.target, method: g.method }], head, { hoistedTags: hoistedFitTags });
+      const fitBlks = fitTemplates().emitFitGroup(sharedSel, [{ k: g.k, input: g.entries[0].input, target: g.target, method: g.method }], head, { hoistedTags: hoistedFitTags, fastInside: ctx.fastFits });
       sharedBlocks.push(...wrapBlocks(g.enclosingAt, [fb, ...fitBlks]));
     } else {
       const inVar = g.method === 'css' ? '--_i' : '--gamut-in';
@@ -1920,7 +1795,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
         e.decl.before({ prop: `${inVar}_${g.k}`, value: e.input });
       }
       const fb = `${sharedSel} { --gamut-out_${g.k}: var(${inVar}_${g.k}); }`;
-      const fitBlks = emitFitGroup(sharedSel, [{ k: g.k, input: null, target: g.target, method: g.method, externalInput: true }], head, { hoistedTags: hoistedFitTags });
+      const fitBlks = fitTemplates().emitFitGroup(sharedSel, [{ k: g.k, input: null, target: g.target, method: g.method, externalInput: true }], head, { hoistedTags: hoistedFitTags, fastInside: ctx.fastFits });
       sharedBlocks.push(...wrapBlocks(g.enclosingAt, [fb, ...fitBlks]));
     }
   }
@@ -2009,7 +1884,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
     }
   }
   for (const [rule, list] of localFit) {
-    const blocks = emitFitGroup(rule.selector, list, head, { hoistedTags: hoistedFitTags });
+    const blocks = fitTemplates().emitFitGroup(rule.selector, list, head, { hoistedTags: hoistedFitTags, fastInside: ctx.fastFits });
     for (const b of blocks.reverse()) rule.after(postcss.parse(b));
   }
 
@@ -2028,7 +1903,7 @@ export function compile(css, { from, all = false, staticFold = false } = {}) {
   if (hoistBodyDecls.length) hoistBlocks.push(`@supports not ${IF_COND} { body { ${hoistBodyDecls.join(' ')} } }`);
   for (const a of hoistBodyAt.values()) hoistBlocks.push(wrapChain(a.chain, 'body', a.decls));
   if (hoistPalList.length) hoistBlocks.push(...emitPaletteGroup(':root', hoistPalList, head, true).local);
-  if (hoistFitList.length) hoistBlocks.push(...emitFitGroup(':root', hoistFitList, head, { hoistedTags: hoistedFitTags }));
+  if (hoistFitList.length) hoistBlocks.push(...fitTemplates().emitFitGroup(':root', hoistFitList, head, { hoistedTags: hoistedFitTags, fastInside: ctx.fastFits }));
 
   const uniqueHead = [...new Set(head)];
   const out = (uniqueHead.length ? uniqueHead.join('\n') + '\n' : '') + (hoistBlocks.length ? hoistBlocks.join('\n') + '\n' : '') + root.toString();

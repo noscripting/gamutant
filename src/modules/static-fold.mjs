@@ -8,7 +8,7 @@ import { evalKelvinJs } from './kelvin.mjs';
 import { evalAdaptJs } from './adapt.mjs';
 import { evalCvdSimJs } from './cvd-sim.mjs';
 import { evalHdrToneJs } from './hdr-tone.mjs';
-import { evalZcamTransferJs, evalHkMatchJs, evalCam16VcForwardJs, evalCam16VcInverseJs, evalHctVcJs } from './zcam.mjs';
+import { zcamViewingJs, zcamConeToXyz, evalZcamTransferJs, evalHkMatchJs, evalCam16VcForwardJs, evalCam16VcInverseJs, evalHctVcJs } from './zcam.mjs';
 import { solveSoftProofJs } from './soft-proof-eval.mjs';
 import { upsampleSpectral31Js, evalSpectral31Js } from './spectral-31.mjs';
 import { evalIccCmykJs } from './icc-cmyk.mjs';
@@ -16,6 +16,7 @@ import { LUT_FORMULAS } from './lut.mjs';
 import { ciede2000Js, evalContrastScoreJs } from './metrics.mjs';
 import { gamutSpace, targetOf, certifiedMinDeltaE } from './active-set-gma.mjs';
 import { exactMinDe2000 } from './ciede2000-collapse.mjs';
+import { extendChain, clippedResponse, linearValue } from './linear-chain.mjs';
 
 const PAINT_DATA = JSON.parse(readFileSync(new URL('../paint.json', import.meta.url), 'utf8'));
 
@@ -453,6 +454,144 @@ function spaceToXyz65(space, coords) {
   return targetToXyz65(coords, s);
 }
 
+// A hue can stay open even when *every* point on its circle is in gamut.
+// Keep this recognizer deliberately smaller than the literal color parser.
+// In particular, never parseFloat a calc(), an unknown unit or a partial token.
+function hueCircle(input) {
+  const body = /^oklch\((.*)\)$/i.exec(input)?.[1];
+  if (!body) return null;
+  const p = cut(body, ' ');
+  if (p.length !== 3 || !p.slice(0, 2).every(s => /^(?:\d+|\d*\.\d+)%?$/.test(s))) return null;
+  const l = parseFloat(p[0]) / (p[0].endsWith('%') ? 100 : 1);
+  const c = parseFloat(p[1]) * (p[1].endsWith('%') ? .004 : 1);
+  if (!(l > 0 && l < 1 && c > .00001 && c < .5)) return null;
+  const angle = /^[+-]?(?:\d+|\d*\.\d+)(?:deg|rad|turn|grad)?$/i;
+  const variable = /^var\(\s*--[\w-]+\s*(?:,\s*([^()]+))?\)$/i.exec(p[2]);
+  if (variable ? variable[1] && !angle.test(variable[1].trim()) : !angle.test(p[2])) return null;
+  return { l, c, live: !!variable, fallback: !!variable?.[1] };
+}
+
+// Each linear target channel is a weighted sum of (uL + va + wb)^3.
+// Collect the common L^3 and L^2 terms before taking absolute values. Bound
+// the linear form on the chroma disk by its norm, and the remaining square
+// and cube terms separately. Interpolation stays in the lightness interval
+// and below the larger chroma, even on a longer-hue arc.
+function circleBounds(start, end, target) {
+  const lo = Math.min(start.l, end.l), hi = Math.max(start.l, end.l);
+  const c = Math.max(start.c, end.c);
+  const xyz = target === 'prophoto-rgb' ? mm3(M_D65_D50, M_LMS_XYZ65) : M_LMS_XYZ65;
+  return mm3(M_XYZ_SPACE[target], xyz).map(row => {
+    let base = 0, a = 0, b = 0, tail = 0;
+    for (let i = 0; i < 3; i++) {
+      const [u, v, w] = M_OKLAB_LMS[i], x = row[i];
+      const radius = c * Math.hypot(v, w);
+      base += x * u ** 3;
+      a += x * u * u * v;
+      b += x * u * u * w;
+      tail += Math.abs(x) * radius ** 2 * (3 * Math.abs(u) * hi + radius);
+    }
+    const error = 3 * hi * hi * c * Math.hypot(a, b) + tail;
+    // Stay clear of float conversion noise at the cube faces.
+    return [base * lo ** 3 - error, base * hi ** 3 + error];
+  });
+}
+
+function circleFits(start, end, target) {
+  return circleBounds(start, end, target).every(([l,h]) => l > .001 && h < .999);
+}
+
+const corners = (a,b) => Array.from({length:8}, (_, mask) =>
+  a.map((v,i) => mask & (1 << i) ? b[i] : v));
+
+// The box around a two-color sRGB mix encloses its linear RGB values
+// because the transfer is monotone. Test its corners after conversion.
+function mixBox(input) {
+  const body = /^color-mix\(\s*in\s+srgb\s*,(.*)\)$/i.exec(input)?.[1];
+  if (!body) return null;
+  const parts = cut(body, ',').map(s => cut(s, ' '));
+  if (parts.length !== 2 || !parts.every(([color]) => /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color))) return null;
+  const pct = parts.flatMap(p => p.slice(1));
+  if (pct.length !== 1) return null;
+  const prop = /^clamp\(\s*0%\s*,\s*var\(\s*--[\w-]+\s*(?:,\s*(\d+(?:\.\d+)?%))?\)\s*,\s*100%\s*\)$/i.exec(pct[0]);
+  if (!prop) return null;
+  const [a,b] = parts.map(([s]) => parseStaticColor(s).coords);
+  const point = t => a.map((v,i) => srgbToLin(v + t * (b[i] - v)));
+  const points = n => Array.from({length:n}, (_,i) => corners(point(i/n),point((i+1)/n))).flat();
+  const box = points(1).map(x => mv3(M_SRGB_XYZ65, x));
+  return {
+    fallback: !!prop[1], points,
+    fits: target => box.every(xyz => xyz65ToTargetLin(xyz, target).every(v => v > .001 && v < .999)),
+  };
+}
+
+export const toXYZMatrix=m=>mm3(M_SRGB_XYZ65,mm3(m,M_XYZ65_SRGB));
+export const toLinearMatrix=m=>mm3(M_XYZ65_SRGB,mm3(m,M_SRGB_XYZ65));
+export function spectralWeights(lamp,matrix) {
+  const banks=clippedResponse(lamp);
+  if (!banks) throw Error('Unexpected spectral basis');
+  return pin=>linearValue({pin,banks,matrix,mm:mm3,opaque:true});
+}
+
+function chainDomain(input) {
+  const mix = mixBox(input);
+  if (mix) return mix;
+  // Independent channel intervals have no mixing parameter to subdivide.
+  const rgb = /^color\(\s*(srgb(?:-linear)?)\s+(.+)\)$/i.exec(input);
+  if (rgb) {
+    const decode = rgb[1].toLowerCase() === 'srgb' ? srgbToLin : x => x;
+    const bounds = cut(rgb[2],' ').map(token => {
+      if (NUMBER.test(token)) return [+token,+token];
+      const body = /^clamp\((.*)\)$/i.exec(token)?.[1];
+      const p = body && cut(body,',');
+      if (p?.length !== 3 || !NUMBER.test(p[0]) || !NUMBER.test(p[2]) ||
+          !/^var\(\s*--[\w-]+\s*,\s*[+-]?(?:\d+\.?\d*|\.\d+)\s*\)$/i.test(p[1])) return null;
+      // NaN reaches the channel as 0 in Chrome and WebKit even when
+
+      return [Math.min(0,+p[0]),Math.max(+p[0],+p[2])];
+    });
+    if (bounds.length !== 3 || !bounds.every(p=>p && p[0]>=0 && p[0]<=p[1] && p[1]<=1)) return null;
+    const box = corners(bounds.map(p=>decode(p[0])),bounds.map(p=>decode(p[1])));
+    return { points: () => box, fallback: true, fixedBox: true };
+  }
+  const ring = hueCircle(input);
+  if (!ring?.live || !circleFits(ring,ring,'srgb')) return null;
+  const bounds = circleBounds(ring,ring,'srgb');
+  const box = corners(bounds.map(p=>p[0]),bounds.map(p=>p[1]));
+  return { points: () => box, fallback: ring.fallback, hue: true, fixedBox: true };
+}
+
+// Internal to the syntax compiler. No public caller assumptions.
+function mappingRange(name, got) {
+  if (name === '--gamut-spectral-31') {
+    const src = new Map(got.set).get('--gamut-in');
+    const ring = hueCircle(src);
+    // A leading var() could supply "from" and make an rgb() relative.
+    const absolute = /^rgba?\(\s*(?:[+.-]?\d|calc\(|clamp\()/i.test(src);
+    return { unitRGB: absolute || !!mixBox(src) || !!ring && circleFits(ring, ring, 'srgb') };
+  }
+  const { fit, gradient } = got;
+  const cam = name === '--gamut-cam16-fit', de = name === '--gamut-ciede2000-fit';
+  if (!gradient && !fit && !cam && !de && name !== '--gamut-minde-3d') return null;
+  if (fit && fit.method !== 'css') return null;
+  if (!gradient && !fit && (got.set.length !== 1 || got.set[0][0] !== '--gamut-in')) return null;
+  const input = gradient?.from ?? fit?.input ?? got.set[0][1];
+  const start = hueCircle(input), end = gradient ? hueCircle(gradient.to) : start;
+  const box = !gradient && !start && mixBox(input);
+  if (!box && (!start || !end || !(start.live || end.live))) return null;
+  // An absent CIEDE2000 input selects lch(55 110 40), outside this proof.
+  if (de && !(box || start).fallback) return null;
+  const target = (gradient ?? fit)?.target;
+  const screen = target === 'screen';
+  const targets = screen ? ['srgb', 'display-p3', 'rec2020'] : target ? [target] : PROFILE_TARGETS;
+  if (!targets.every(t => box ? box.fits(t) : circleFits(start, end, t))) return null;
+  const property = screen ? '--gamut--range-screen' : cam ? '--gamut--ptgt' : null;
+  const space = property ? 'var(' + property + ')' : target ?? 'srgb-linear';
+  // Reuse the reader's missing-hue substitutions. A single color needs
+  // calc(h) so WebKit converts a missing hue as zero (Q3).
+  const colors = gradient ? gradient.stops : [box ? input : 'oklch(from ' + input + ' l c calc(h))'];
+  return { property, screen, colors: colors.map(s => 'color(from ' + s + ' ' + space + ' r g b)') };
+}
+
 // Exact CSS Color 4 §14.2.1 OKLCh binary-search gamut mapping into target (`srgb | display-p3 | rec2020 | a98-rgb | prophoto-rgb`).
 function staticFitGamut(xyz65, alpha, target) {
   const rawRgb = xyz65ToTarget(xyz65, target);
@@ -521,6 +660,55 @@ function mixTwoInSpace(c1, c2, t2, space, hueMethod = 'shorter') {
     }
   }
   return { coords: out, alpha: aOut, none: outNone };
+}
+
+export const isStaticColor = s => typeof s === "string" && !!parseStaticColor(s);
+
+// Reconstruct cone coordinates at the two ends of an interval in dJ.
+// Fixed C and h make each opponent input an affine function of Iz.
+// Inverse PQ is monotone here. Each cone lies between its endpoints,
+// even when a row of the final RGB transform has mixed signs.
+export function zcamEnvelope(seed) {
+  const xyz=parseStaticColor(seed).xyz65;
+  const vc=zcamViewingJs();
+  const columns=[0,1,2].map(i=>mv3(M_XYZ65_SRGB,zcamConeToXyz([0,1,2].map(k=>+(k===i)),vc)));
+  const rows=columns.map((_,i)=>columns.map(c=>c[i]));
+  const inverse=inv3(rows);
+  const at=dj=>mv3(M_XYZ65_SRGB,evalZcamTransferJs(xyz,vc,vc,{edits:{dj}}).xyz);
+  return {at,bound(a,b,upper) {
+    const x=mv3(inverse,a),y=mv3(inverse,b);
+    return rows.map(row=>row.reduce((s,w,i)=>s+(upper?Math.max:Math.min)(w*x[i],w*y[i]),0));
+  }};
+}
+
+export function pathLab(s) {
+  const c=parseStaticColor(s);
+  if(c && c.alpha===1 && !c.none?.some(Boolean)) return xyz65ToOklab(c.xyz65);
+}
+export const labLinear=v=>mv3(M_XYZ65_SRGB,oklabToXyz65(v));
+
+export function contrastLinear(s) {
+  return mv3(M_XYZ65_SRGB,parseStaticColor(s).xyz65);
+}
+
+// A missing component, unlike an ordinary opaque endpoint, can take
+// its value from the other end even at zero interpolation weight.
+export function fixedEndpoints({from,to,target}) {
+  // Partial component expressions belong to the range proof. Keep
+  // its refusals for missing, malformed and unbounded components.
+  const variable=/^var\(\s*--[\w-]+\s*\)$/;
+  if (variable.test(to)) return {0:fixedEndpoint(from,target)};
+  if (variable.test(from)) return {8:fixedEndpoint(to,target)};
+}
+
+function fixedEndpoint(input,target) {
+  if (target==='screen') return null;
+  const c=parseStaticColor(input);
+  if (!c || c.alpha!==1 || c.none?.some(Boolean)) return null;
+  const lch=colorToSpace(c,'oklch');
+  if (lch.none.some(Boolean) || lch.coords[1]<1e-6) return null;
+  if (!xyz65ToTarget(c.xyz65,target).every(v=>v>=-1e-6 && v<=1.000001)) return null;
+  return staticFitGamut(c.xyz65,1,target);
 }
 
 function staticFitGradient(fromStr, toStr, hue, target) {
@@ -856,12 +1044,16 @@ const HCT_ENV = (() => {
   const PLANES = Array.from({ length: 255 }, (_, i) => { const v = (i + 0.5) / 255; return 100 * (v <= 0.040449936 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); });
   return { K: S2X[1], yFromL, n, z, c, nbb, aw, SD, LIN, PLANES };
 })();
-const solveHctSrgb8 = (hue, chroma, tc) => {
+function materialColor(channels, continuous) {
+  const values=channels.map(v=>v/255);
+  return continuous ? 'color(srgb '+values.join(' ')+')' : fmtColor('srgb',values);
+}
+const solveHctSrgb8 = (hue, chroma, tc, continuous) => {
   const { K, yFromL, n, z, c, nbb, aw, SD, LIN, PLANES } = HCT_ENV;
   const adapt = (x) => { const af = Math.abs(x) ** 0.42; return (Math.sign(x) * 400 * af) / (af + 27.13); };
   const unadapt = (x) => Math.sign(x) * Math.max(0, (27.13 * Math.abs(x)) / (400 - Math.abs(x))) ** (1 / 0.42);
   const delin = (x) => { const v = x / 100; return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055); };
-  const toInt = (lin) => lin.map((x) => Math.min(255, Math.max(0, Math.round(delin(x)))));
+  const toInt = (lin) => lin.map((x) => Math.min(255, Math.max(0, continuous ? delin(x) : Math.round(delin(x)))));
   const hueOf = (lin) => { const [x, y, w] = mv3(SD, lin).map(adapt); return Math.atan2((x + y - 2 * w) / 9, (11 * x - 12 * y + w) / 11); };
   const sanitize = (x) => (x + Math.PI * 8) % (Math.PI * 2);
   const cyclic = (a, b, q) => sanitize(b - a) < sanitize(q - a);
@@ -915,7 +1107,7 @@ const solveHctSrgb8 = (hue, chroma, tc) => {
     ? (() => { const a = solveTone(98), b = solveTone(100); return a.map((v, k) => Math.round((v + b[k]) / 2)); })()
     : solveTone(clT);
 };
-function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
+function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr, continuous) {
   if (stepStr === undefined && toneStr === undefined) return null;
   const col = parseStaticColor(colorStr);
   if (!col) return null;
@@ -935,7 +1127,7 @@ function staticPaletteStep(colorStr, scaleStr, stepStr, toneStr) {
   if (!Number.isFinite(J) || !Number.isFinite(ct) || ct < 0) return null;
   const chroma = Math.max(0, ct ** 0.9 * (1.64 - 0.29 ** n) ** 0.73 * Math.sqrt(Math.max(0, J) / 100) * sc);
   if (!Number.isFinite(chroma)) return null;
-  return fmtColor('srgb', solveHctSrgb8(hue, chroma, tVal).map((v) => v / 255));
+  return materialColor(solveHctSrgb8(hue, chroma, tVal, continuous), continuous);
 }
 
 const parseStaticNum = (s, def) => (s === undefined ? def : NUMBER.test(s) ? parseFloat(s) : NaN);
@@ -1330,7 +1522,7 @@ function staticPaintUnmix(inCol, pCols) {
   return fmtColor('srgb-linear', refl);
 }
 
-export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEdge = false } = {}) {
+export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEdge = false, continuous = false } = {}) {
   if (got.fit) {
     const { input, target: ft, method } = got.fit;
     if (ft === 'screen') return null;
@@ -1349,7 +1541,7 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
   }
   if (got.palette) {
     const { color, scale, step, tone } = got.palette;
-    return staticPaletteStep(color, scale, step, tone);
+    return staticPaletteStep(color, scale, step, tone, continuous);
   }
   const map = new Map(got.set ?? []);
   if (name === '--gamut-screen-edge') {
@@ -1475,7 +1667,7 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
     const h = parseStaticNum(map.get('--gamut-hct-h'), 0);
     const c = parseStaticNum(map.get('--gamut-hct-c'), 48);
     const t = parseStaticNum(map.get('--gamut-hct-t'), 50);
-    return [h, c, t].every(Number.isFinite) ? fmtColor('srgb', solveHctSrgb8(h, Math.max(0, c), t).map((v) => v / 255)) : null;
+    return [h, c, t].every(Number.isFinite) ? materialColor(solveHctSrgb8(h, Math.max(0, c), t, continuous), continuous) : null;
   }
   if (name === '--gamut-rec2100-pq' || name === '--gamut-rec2100-hlg' || name === '--gamut-rec2100-linear') {
     const ch = ['r', 'g', 'b'].map((k) => parseStaticUnit(map.get(`--gamut-rec2100-${k}`), 0, 1));
@@ -1682,7 +1874,7 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
     if (!fg || !bg) return null;
     return staticContrastScore(fg, bg, got.out ?? '--gamut-wcag', target);
   }
-  if (name === '--gamut-soft-proof') {
+  if (name === '--gamut-soft-proof' || name === '--gamut-cmyk-from') {
     const col = parseStaticColor(map.get('--gamut-in'));
     const press = got.meta?.press ?? 'fogra39';
     const gcr = parseStaticNum(map.get('--gamut-gcr'), 0.5);
@@ -1692,6 +1884,7 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
     const paperSim = parseStaticNum(map.get('--gamut-paper-sim'), 0);
     if (!col || ![gcr, bpc, paperSim].every(Number.isFinite) || (tac !== null && !Number.isFinite(tac))) return null;
     const res = solveSoftProofJs(mv3(M_XYZ65_SRGB, col.xyz65), { press, gcr, tac, bpc, paperSim });
+    if (name === '--gamut-cmyk-from') return fmtColor('srgb-linear', res.cmyk.slice(0,3), 1);
     return fmtColor('srgb-linear', res.lin, col.alpha);
   }
   if (name === '--gamut-spectral-31') {
@@ -1760,7 +1953,7 @@ function buildSignChannel(vs) {
 // returns either a 0 B constant (when all 5 targets agree), a ~220 B 3-engine color(from ...) 5-gamut selector
 // (handles BOTH inherited and same-element --gamut-target live switching in Chrome, WebKit, and Firefox),
 // or a compact 5-gamut numeric selector map for --gamut-contrast-score().
-export function tryProfileFold(name, got, { sameRuleTarget = null } = {}) {
+function profileValue(name, got, { sameRuleTarget = null } = {}) {
   const isScreenEdge = name === '--gamut-screen-edge' && !got.targetVariant;
   const isNumeric = name === '--gamut-contrast-score';
   // Same-rule static --gamut-target on numeric contrast-score (or explicit static override)
@@ -1808,5 +2001,130 @@ export function tryProfileFold(name, got, { sameRuleTarget = null } = {}) {
     tgtProp,
     needsMediaScreen: isScreenEdge,
     expr: `color(from color(var(${tgtProp}) 1 0 0) xyz ${cx} ${cy} ${cz}${aPart})`,
+  };
+}
+
+const PROFILE_TGT_SYNTAX = PROFILE_TARGETS.join(' | ');
+
+function sameRuleLiteralTarget(rule) {
+  let val = null;
+  rule.each((n) => {
+    if (n.type === 'decl' && n.prop === '--gamut-target') val = n.value.trim().toLowerCase();
+  });
+  return val && PROFILE_TARGETS.includes(val) ? val : null;
+}
+
+function profileTgtProps(tgtProp, needsMediaScreen) {
+  const base = `@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:srgb}`;
+  if (!needsMediaScreen) return [base];
+  return [
+    base,
+    `@media (color-gamut:p3){@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:display-p3}}`,
+    `@media (color-gamut:rec2020){@property ${tgtProp}{syntax:'${PROFILE_TGT_SYNTAX}';inherits:false;initial-value:rec2020}}`,
+  ];
+}
+
+// Keep the profile selector and range-specific output in the lazy module.
+// With no declaration state this returns just the static profile as before.
+export function tryProfileFold(name, got, opts = {}) {
+  const { state: st, targetBlocked, rule, scope, ifCond } = opts;
+  if (!st) return profileValue(name, got, opts);
+  let rep = null;
+  if (targetBlocked) {
+    const pf = profileValue(name, got, { sameRuleTarget: sameRuleLiteralTarget(rule) });
+    if (pf?.kind === 'const') {
+      rep = pf.value;
+      st.dFolded++;
+    } else if (pf?.kind === 'color-profile') {
+      st.props.push(...profileTgtProps(pf.tgtProp, pf.needsMediaScreen));
+      st.profileTgtProps.add(pf.tgtProp);
+      rep = pf.expr;
+      st.dFolded++;
+    } else if (pf?.kind === 'num-profile') {
+      const k = `${scope}${++st.sid}`;
+      const outVar = `--gamut-out_${k}`;
+      const baseV = pf.values.srgb;
+      const diffEntries = Object.entries(pf.values).filter(([t, v]) => t !== 'srgb' && v !== baseV);
+      st.add.push([outVar, baseV]);
+      const ifBranches = diffEntries.map(([t, v]) => `style(--gamut-target:${t}):${v}`).join(';');
+      st.pendingLocalAt.push({
+        chain: [['supports', ifCond]],
+        decls: [`${outVar}:if(${ifBranches};else:${baseV});`],
+      });
+      for (const [t, v] of diffEntries) {
+        st.pendingLocalAt.push({
+          chain: [['supports', `not ${ifCond}`], ['container', `style(--gamut-target:${t})`]],
+          decls: [`${outVar}:${v};`],
+        });
+      }
+      rep = `var(${outVar})`;
+      st.dFolded++;
+    }
+  }
+  if (rep !== null) return rep;
+  if (opts.inner || st.chains || name==='--gamut-spectral-31' && got.set.length>1) {
+    rep = extendChain(name, got, opts, {
+      domain: chainDomain, profiles: PROFILE_TARGETS, profileTgtProps, cut,
+      linear: srgbToLin, xyz: M_SRGB_XYZ65, rgb: M_XYZ65_SRGB, target: xyz65ToTargetLin,
+      parse: parseStaticColor, mv: mv3, mm: mm3,
+    });
+    if (rep !== null) return rep;
+  }
+  const range = mappingRange(name, got);
+  if (range?.unitRGB !== undefined) {
+    got.unitRGB = range.unitRGB || st.knownSRGB.has(new Map(got.set).get('--gamut-in'));
+  } else if (range) {
+    if (range.property) {
+      st.props.push(...profileTgtProps(range.property, range.screen));
+      if (!range.screen) st.profileTgtProps.add(range.property);
+    }
+    // Keep the output barrier. A missing variable or an invalid
+    // substitution must not invalidate the consuming declaration.
+    rep = range.colors.map(value => {
+      const out = '--gamut-out_' + scope + ++st.sid;
+      st.props.push("@property " + out + "{syntax:'<color>';inherits:true;initial-value:transparent}");
+      st.add.push([out, value]);
+      return 'var(' + out + ')';
+    }).join(', ');
+    if (got.fit?.target === 'srgb') st.knownSRGB.add(rep);
+  }
+  return rep;
+}
+
+// Evaluate the same color conversions as the system role graph. Clamp
+// in the destination space before and after the linear luminance repair.
+export function systemSeed(brand,target) {
+  const color=parseStaticColor(brand);
+  if(!color || color.none.some(Boolean))throw Error('Invalid literal system brand');
+  const [L,a,b]=xyz65ToOklab(color.xyz65);
+  const C=Math.hypot(a,b), l=clamp01(L), alpha=clamp01(C);
+  const scale=Math.min(1,alpha/.18)/Math.max(1e-5,alpha);
+  const u=a*scale,v=b*scale;
+  const fit=xyz=>xyz65ToTarget(xyz,target).map(clamp01);
+  // Keep the final conversion in the engine. In particular WebKit
+  // uses a different transfer function for Rec.2020. All inputs to
+  // these relative colors are constants, without any custom properties.
+  const paint=coords=>'color(from '+fmtColor('oklab',coords)+' '+target+' clamp(0,r,1) clamp(0,g,1) clamp(0,b,1))';
+  const Y=([r,g,b])=>.2126*r+.7152*g+.0722*b;
+  return {
+    tone:(light,k)=>paint([light,u*k,v*k]),
+    accent(boost,rotation,limit,dark) {
+      const h=Math.atan2(b,a)+rotation*Math.PI/180;
+      const xyz=oklabToXyz65([l,C*boost*Math.cos(h),C*boost*Math.sin(h)]);
+      const linear=rgb=>xyz65ToTargetLin(targetToXyz65(rgb,target),'srgb');
+      const src=linear(fit(xyz)), y=clamp01(Y(src));
+      const m=Math.min(1,limit/Math.max(1e-6,dark?1-y:y));
+      const rgb=fit(targetLinToXyz65(src.map(c=>c*m+(dark?1-m:0)),'srgb'));
+      const coords=xyz65ToOklab(targetToXyz65(rgb,target));
+      const gap=Y(linear(rgb))-.28;
+      // Keep the native comparison at either decision boundary.
+      return {coords,on:Math.abs(gap)<.001?null:gap>0?'black':'white'};
+    },
+    state(primary,v,alt,delta) {
+      const gap=Math.hypot(...v.map((x,i)=>x-primary[i]))-.14;
+      if(Math.abs(gap)<.001)return null;
+      const [L,a,b]=gap<0?alt:v;
+      return paint([L+delta,a,b]);
+    },
   };
 }

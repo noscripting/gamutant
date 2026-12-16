@@ -555,6 +555,8 @@ export function evalDag(dag, outputOrId, env = {}) {
           alpha = Math.max(0, Math.min(1, av));
         }
         if (abortReason) return null;
+        // A negative chroma computes to 0 (Chrome, WebKit and Firefox, relative colors included).
+        if ((sp === 'oklch' || sp === 'lch') && coords[1] !== null && coords[1] < 0) coords[1] = 0;
         val = { space: sp, coords, alpha };
         break;
       }

@@ -4,6 +4,9 @@
 //   conversion of those 8 bits within 1e-12 (1e-5 in Firefox); for any other, against what the engine itself gives as color(from <in> xyz-d65
 //   x y z) (its own conversion, printed to 6 digits), to its print (x y z are read as 32-bit floats), alpha within 1e-6
 //   (Firefox serializes alpha to 2 or 3 decimals, QUIRKS.md Q4: there against its own);
+//   and against the engine's own 32-bit floats, which compileShapeExtract() (SPEC E5) reads bit for bit on a second
+//   page: the part keeps 18 bits of mantissa on the largest channel's exponent, so every channel must be within one
+//   unit of that mantissa, 2^(e - 17) where the largest channel is in [2^e, 2^(e + 1));
 // - the spaces: every extract-<space> output against CSS Color 4's conversions (Color.js 0.7.1, the same matrices; the
 //   spec's own rgbToHsl and rgbToHwb for hsl and hwb) of
 //   the extracted x, y, z, within 1e-12 of each channel's range in Chrome and WebKit (the outputs are exact doubles: four
@@ -17,6 +20,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { rgbToHsl, rgbToHwb } from './ref/methods.mjs';
 import { keep, KEPT } from './vendor/keep.mjs';
+import { compileShapeExtract, SHAPE_EXTRACT_LANES } from '../src/modules/shape-extract.mjs';
 const req = createRequire(import.meta.url), cjs = req('colorjs.io'), Color = cjs.default ?? cjs;
 const css = readFileSync(process.env.SHEET ?? new URL('../dist/analysis.css', import.meta.url), 'utf8');
 let seed = 2026102102; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648), f4 = (x) => +x.toFixed(4);
@@ -72,26 +76,51 @@ const SRGB_XYZ = [[506752 / 1228815, 87881 / 245763, 12673 / 70218], [87098 / 40
 const eight = (col) => { const v = new Color(col).to('srgb').coords; return v.every((x) => x >= 0 && x <= 1 && Math.abs(x * 255 - Math.round(x * 255)) < 1e-6) ? v.map((x) => Math.round(x * 255)) : null; };
 const xyz8 = (k) => mm(SRGB_XYZ, k.map((n) => n / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)));
 const EIGHTS = cols.map(eight);
+// the engine's float32 of each color's x, y, z, from the digits compileShapeExtract() measures (a page of its own: it
+// registers --gamut-x as a number, the part writes text)
+const sx = compileShapeExtract();
+const page32 = `<!doctype html><style>* { box-sizing: border-box; margin: 0; padding: 0; } ${sx.css}</style>${cols.map((c) => `<div class="gamut-shape-extract" style="--gamut-in: ${c}">${sx.markup()}</div>`).join('')}`;
+const fromDigits = (d, c) => { const se = d[`se${c}`], E = se % 128, m = d[`a${c}`] * 32768 + d[`b${c}`] * 128 + d[`c${c}`];
+  return E === 0 ? 0 : (se >= 128 ? -1 : 1) * (1 + m / 8388608) * 2 ** (E - 64); };
 const runs = await runEngines(pick(), async (e) => {
   const [name] = e, b = await launch(e), p = await b.newPage();
-  let got, ownXYZ;
+  let got, ownXYZ, floats;
   try {
     await p.setContent(page);
     got = await p.evaluate(([SPACES, K]) => { const kept = new Function(K)(); return [...document.querySelectorAll('i.gamut-color-extract-read')].map((el) => { const s = getComputedStyle(el), bare = getComputedStyle(el.nextElementSibling);
       const own = getComputedStyle(el.parentElement).getPropertyValue('--gamut-in');
       return { x: s.getPropertyValue('--gamut-x'), y: s.getPropertyValue('--gamut-y'), z: s.getPropertyValue('--gamut-z'), a: s.getPropertyValue('--gamut-alpha'), own,
         bare: ['--gamut-x', '--gamut-y', '--gamut-z'].map((q) => bare.getPropertyValue(q)),
-        parts: ['x', 'y', 'z'].map((c) => ['qh', 'ql', 'E', 'sg'].map((q) => s.getPropertyValue(`--gamut--cx-${q}${c}`))),
+        parts: ['x', 'y', 'z'].map((c) => [s.getPropertyValue(`--gamut--cx-u${c}`), s.getPropertyValue('--gamut--cx-Ex')]),
         sp: Object.fromEntries(SPACES.map(([sp, , chs]) => [sp, chs.map((c) => String(kept(s, `--rd-${sp}-${c}`)))])) }; }); }, [SPACES, KEPT]);
+    // Exercise byte, HDR and translucent inputs on one reader in one
+    // task. Each value must agree with its own original cold read.
+    const stale = await p.evaluate(({ cols, cold }) => {
+      const host = document.querySelector('.gamut-color-extract'), child = host.firstElementChild;
+      const bad = [];
+      for (const i of [0, 9, 3, 10, 0, 4, 5]) {
+        host.style.setProperty('--gamut-in', cols[i]);
+        const s = getComputedStyle(child);
+        for (const [ch, prop] of Object.entries({ x: 'x', y: 'y', z: 'z', a: 'alpha' })) {
+          if (s.getPropertyValue('--gamut-' + prop).trim() !== cold[i][ch].trim()) bad.push([cols[i], ch]);
+        }
+      }
+      return bad;
+    }, { cols, cold: got.slice(0, 11).map(({ x, y, z, a }) => ({ x, y, z, a })) });
+    if (stale.length) throw Error('Stale extraction ' + JSON.stringify(stale));
     // the engine's own xyz-d65 of each input, printed
     ownXYZ = await p.evaluate((cs) => { const d = document.createElement('div'); document.body.append(d);
       return cs.map((c) => { d.style.color = `color(from ${c} xyz-d65 x y z / alpha)`; return getComputedStyle(d).color; }); }, cols);
+    await p.setContent(page32, { timeout: 120000 });
+    floats = await p.evaluate((ids) => [...document.querySelectorAll('.gamut-shape-extract-read')].map((el) => { const s = getComputedStyle(el);
+      return Object.fromEntries(ids.map((id) => [id, +s.getPropertyValue(`--gamut--sx-d-${id}`)])); }), SHAPE_EXTRACT_LANES.map((l) => l.id));
   } finally { await b.close(); }
+  let worstU = 0;
   const bad = [], tolS = name === 'Firefox' ? 5e-5 : 1e-12; let worstN = 0, worst8 = 0; const worstS = {};
   cols.forEach((c, i) => {
     const g = got[i], m = ownXYZ[i].match(/xyz-d65 (\S+) (\S+) (\S+?)(?: \/ (\S+))?\)/), xyz = [g.x, g.y, g.z].map(num);
     const want = m ? [m[1], m[2], m[3]].map(num) : [0, 0, 0], wa = m && m[4] !== undefined ? num(m[4]) : 1;
-    const k8 = EIGHTS[i], exactN = k8 ? xyz8(k8) : g.parts.map((ps) => { const [h, l, E, s] = ps.map(num); return E ? (s ? -1 : 1) * (1 + (h * 2048 + l) / 2 ** 23) * 2 ** (E - 64) : 0; });
+    const k8 = EIGHTS[i], exactN = k8 ? xyz8(k8) : g.parts.map((ps) => { const [mantissa, E] = ps.map(num); return E ? mantissa * 2 ** (E - 81) : 0; });
     const offN = k8 ? Math.max(...exactN.map((v, k) => Math.abs(xyz[k] - v))) : Math.max(...exactN.map((v, k) => Math.abs(v - want[k]))), offA = Math.abs(num(g.a) - wa);
     if (k8) worst8 = Math.max(worst8, offN); else worstN = Math.max(worstN, offN);
     // both sides print rounded (6 decimals in WebKit, 6 significant digits in Chrome and Firefox): two half units and a step
@@ -101,6 +130,11 @@ const runs = await runEngines(pick(), async (e) => {
     // alpha: 1e-6, as compat.json's requirement has it; 8 bits in Firefox 158, which keeps alpha so (QUIRKS.md Q4)
     const tolA = name === 'Firefox' ? 0.006 : 1e-6;
     if (!(offN <= tolN) || !(offP <= tolN) || !(offA <= tolA)) bad.push(`${c}: xyz ${xyz.join(' ')} alpha ${g.a}, the engine's ${ownXYZ[i]}`);
+    if (!k8) { // against the floats themselves, in units of the 18-bit mantissa on the largest channel's exponent
+      const fl = ['x', 'y', 'z'].map((k) => fromDigits(floats[i], k)), top = Math.max(...fl.map(Math.abs));
+      if (top >= 2 ** -63 && top < 2 ** 63) { const unit = 2 ** (Math.floor(Math.log2(top)) - 17), offU = Math.max(...fl.map((v, k) => Math.abs(xyz[k] - v))) / unit;
+        worstU = Math.max(worstU, offU);
+        if (!(offU <= 1)) bad.push(`${c}: xyz ${xyz.join(' ')}, the engine's floats ${fl.join(' ')}: ${offU.toFixed(3)} units of 2^${Math.log2(unit)}`); } }
     // a read with no space's class takes x, y, z by its own rule (8-bit sRGB from the bytes): the same numbers
     // (mutation testing, 2026-10-29: that rule's matrix changed 2% passed, every read here having a space's class)
     const bare = g.bare.map(num), offB = Math.max(...bare.map((v, k) => Math.abs(v - (k8 ? exactN[k] : xyz[k]))));
@@ -128,7 +162,7 @@ const runs = await runEngines(pick(), async (e) => {
       });
     }
   });
-  return { bad: bad.length > 0, line: `${name}: ${cols.length * (1 + SPACES.length) - bad.length} of ${cols.length * (1 + SPACES.length)} (numbers worst ${worstN.toExponential(1)} off the engine's own, 8-bit sRGB colors ${worst8.toExponential(1)} off the spec's; spaces worst ${Object.entries(worstS).map(([k, v]) => `${k} ${v.toExponential(0)}`).join(', ')})${bad.length ? `\n  ${bad.slice(0, 8).join('\n  ')}` : ''}` };
+  return { bad: bad.length > 0, line: `${name}: ${cols.length * (1 + SPACES.length) - bad.length} of ${cols.length * (1 + SPACES.length)} (numbers worst ${worstN.toExponential(1)} off the engine's own as printed and ${worstU.toFixed(3)} of an 18-bit unit off its floats, 8-bit sRGB colors ${worst8.toExponential(1)} off the spec's; spaces worst ${Object.entries(worstS).map(([k, v]) => `${k} ${v.toExponential(0)}`).join(', ')})${bad.length ? `\n  ${bad.slice(0, 8).join('\n  ')}` : ''}` };
 });
 let failed = false;
 for (const r of runs) { failed ||= r.bad; console.log(r.line); }

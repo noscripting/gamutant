@@ -1,4 +1,4 @@
-import { optimizeMathInSheet, intervalOfChannel } from './v04-math-ast-opt.mjs';
+import { optimizeMathInSheet, intervalOfChannel } from './v09-math-ast-opt.mjs';
 
 const UNCLAMPED_SPACES = new Set([
   'xyz-d65', 'xyz-d50', 'srgb-linear', 'display-p3-linear',

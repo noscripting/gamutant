@@ -1319,6 +1319,34 @@ export function compactPrivates(css, { outPrefix = '--gamut--', mapOut = null, b
   return best.text;
 }
 
+// The same names counted out from a later one: compactPrivates()'s order is kept, and only the digits a compressor sees
+// change.
+export function startNamesAt(css, first, { prefix, alphabet, pin = () => false, prioritySelector }) {
+  const enc = (i) => { let word = ''; do { word = alphabet[i % alphabet.length] + word; i = Math.floor(i / alphabet.length) - 1; } while (i >= 0); return prefix + word; };
+  const used = new Set(css.match(/--gamut--[\w-]+/g)), map = new Map();
+  const names = [];
+  for (let i = 0, left = [...used].filter((n) => n.startsWith(prefix) && !pin(n)).length; left > 0 && i < 1e4; i++) {
+    const name = enc(i);
+    if (pin(name)) continue;
+    if (!used.has(name)) continue;
+    names.push(name);
+    left--;
+  }
+  // Reserve the shortest names for parts with a tight standalone budget.
+  // Preserve the original order within each group and skip bank slots.
+  if (prioritySelector) {
+    const rules = css.split('\n').filter(line => line.includes(prioritySelector + '{'));
+    const priority = new Set(rules.join('\n').match(/--gamut--[\w-]+/g));
+    names.sort((a, b) => priority.has(b) - priority.has(a));
+  }
+  let next = first;
+  for (const name of names) {
+    while (pin(enc(next))) next++;
+    map.set(name, enc(next++));
+  }
+  return css.replace(/--gamut--[\w-]+/g, (n) => map.get(n) ?? n);
+}
+
 export function wrapInLayer(css, layerName, postcss, { exclusiveGroups = null } = {}) {
   const root = postcss.parse(css);
   const hoistedDefs = [];
@@ -1507,4 +1535,94 @@ export function canonicalizeAtRules(root, { sortProperties = true, sortKeyframes
   }
   for (const ff of ffNodes) root.append(ff);
   return { root, propertiesSorted, keyframesSorted, duplicatePropertiesPreserved, duplicateKeyframesPreserved };
+}
+
+// Chromium 159.0.8154.59 tries a relative color's channel as a number, then as a percentage, then as the relative form
+// (css/properties/css_color_function_parser.cc:246-271). The first two tries fail at the first channel keyword, and
+
+// calc(l + .001) 4 calls of the calc parser, calc(.001 + l) 6, calc(.001 + max(.5, min(.2, l))) 18). So along the
+// leading edge of a math expression the cheapest way to a channel keyword comes first: the argument of min(), max()
+// and hypot(), the term of a sum (1 - l is written l*-1 + 1), the factor of a product. Nothing past the first
+// keyword is touched.
+const CHANNEL_LEAD = /^(?:alpha|[labchrgxyzsw])(?![\w(-])/;
+const REORDERABLE = new Set(['min', 'max', 'hypot']);
+const MATH_FN = new Set(['calc', 'min', 'max', 'clamp', 'hypot', 'sqrt', 'pow', 'log', 'exp', 'sin', 'cos', 'tan', 'atan2', 'atan', 'abs', 'sign', 'round', 'mod', 'rem']);
+// How many terms are parsed before the first channel keyword; Infinity when there is none.
+const leadCost = (s) => {
+  let n = 0;
+  for (const m of s.matchAll(/[\w-]*\(|[A-Za-z][\w-]*|[\d.]+(?:e-?\d+)?%?/g)) {
+    if (CHANNEL_LEAD.test(m[0])) return n;
+    if (m[0].startsWith('var(')) return Infinity;
+    n++;
+  }
+  return Infinity;
+};
+const splitTop = (s, isSep) => {
+  const parts = [];
+  let depth = 0, start = 0, op = '';
+  for (let k = 0; k < s.length; k++) {
+    if (s[k] === '(') depth++;
+    else if (s[k] === ')') depth--;
+    else if (depth === 0) {
+      const len = isSep(s, k);
+      if (len) { parts.push({ op, text: s.slice(start, k) }); op = s.slice(k, k + len).trim(); start = k + len; k += len - 1; }
+    }
+  }
+  parts.push({ op, text: s.slice(start) });
+  return parts;
+};
+const sumSep = (s, k) => (s[k] === ' ' && (s[k + 1] === '+' || s[k + 1] === '-') && s[k + 2] === ' ' ? 3 : 0);
+const mulSep = (s, k) => (s[k] === '*' || s[k] === '/' ? 1 : 0);
+const cheapest = (items, ok = () => true) => {
+  let best = 0;
+  for (let k = 1; k < items.length; k++) if (ok(items[k]) && leadCost(items[k].text) < leadCost(items[best].text)) best = k;
+  return best;
+};
+function leadExpr(expr) {
+  if (CHANNEL_LEAD.test(expr) || leadCost(expr) === Infinity) return expr;
+  const terms = splitTop(expr, sumSep);
+  if (terms.length > 1) {
+    // Keep leading subtraction as `a - ch` rather than rewriting to `ch*-1 + a`:
+    // Dynamo measured `1 - r` 25.8% / 36.5% / 12.5% faster than `r*-1 + 1` in Chrome / WebKit / Firefox.
+    const j = cheapest(terms, (t) => t.op === '+');
+    if (j > 0) {
+      const [lead] = terms.splice(j, 1);
+      terms[0].op = '+';
+      terms.unshift({ op: '', text: lead.text });
+    }
+    terms[0].text = leadExpr(terms[0].text);
+    return terms.map((t, k) => (k ? ` ${t.op} ${t.text}` : t.text)).join('');
+  }
+  const factors = splitTop(expr, mulSep);
+  if (factors.length > 1) {
+    if (factors.every((x) => x.op !== '/')) {
+      const j = cheapest(factors);
+      if (j > 0) factors.unshift(...factors.splice(j, 1));
+    }
+    factors[0].text = leadExpr(factors[0].text);
+    return factors.map((x, k) => (k ? `${factors[k].op === '/' ? '/' : '*'}${x.text}` : x.text)).join('');
+  }
+  const open = expr.indexOf('(');
+  if (open < 0 || !expr.endsWith(')') || closing(expr, open + 1) !== expr.length) return expr;
+  const name = expr.slice(0, open);
+  if (name !== '' && !MATH_FN.has(name)) return expr;
+  const args = splitTopCommas(expr.slice(open + 1, -1)).map((text) => ({ text }));
+  if (REORDERABLE.has(name)) { const j = cheapest(args); if (j > 0) args.unshift(...args.splice(j, 1)); }
+  args[0].text = leadExpr(args[0].text);
+  return `${name}(${args.map((x) => x.text).join(',')})`;
+}
+// Every outermost math function of a value.
+function leadMath(s) {
+  let out = '', i = 0;
+  const re = /(?<![\w-])(?:calc|min|max|clamp|hypot|sqrt|pow|log|exp|abs|sign|round|mod|rem)\(/g;
+  for (let m; (m = re.exec(s));) {
+    const close = closing(s, m.index + m[0].length);
+    if (close < 0) break;
+    out += s.slice(i, m.index) + leadExpr(s.slice(m.index, close));
+    i = re.lastIndex = close;
+  }
+  return out + s.slice(i);
+}
+export function channelKeywordFirst(root) {
+  root.walkDecls((d) => { const v = leadMath(d.value); if (v !== d.value) d.value = v; });
 }

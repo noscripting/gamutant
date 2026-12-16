@@ -13,7 +13,7 @@ export function gamutantPostcss(options = {}) {
       const raw = root.toString();
       if (!hasCompilerCall(raw)) return;
       const from = result?.opts?.from ?? root.source?.input?.file;
-      const res = compile(raw, { from, all, staticFold });
+      const res = compile(raw, { from, all, staticFold, contrastPaths: options.contrastPaths, branchPaths: options.branchPaths, guardPaths: options.guardPaths, paths: options.paths });
       if (res.refused.length) {
         if (typeof onRefused === 'function') {
           onRefused(res.refused, result);
@@ -31,6 +31,7 @@ export function gamutantPostcss(options = {}) {
           deduped: res.deduped,
           refused: res.refused,
           bytes: res.bytes,
+          ...(res.paths && { paths: res.paths }),
         });
       }
       if (res.calls === 0 && res.css === raw) return;
@@ -40,7 +41,9 @@ export function gamutantPostcss(options = {}) {
       }
       const next = parse(res.css, { from });
       root.removeAll();
-      root.append(...next.nodes);
+      // Append the parsed root as a unit so moving its first node does not
+      // reset the second node's leading whitespace.
+      root.append(next);
     },
   };
 }

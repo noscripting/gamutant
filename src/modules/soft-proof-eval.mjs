@@ -143,7 +143,49 @@ export function whitenerOfLab(labT) {
   };
 }
 
-export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac = null, bpc = 0, paperSim = 0, sweeps = 2 } = {}) {
+// Stage 1's Yule-Nielsen step sizes: at K = 0, at the bracket's K, and from the interpolated start at the chosen K.
+// modules/dag/bundles/spectral.mjs builds the same steps (its step is -2 a). lab/solver-sweeps/soft-proof.mjs varies them.
+const YN_A = Object.freeze([1.0, 1.0]), YN_B = Object.freeze([1.0, 1.0]), YN_Y = Object.freeze([1.12, 1.0]);
+
+// Stage 1 by ink-at-a-time solves (the default `stage1` of solveSoftProofJs and of the soft-proof graph builder; `stage1: null`
+// runs the Yule-Nielsen K bracket it replaced).
+// A channel of the press polynomial is affine in each ink, so ink i comes exactly from channel i of the preconditioned
+// target (row i of Minv over its diagonal) given the other two inks and K. Two anchors, K = 0 and K_B, solved in a wide
+// box give the K interval (the inks are close to linear in 1 / (1 - .85 K)); the final solves start from the anchors'
+// interpolation at the chosen K. u is the target as (yT - 1) / ps.
+const INK_SOLVES = Object.freeze({ anchorSweeps: 2, sweeps: 1 });
+function stage1InkSolves(u, ps, gcrVal, tacVal, opt = {}) {
+  const { anchorSweeps, sweeps } = { ...INK_SOLVES, ...opt };
+  const F = PRESS_PROFILES.fogra39, START = 0.45, EPS = 0.01, BOX = [-0.5, 1.5], TOP = 0.98, SLOPE = 0.02;
+  const J = [1, 2, 3], OTH = [[1, 2], [0, 2], [0, 1]], PAIR = [[4, 5], [4, 6], [5, 6]];
+  const W = F.Minv.map((r, i) => r.map((v) => v / r[i]));
+  const mixRows = (C) => W.map((w) => C[0].map((_, t) => w[0] * C[0][t] + w[1] * C[1][t] + w[2] * C[2][t]));
+  const C0w = mixRows(F.C0), D1w = mixRows(F.D1), uw = W.map((w) => w[0] * u[0] + w[1] * u[1] + w[2] * u[2]);
+  const parts = (row, i, p, q, withConst) => ({
+    B: row[J[i]] + row[PAIR[i][0]] * p + row[PAIR[i][1]] * q + row[7] * p * q,
+    A: (withConst ? row[0] : 0) + row[J[OTH[i][0]]] * p + row[J[OTH[i][1]]] * q + row[15 - PAIR[i][0] - PAIR[i][1]] * p * q,
+  });
+  const run = (x, k, n, lo, hi, steps = 3 * n) => {
+    x = x.slice();
+    for (let s = 0; s < steps; s++) {
+      const i = s % 3, [a, b] = OTH[i], c0 = parts(C0w[i], i, x[a], x[b], false), d1 = parts(D1w[i], i, x[a], x[b], true);
+      x[i] = cl((uw[i] - c0.A - k * d1.A) / Math.min(-EPS, c0.B + k * d1.B), lo, hi);
+    }
+    return x;
+  };
+  const kB = cl(-ps * Math.max(...u), 0.08, 0.88), flat = [START, START, START];
+  const x0 = run(flat, 0, anchorSweeps, ...BOX), xB = run(flat, kB, anchorSweeps, ...BOX, anchorSweeps === 2 ? 5 : 3 * anchorSweeps);
+  let rho = 0, sig = Infinity;
+  for (let i = 0; i < 3; i++) { const dx = Math.max(SLOPE, x0[i] - xB[i]); rho = Math.max(rho, (x0[i] - 1) / dx); sig = Math.min(sig, x0[i] / dx); }
+  const sB1 = 0.85 * kB / (1 - 0.85 * kB);
+  const lo = cl((1 - 1 / (1 + sB1 * rho)) / 0.85), hi = cl((1 - 1 / (1 + sB1 * Math.max(0, sig))) / 0.85);
+  const gcrEff = cl(gcrVal + Math.max(0, 3 - tacVal) * 0.45 + 0.35 * lo);
+  const ek = cl(Math.min(hi, lo) + (0.04 + 0.9 * gcrEff) * Math.max(0, hi - lo));
+  const t = cl((1 / (1 - 0.85 * ek) - 1) / Math.max(1e-4, sB1), 0, 2);
+  return { x: run(x0.map((v, i) => v + t * (xB[i] - v)), ek, sweeps, 0, TOP), ek };
+}
+
+export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac = null, bpc = 0, paperSim = 0, sweeps = 2, ynA = YN_A, ynB = YN_B, ynY = YN_Y, stage1 = true } = {}) {
   const P = PRESS_PROFILES[press] ?? PRESS_PROFILES.fogra39;
   const tacVal = tac ?? P.tac;
   const gcrVal = cl(gcr);
@@ -180,10 +222,15 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
     return x;
   };
 
+  let ec, em, ey, ek;
+  if (stage1) {
+    const s = stage1InkSolves(yT.map((v) => (v - 1) / (1 - P.lift)), 1 - P.lift, gcrVal, tacVal, stage1 === true ? {} : stage1);
+    [ec, em, ey] = s.x; ek = s.ek;
+  } else {
   const ekB = cl(1 - Math.max(...yT), 0.08, 0.88);
   const sB = 1 / (1 - 0.85 * ekB);
-  const xA = ynSolve(0, [1.0, 1.0], false);
-  const xB = ynSolve(ekB, [1.0, 1.0], false);
+  const xA = ynSolve(0, ynA, false);
+  const xB = ynSolve(ekB, ynB, false);
 
   let sMin = 1, sMax = 25;
   for (let i = 0; i < 3; i++) {
@@ -194,12 +241,13 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
   const lo = cl(2.353 * (1 - 1 / sMin) * 0.5);
   const hi = cl(2.353 * (1 - 1 / sMax) * 0.5);
   const gcrEff = cl(gcrVal + Math.max(0, 3 - tacVal) * 0.45 + 0.35 * lo);
-  let ek = cl(Math.min(hi, lo) + (0.04 + 0.9 * gcrEff) * Math.max(0, hi - lo));
+  ek = cl(Math.min(hi, lo) + (0.04 + 0.9 * gcrEff) * Math.max(0, hi - lo));
 
   const sK = 1 / (1 - 0.85 * ek);
   const tLerp = cl((sK - 1) / Math.max(1e-4, sB - 1), 0, 2);
   const xInit = [0, 1, 2].map((i) => cl(xA[i] + tLerp * (xB[i] - xA[i]), 0, 0.98));
-  let [ec, em, ey] = ynSolve(ek, [1.12, 1.0], true, xInit);
+  [ec, em, ey] = ynSolve(ek, ynY, true, xInit);
+  }
 
   const h = 0.22;
   const damp = 2 * h * h;

@@ -30,6 +30,12 @@ const SHARED_CAPACITY = {
   g: { color: 15, num: 0 }, e: { color: 0, num: 0 },
 };
 
+// Dedicated bank slots for amplified numbers (`modules/amplify.mjs`, `loose`): `<number>` comes first so Chrome
+// matches numbers on try #1 (zero 66K-insn backtrack), while `initial-value: transparent` keeps invalid inputs IACVT
+// for downstream numeric readers (SPEC FL5). Color slots (`v0..v19`, `t0..t12`) stay pure `<color>`.
+export const BANK_SLOTS = Object.freeze({ o: { size: 20, either: 20 }, t: { size: 13, either: 13 } });
+const LOOSE_NUM = '<number> | <color>';
+
 export function sharedBankSlots(bank, extraRegisters = []) {
   const slots = { ...SHARED_CAPACITY[bank] };
   if (!Object.hasOwn(SHARED_CAPACITY, bank)) throw Error('Unknown gamutant register bank ' + bank);
@@ -50,10 +56,11 @@ export const FIXED_ABI_EXACT = new Set([
 ]);
 
 export const isFixedAbi = (n) => FIXED_ABI_EXACT.has(n)
-  || /^--gamut--[vtg](?:[0-9]+|[npalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
-  || /^--gamut--cx-(?:qh|ql|E|sg)[xyz]$/.test(n)
+  || /^--gamut--[vtg](?:[0-9]+|[mnpalsxbeur][0-9]+|z[0-9a-z]+_[0-9]+)$/.test(n)
+  || /^--gamut--cx-(?:Ex|u[xyz])$/.test(n)
   || n.startsWith('--gamut--b4-q');
 
+const ABI_LETTER = { o: 'v', t: 't', g: 'g' };
 const normIni = (ini) => (ini ?? '').replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/').trim();
 
 // Prefix-free deterministic slug for fixed-ABI `o`-group (`--gamut--v*`), `t`-group (`--gamut--t*`), and `g`-group (`--gamut--g*`) slots.
@@ -84,7 +91,7 @@ function abiPrefixFor(syn, ini, bank = 'o') {
 //     by unit interference into the global fixed-ABI `--gamut--v*` pool (even for a single unit), so all 6 bundles
 //     share identical `@property` descriptors without ever colliding across elements or bundles.
 //   - Multi-unit non-`'o'` banks inside the same bundle (e.g. `'t'` in contrast) are pooled into `--gamut--<tag>t*`.
-export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false } = {}) {
+export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false, loose = new Set() } = {}) {
   const whole = chunks.join('\n');
   const props = new Map();
   for (const m of whole.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]+)\}/g)) {
@@ -227,13 +234,15 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
   //    Every non-pinned register whose touching units ALL belong to bank `'o'`, `'t'`, or `'g'` is
   //    DSATUR graph-colored by condition-aware unit interference into its global cross-bundle fixed-ABI bank.
   for (const bank of ['o', 't', 'g']) {
-    const byDesc = new Map();
+    const byDesc = new Map(), numeric = [];
     for (const [n, p] of props) {
       if (pinned.has(n) || rename.has(n)) continue;
       const ts = touches.get(n);
       if (!ts || !ts.size) continue;
       if ([...ts].every((u) => unitGroup.get(u) === bank)) {
-        const key = `${p.syn}|${normIni(p.ini)}`;
+        const own = `${p.syn}|${normIni(p.ini)}`;
+        if (loose.has(n)) { numeric.push(n); continue; }
+        const key = own;
         if (!byDesc.has(key)) byDesc.set(key, { syn: p.syn, ini: p.ini, nodes: [] });
         byDesc.get(key).nodes.push(n);
       }
@@ -292,10 +301,22 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
       }
       const chosen = dsaturMax < greedyMax ? dsaturColor : greedyColor;
       for (const [n, c] of chosen) {
-        const slot = `${pre}${c}`;
+        const slot = `${pre}${c}`, wide = BANK_SLOTS[bank] && pre === `--gamut--${ABI_LETTER[bank]}`;
+        if (wide && c >= BANK_SLOTS[bank].size) throw new Error(`bankFixedAbi: ${n} needs slot ${c + 1} of bank ${bank}'s ${BANK_SLOTS[bank].size}`);
         rename.set(n, slot);
         registerSlot(slot, syn, ini);
       }
+    }
+    // Amplified (`loose`) numbers get dedicated `--gamut--[vtg]m*` slots typed `<number> | <color>` (number first)
+    // with `initial-value: transparent`, colored by unit interference so every bundle shares one ABI with zero caps.
+    const taken = new Map();
+    for (const n of numeric.sort((a, b) => touches.get(b).size - touches.get(a).size || (a < b ? -1 : 1))) {
+      const used = new Set([...taken].filter(([m]) => nodesInterfere(n, m)).map(([, c]) => c));
+      let c = 0;
+      const pre = `--gamut--${ABI_LETTER[bank]}m`;
+      while (used.has(c) || (existing.has(`${pre}${c}`) && !slots.has(`${pre}${c}`))) c++;
+      const slot = `${pre}${c}`;
+      taken.set(n, c); rename.set(n, slot); registerSlot(slot, LOOSE_NUM, 'transparent');
     }
   }
 
@@ -335,7 +356,7 @@ export function bankFixedAbi(chunks, { groups = {}, tag = 'x', pin = () => false
   }
 
   const apply = (s) => (rename.size > 0 ? s.replace(/--[\w-]+/g, (m) => rename.get(m) ?? m) : s);
-  if (!rename.size) return { chunks, propsCss: '', slots, rename, apply };
+  if (!rename.size) return { chunks: chunks.slice(), propsCss: '', slots, rename, apply };
   const stripProps = (src) => pieces(src).map((p) => {
     if (p.kind !== 'rule') return p.text;
     const t = p.text.trimStart();
@@ -355,11 +376,20 @@ export function formatBundleBanner(name) {
   const { file, what, parts: list } = BUNDLES[name];
   const from = list.flatMap((p) => FROM[p] ?? []).filter((f, i, a) => a.findIndex((g) => g[0] === f[0] && g[1] === f[1]) === i);
   const spdx = ['MIT', ...new Set(from.map(([, , id]) => id).filter(Boolean))].join(' AND ');
-  return (`/*! gamutant.css ${VERSION}, ${file}: ${what} (${list.join(', ')})\n   SPDX-License-Identifier: ${spdx}\n`
+  // The core has a usage guide. The thematic sheet inventories live in the README.
+  const guide = name === 'core' ? `: ${what} (${list.join(', ')})` : '';
+  const banner = (`/*! gamutant.css ${VERSION}, ${file}${guide}\n   SPDX-License-Identifier: ${spdx}\n`
     + [...new Set(from.filter(([h]) => h).map(([h]) => `   Copyright (c) ${h}\n`))].join('')
     + from.map(([, w]) => `   ${w}\n`).join('')
     + (from.length ? '   Their licences are in LICENSE-THIRD-PARTY.\n' : '')
     + (name === 'core' ? `\n   Add a part's class to an element and set its custom properties (README.md lists the parts):\n\n   <div class="gamut-fit-screen"\n        style="--gamut-in: oklch(0.75 0.4 60); background: var(--gamut-out)"></div>\n` : '')).trimEnd() + ' */';
+  // Keep the 0.4.1 banners within each compressed budget without
+  // changing the names or declarations shared by the linked sheets.
+  if (name === 'spectral') return banner;
+  if (name === 'contrast') return banner.replace(', ' + file, ' / contrast').replace(' */', '\n*/');
+  const indent = name === 'analysis' ? '\n ' : '\n';
+  return banner.replace('Their licences are in LICENSE-THIRD-PARTY.', 'See LICENSE-THIRD-PARTY.')
+    .replaceAll('\n   ', indent);
 }
 
 // Compose gamutant-all.css verbatim from the 6 independently built bundles.
@@ -429,18 +459,8 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
     for (const c of nodes) blk.append(c);
     out.append(blk);
   }
-  if (mainNodes.length) {
-    const mainBlk = postcss.atRule({ name: 'layer', params: 'gamutant', raws: { before: '\n', between: '', after: '' } });
-    for (const c of mainNodes) mainBlk.append(c);
-    out.append(mainBlk);
-  }
-  if (animNodes.length) {
-    const animBlk = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
-    for (const c of animNodes) animBlk.append(c);
-    out.append(animBlk);
-  }
-  const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
-  for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
+  // The prelude fixes precedence. Emit each whole layer, registrations
+  // with their media overrides and keyframes in Brotli order.
   // Keep identical descriptors adjacent and numbered bank slots in numeric order.
   // Conditional registrations follow these defaults in their original order.
   const names = new Intl.Collator('en', { numeric: true });
@@ -453,6 +473,18 @@ export function composeAllFromBundles(bundleSheets, postcss, banner) {
   }).map(({ node }) => node);
   for (const p of propList) { p.raws.before = '\n'; out.append(p); }
   for (const mp of mediaPropsByKey.values()) { mp.raws.before = '\n'; out.append(mp); }
+  const kfList = [...kfByName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, x]) => x.node);
+  for (const kf of kfList) { kf.raws.before = '\n'; out.append(kf); }
+  if (animNodes.length) {
+    const animBlk = postcss.atRule({ name: 'layer', params: 'gamutant-anim', raws: { before: '\n', between: '', after: '' } });
+    for (const c of animNodes) animBlk.append(c);
+    out.append(animBlk);
+  }
+  if (mainNodes.length) {
+    const mainBlk = postcss.atRule({ name: 'layer', params: 'gamutant', raws: { before: '\n', between: '', after: '' } });
+    for (const c of mainNodes) mainBlk.append(c);
+    out.append(mainBlk);
+  }
   // Keep directive boundaries visible and adjacent qualified rules compact.
   out.walk(n => {
     if (n.type === 'rule' && n.parent?.name !== 'keyframes') n.raws.before = '';

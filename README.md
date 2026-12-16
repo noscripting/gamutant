@@ -16,7 +16,7 @@ Or link it from a CDN:
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.2.2/gamutant.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gamutant.css@0.5.0/gamutant.css">
 <div class="gamut-fit-screen" style="
   --gamut-in: oklch(0.8 0.2 55);
   width: 200px;
@@ -61,7 +61,8 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 
 - `.gamut-fit-screen`: maps `--gamut-in` into `--gamut-target` (`srgb`, `display-p3`, `rec2020`, `a98-rgb`, `prophoto-rgb`) with CSS Color 4 §14.2.1 gamut mapping.
 - `.gamut-screen-edge`: max-chroma color at the same lightness and hue (scaled by `--gamut-rel`).
-- `.gamut-pipe`, `.gamut-check`: 64-combo 2-stage runtime color mux and zero-`calc()` 6-target gamut detector.
+- `.gamut-pipe` applies two operations to `--gamut-in` and writes `--gamut-out`. Set `--gamut-op-1` and `--gamut-op-2`, for example to `var(--gamut-op-tint)` and `var(--gamut-op-fit-srgb)`. Both stay live.
+- `.gamut-check` tests six target gamuts without `calc()`.
 - `.gamut-alpha`, `.gamut-color-equal`, `.gamut-light-dark`, `.gamut-adapt`, `.gamut-kelvin`: relative alpha, color equality, used-value `light-dark()`, Bradford chromatic adaptation and Planckian blackbody colors.
 
 ### Color spaces (`dist/spaces.css`)
@@ -70,7 +71,7 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 - `.gamut-device-cmyk`, `.gamut-icc-cmyk`: naive and FOGRA39 CMYK conversions.
 - `.gamut-rec2100-pq`, `.gamut-rec2100-hlg`, `.gamut-rec2100-linear`, `.gamut-jzazbz`, `.gamut-jzczhz`, `.gamut-ictcp`, `.gamut-hdr-color`, `.gamut-bt2390-pq`, `.gamut-hdr-tone`: HDR spaces and 3-channel live HDR tone mapping via `--gamut-method` (`agx`, `bt2390`, `pbr-neutral`, `aces`, `ictcp`, `inv-pbr`).
 - `.gamut-zcam`, `.gamut-dark-adapt`, `.gamut-hk-match`, `.gamut-cam16-vc`, `.gamut-hct-vc`: zero-child ZCAM/CAM16 viewing-condition appearance, surround transfer, dark-mode compensation and Helmholtz-Kohlrausch brightness matching.
-- `.gamut-lut-filmic`, `.gamut-lut-cine`, `.gamut-lut-kodak`: live-`<color>` 3D `.cube` film LUTs (`--gamut-in` to `--gamut-out`, zero `@property`).
+- `.gamut-lut-filmic`, `.gamut-lut-cine` and `.gamut-lut-kodak` look up `--gamut-in` on a 17-point grid per channel and write `--gamut-out` on the same element. For a finer Cine grid, use `.gamut-lut-cine-65` on its own.
 
 ### Mixing and palettes (`dist/mix.css`)
 
@@ -110,9 +111,9 @@ Where `@function` runs, link `dist/fn.css` to call parts directly in declaration
 
 ## Browsers
 
-Measured 2026-12-08, headless: Chrome 158, WebKit 26.4, Firefox 161.
+Measured 2026-12-15, headless: Chrome 159, WebKit 27.2, Firefox 162.
 
-Classes run in Chrome 158, WebKit 26.4 and Firefox 161. CSS `@function` (`dist/fn.css`) runs in Chrome 158.
+Classes run in Chrome 159, WebKit 27.2 and Firefox 162. CSS `@function` (`dist/fn.css`) runs in Chrome 159 and WebKit 27.2.
 
 ## Build
 
@@ -121,6 +122,5 @@ Optional zero-runtime static-folding compilers and bundler plugins live under `g
 ```sh
 npm install
 npm run build
-npm run browsers
 npm test
 ```

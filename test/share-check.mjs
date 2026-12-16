@@ -297,12 +297,53 @@ async function evalOrder(page, sheet, bundle) {
   }, { pairs: bundle.pairs, chains: bundle.chains, copies: bundle.copies, nested: bundle.nested, all });
 }
 
+// Firefox invalidates sibling-index() in ordinary declarations on insertion,
+// but can leave an index inside a paused keyframe stale. Compare live hosts
+// to siblings created in their final order, before paint and after a frame.
+async function verifyInsertion(page, css, engine) {
+  const row = (n) => `<div style="--gamut-palette-from:red;--gamut-palette-to:blue;color:#358">
+    ${'<i></i>'.repeat(n)}
+    <i class="gamut-palette-step" style="background:var(--gamut-out)"></i>
+    <i class="gamut-fit-gradient gamut-gradient-ease" style="--gamut-gradient-from:red;--gamut-gradient-to:blue;--gamut-gradient-ease:ease-in;background-image:linear-gradient(var(--gamut-gradient-stops))"></i>
+    <i class="gamut-fit-screen gamut-current" style="--gamut-in:currentColor;background:var(--gamut-out)"></i>
+  </div>`;
+  await page.setContent(`<style>${css}</style>${row(1)}${row(1)}${row(2)}`);
+  const failures = await page.evaluate(async () => {
+    const [live, before, after] = document.querySelectorAll('body > div');
+    const read = row => [...row.querySelectorAll('[class]')].map((el, i) =>
+      getComputedStyle(el)[i === 1 ? 'backgroundImage' : 'backgroundColor']);
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+    const errors = [];
+    await frame();
+    const a = read(before), b = read(after);
+    if (a[0] === b[0] || a[1] === 'none' || a[2] === 'rgba(0, 0, 0, 0)') errors.push('inactive controls ' + JSON.stringify([a,b]));
+    const check = (expected, stage) => {
+      const actual = read(live);
+      actual.forEach((v, i) => { if (v !== expected[i]) errors.push([stage, i, v, expected[i]]); });
+      if (document.getAnimations().some(anim => anim.playState === 'running')) errors.push(stage + ' running');
+    };
+    check(a, 'initial');
+    const added = document.createElement('i');
+    live.prepend(added);
+    check(b, 'prepend');
+    await frame();
+    check(b, 'paint');
+    added.remove();
+    check(a, 'remove');
+    await frame();
+    check(a, 'rest');
+    return errors;
+  });
+  if (failures.length) throw new Error(engine + ' sibling insertion ' + JSON.stringify(failures));
+}
+
 const t0 = Date.now();
 const results = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) => {
   const { browser, page } = await open(e);
   try {
     const rFwd = await evalOrder(page, css, fwd);
     const rRev = rev ? await evalOrder(page, revCss, rev) : null;
+    await verifyInsertion(page, css, e[0]);
     return { name: e[0], rFwd, rRev };
   } finally {
     await browser.close();

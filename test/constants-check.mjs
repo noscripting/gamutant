@@ -8,7 +8,6 @@
 // every place it is written moved colors by 2e-3, inside the color checks' 1/255 and 2/255).
 // Usage: node test/constants-check.mjs   (SHEET= another sheet)
 import { readFileSync } from 'node:fs';
-import { NEURAL_BANDS, NEURAL_LIGHTS } from './vendor/v01-spectral-mix.mjs';
 import { RELIGHT_MATRICES } from '../src/modules/relight.mjs';
 import { bradfordMatrix } from '../src/modules/rcs-macros.mjs';
 import { M16 as CAM_M16, inv, mmul as camMmul } from '../src/modules/color-constants.mjs';
@@ -17,7 +16,8 @@ import { labSpace } from '../src/modules/ciede2000-collapse.mjs';
 import { LINEAR_TO_XYZ } from '../src/modules/active-set-gma.mjs';
 import { AGX_IN, AGX_OUT, ACES_IN, ACES_OUT } from '../src/modules/hdr-tone.mjs';
 import { PRESS_PROFILES } from '../src/modules/soft-proof.mjs';
-import { SPECTRAL_31_CMF, SPECTRAL_31_BASIS, SPECTRAL_31_METAMERS } from '../src/modules/spectral-31.mjs';
+import { SPECTRAL_31_CMF, SPECTRAL_31_BASIS, SPECTRAL_31_METAMERS, SPECTRAL_31_ILLUMINANTS } from '../src/modules/spectral-31.mjs';
+import { ZCAM_WHITES } from '../src/modules/zcam.mjs';
 import { DALTONIZE_DELTA } from '../src/modules/daltonize.mjs';
 const polynomial = inv([610, 550, 452].map((nm) => { const t = (nm - 550) / 150; return [t * t, t, 1]; }));
 import { createRequire } from 'node:module';
@@ -90,6 +90,7 @@ for (const sp of ['srgb', 'display-p3', 'rec2020']) {
 }
 // CAM16 opponent basis B = [[2, 1, 0.05], [1, -12/11, 1/11], [1/9, 1/9, -2/9]], transpose and inverse
 const CAM16_B = [[2, 1, 0.05], [1, -12 / 11, 1 / 11], [1 / 9, 1 / 9, -2 / 9]];
+REF.push(['CAM16 opponent a times nine', CAM16_B[1].map(v => 9 * v)]);
 CAM16_B.forEach((r, i) => REF.push([`CAM16 opponent basis, row ${i + 1}`, r]));
 for (let j = 0; j < 3; j++) REF.push([`CAM16 opponent basis^T, row ${j + 1}`, [CAM16_B[0][j], CAM16_B[1][j], CAM16_B[2][j]]]);
 inv(CAM16_B).forEach((r, i) => REF.push([`CAM16 opponent basis^-1, row ${i + 1}`, r]));
@@ -116,6 +117,16 @@ for (const [name, m] of [
   ['ZCAM CONE * M16^-1', camMmul(ZCAM_CONE, inv(CAM_M16))],
   ['ZCAM M16 * CONE^-1', camMmul(CAM_M16, inv(ZCAM_CONE))],
 ]) m.forEach((r, i) => REF.push([`${name}, row ${i + 1}`, r]));
+// Default D65 / La=100 / F=1 / Yw=203 fused 1-hop ZCAM forward cone matrix: 203 * CONE * M16^-1 * diag(g_D65) * M16
+{
+  const d65T = [0.950429, 1, 1.0889], d65W = ZCAM_WHITES.d65;
+  const mul3 = (m, v) => m.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const mt = mul3(CAM_M16, d65T), mw = mul3(CAM_M16, d65W);
+  const d100 = 1 - Math.exp(-142 / 92) / 3.6;
+  const gD65 = [0, 1, 2].map((i) => 1 - d100 + (d100 * mt[i]) / mw[i]);
+  const zcD65 = camMmul(camMmul(ZCAM_CONE, inv(CAM_M16)), CAM_M16.map((r, i) => r.map((x) => x * gD65[i])));
+  zcD65.forEach((r, i) => REF.push([`ZCAM D65 default 1-hop cone, row ${i + 1}`, r]));
+}
 // JzCzhz oklab(0.99, +-0.002 cos/sin) -> xyz-d65 inverse Jacobian: 1/(3 * 0.99^2 * 0.002) * LMS_TO_OK * XYZ_TO_LMS_OK
 {
   const jzHueScale = 1 / (3 * 0.99 * 0.99 * 0.002);
@@ -145,13 +156,13 @@ for (const [id, prof] of Object.entries(PRESS_PROFILES)) {
 for (const [kind, mat] of Object.entries(DALTONIZE_DELTA)) {
   mat.forEach((r, i) => REF.push([`Daltonize ${kind} delta, row ${i + 1}`, r]));
 }
-// Fitted 6-band Kubelka-Munk quadrature weights (2 groups, exact 3-way mix average -> scaled by 3).
 const cieRows = [];
-for (const [light, rows] of Object.entries(NEURAL_LIGHTS)) {
-  for (let k = 0; k < rows.length; k += 3) for (const c of [0, 1, 2])
-    cieRows.push(['CIE ' + light + ' 6-band quadrature at ' + NEURAL_BANDS[k], [0, 1, 2].map(j => 3 * (rows[k + j]?.[c] ?? 0))]);
-}
 const networkRows = [];
+// The seed fit stores two affine forms and two slopes per row. Only
+// complete RGB products survive as triples. Check the exact fitted digits.
+const face = JSON.parse(readFileSync(new URL('../src/cam16-face.json', import.meta.url)));
+const faceRows = Array.from({ length: 6 }, (_, i) => [1, 5].map(j =>
+  face.slice(i * 10 + j, i * 10 + j + 3))).flat().filter(row => row.every(Boolean));
 const weightsFor = name => JSON.parse(readFileSync(new URL('../src/'+name+'-mlp.json',import.meta.url)));
 for (const name of ['spectral','print','repair']) {
   for (const {weights} of weightsFor(name)) for (const row of weights) {
@@ -219,6 +230,43 @@ for (let k = 0; k < 10; k++) {
     cieRows.push([`CIE 1931 31-band Bradford bank ${k} ch ${c}`, [0, 1, 2].map((j) => CMF31_B[3 * k + j][c] * BANK31_MULT[k])]);
   }
 }
+// Fused D65 SPD + Bradford CIE 1931 quadrature banks and .spectral-km 4-term D65 flat-band matrix
+{
+  const d65Raw = SPECTRAL_31_ILLUMINANTS.d65, mx = Math.max(...d65Raw);
+  const d65Q = d65Raw.map((v, i) => {
+    const u = v / mx, k = Math.floor(i / 3);
+    if (k === 0 || k === 9) return +u.toPrecision(1);
+    if (k === 2) return 0.98;
+    if (k === 3) return 0.92;
+    if (k === 4) return 0.9;
+    if (k === 8) return 0.69;
+    if (k === 10) return 0.6;
+    return +u.toPrecision(2);
+  });
+  for (let k = 0; k < 10; k++) {
+    for (let c = 0; c < 3; c++) {
+      cieRows.push([`CIE 1931 31-band D65-fused Bradford bank ${k} ch ${c}`, [0, 1, 2].map((j) => CMF31_B[3 * k + j][c] * d65Q[3 * k + j] * BANK31_MULT[k])]);
+    }
+  }
+  for (const k of [2, 3, 6]) {
+    for (let c = 0; c < 3; c++) {
+      cieRows.push([`CIE 1931 31-band D65 KM bank ${k} ch ${c}`, [0, 1, 2].map((j) => CMF31_B[3 * k + j][c] * d65Q[3 * k + j] * 4)]);
+    }
+  }
+  const flatW = (ks) => [0, 1, 2].map((c) => 4 * ks.reduce((s, k) => {
+    const i0 = 3 * k, n = k < 10 ? 3 : 1;
+    for (let j = 0; j < n; j++) s += CMF31_B[i0 + j][c] * d65Q[i0 + j];
+    return s;
+  }, 0));
+  const fR = flatW([7, 8, 9, 10]), fG = flatW([4, 5]), fB = flatW([0, 1]);
+  for (let c = 0; c < 3; c++) cieRows.push([`CIE 1931 31-band D65 KM flat banks ch ${c}`, [fR[c], fG[c], fB[c]]]);
+  const lmsD65 = BRAD31.map((r) => r[0] * (0.3127 / 0.3290) + r[1] * 1 + r[2] * ((1 - 0.3127 - 0.3290) / 0.3290));
+  const lwD65 = [0, 1, 2].map((c) => CMF31_B.reduce((s, row, i) => s + row[c] * d65Q[i], 0));
+  const gnD65 = [0, 1, 2].map((c) => lmsD65[c] / lwD65[c]);
+  for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) {
+    REF.push([`Bradford D65-adapted LMS->sRGB-linear, row ${i + 1}`, r.map((v, c) => v * gnD65[c])]);
+  }
+}
 for (let i = 0; i < 31; i++) {
   cieRows.push([`CIE 31-band D65 sRGB basis at ${400 + 10 * i} nm`, [SPECTRAL_31_BASIS[0][i], SPECTRAL_31_BASIS[1][i], SPECTRAL_31_BASIS[2][i]]]);
   cieRows.push([`CIE 31-band D65 metamer null-space at ${400 + 10 * i} nm`, [SPECTRAL_31_METAMERS[0][i], SPECTRAL_31_METAMERS[1][i], SPECTRAL_31_METAMERS[2][i]]]);
@@ -235,7 +283,11 @@ const N = String.raw`(-?\d*\.?\d+(?:e-?\d+)?)`, V = String.raw`([a-z]\w*(?![\w(]
 const ROW = new RegExp(`${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V} ([+-]) ${N}\\s*\\*\\s*${V}`, 'g');
 const owner = (at) => { const before = sheet.slice(0, at), f = before.lastIndexOf('@function'), o = before.lastIndexOf('{'); if (f > o) return sheet.slice(f, f + 60); const s = Math.max(before.lastIndexOf('}', o), before.lastIndexOf('\n', o)); return sheet.slice(Math.max(0, s), o + 1); };
 const rows = new Map(), derivedRows = [...cieRows, ...networkRows];
-for (const x of sheet.matchAll(ROW)) {
+// the build moves a channel keyword to the front of a row (`x*1.4166 - .32532*y - .064881*z`, src/modules/build-passes.mjs
+// channelKeywordFirst): read that first product number first. A row written all keyword first is no matrix row, as
+// before. The swap keeps the text's length, so an index into it is one into the sheet.
+const rowText = sheet.replace(new RegExp(`${V}\\*${N}(?= [+-] -?\\d*\\.?\\d+(?:e-?\\d+)?\\s*\\*)`, 'g'), (m, v, n) => `${n}*${v}`);
+for (const x of rowText.matchAll(ROW)) {
   const firstSign = sheet.slice(Math.max(0, x.index - 3), x.index) === '-1*' || sheet.slice(Math.max(0, x.index - 2), x.index) === '- ' ? -1 : 1;
   const lit = [x[1], x[4], x[7]], v = [firstSign * +x[1], (x[3] === '-' ? -1 : 1) * x[4], (x[6] === '-' ? -1 : 1) * x[7]], key = v.join(' ');
   if (rows.has(key)) { rows.get(key).n++; continue; }
@@ -247,6 +299,8 @@ for (const x of sheet.matchAll(ROW)) {
   for (const [name, w] of REF) for (let k = -6; k <= 6 && !hit; k++) for (const [f, fn] of [[1, ''], [1 / 203, ' / 203'], [203, ' x 203']]) { const s = 10 ** k * f;
     if (!hit && w.every((y, j) => Math.abs(v[j] - s * y) <= tol[j])) hit = `${name}${k ? `, times 1e${k}` : ''}${fn}`; }
   const own = owner(x.index);
+  if (!hit && own.includes('gamut-cam16-fit') && faceRows.some(row => row.every((c, j) => c === v[j])))
+    hit = 'CAM16 fitted seed';
   rows.set(key, { n: 1, hit, line: sheet.slice(0, x.index).split('\n').length, palette: /(?:palette-step|gamut-hct)/.test(own), lut: /gamut-lut-(?:filmic|cine|kodak)/.test(own) });
 }
 const all = [...rows.values()], matched = all.filter((r) => r.hit), palette = all.filter((r) => !r.hit && r.palette), lut = all.filter((r) => !r.hit && r.lut), bad = [...rows].filter(([, r]) => !r.hit && !r.palette && !r.lut);

@@ -47,7 +47,7 @@ export const REGISTRY = [
     fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-ratio', '--gamut-readable-from none', '--gamut-readable-to none'], defer: { prop: '--gamut--rt-range', cond: '(not style(--gamut-readable-from)) and (not style(--gamut-readable-to))', fast: 'initial' } }, checks: ['contrast-check.mjs', 'contrast-seed-check.mjs', 'readable-wide-check.mjs', 'contrast-hostile-check.mjs'] },
   { part: 'contrast-color', module: 'contrast', file: 'modules/contrast.mjs',
     fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-ratio none', ...Array.from({ length: 6 }, (_, i) => `--gamut-try-${i + 1}`)] }, checks: ['contrast-color-check.mjs', 'contrast-hostile-check.mjs'] },
-  { part: 'color-mix', module: 'mix', file: 'modules/mix.mjs', more: ['mix-paint'], from: [['2025 Ronald van Wijnen', 'Its paint mix follows spectral.js 3.0.0 (MIT) and carries its tables, cut to 30 samples']],
+  { part: 'color-mix', module: 'mix', file: 'modules/mix.mjs', more: ['mix-paint'], from: [['2025 Ronald van Wijnen', 'Its paint mix follows spectral.js 3.0.0 (MIT) and carries its tables, cut to 18 samples']],
     fn: { args: ['--gamut-space', ...Array.from({ length: 6 }, (_, i) => [`--gamut-${i + 1}`, `--gamut-pct-${i + 1} none`]).flat()],
       locals: [`--gamut-count: calc(${Array.from({ length: 6 }, (_, i) => `if(style(--gamut-${i + 1}): 1; else: 0)`).join(' + ')});`], container: { '--gamut-space': '--gamut-space' }, hoist: true },
     checks: ['color-mix-check.mjs', 'paint-check.mjs', 'mix-hostile-check.mjs'] },
@@ -112,20 +112,43 @@ export const SVG_FILTERS = [
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
-  coreBrotli: 3920,
-  coreRegisters: 16,
-  allRegisters: 115,
-  allBrotli: 40750,
-  functionsBrotli: 27200,
-  maxBundleBrotli: 9420,
-  bundleBrotli: {
-    'gamutant.css': 3920,
-    'dist/spaces.css': 9420,
-    'dist/mix.css': 8240,
-    'dist/analysis.css': 8660,
-    'dist/contrast.css': 9050,
-    'dist/spectral.css': 7400,
+  // Compiled declarations. Limits are raw bytes, Brotli 11 bytes, registrations.
+  // Maximum raw bytes per trimmed bound class, including wide target overrides.
+  bound: {
+    'apca-text': 9500, 'wcag-cvd': 9500, 'brand-repair': 9510, 'theme-solve': 7870,
+    'palette-solve': 12320, 'color-extract': 25400, 'color-extract-byte': 10420,
+    zcam: 6210, 'cam16-vc': 6970, 'hct-vc': 4550, 'fit-screen': 6910, 'soft-proof': 21360,
   },
+  liveRange: { gradient: [2900, 325, 9], spectral: [1200, 450, 2], sheet: [40500, 1900, 133] },
+  paletteGridFont: 1700,
+  boundChain: [1480,470,1],
+  boundPaths: {
+    gcr:[185,120], tac:[1090,235], paper:[185,120], j:[240,140], c:[245,145],
+    hue:[225,150], p3:[250,140], hdr:[430,205], paint:[1560,340],
+  },
+  linearChain: {
+    pair: [810, 390, 3], missing: [850, 400, 3], clipped: [2750, 980, 4], channels: [2800, 980, 4],
+    signed: [2250, 850, 2], score: [3500, 680, 3], sheet: [38500, 3800, 129],
+  },
+  frontier: {
+    alias: [21280, 2550, 25], observer: [980, 420, 3], blend: [1000, 405, 3],
+    other: [1290, 445, 5], shared: [1030, 420, 3], fixed: [850, 380, 3],
+    spectral: [3160, 875, 3], offsets: [18980, 2250, 24],
+  },
+  branches: {
+    dark: [3300, 910, 4],
+    fork: [2580, 655, 9],
+    clipped: [1360, 495, 3], palette: [1860, 465, 9],
+    lit: [1160, 445, 4], four: [1450, 500, 3], eight: [2530, 720, 3],
+    adapt: [1190, 470, 3], observer: [1170, 460, 3], ray: [1450, 535, 4],
+    parameters: [1860, 550, 3], named: [3160, 610, 3], roles: [2650, 445, 3],
+    paint: [980, 385, 3],
+  },
+  // Seven classes after HTML trimming, test/specialize-sheet-check.mjs.
+  specialized: { raw: 12200, brotli: 1900, registers: 23 },
+  spectralPresets: { raw: 18491, brotli: 3496, registers: 1 },
+  // Search trigger for fitFunctionSheet, not a limit on the linked sheet.
+  functionsBrotli: 27126,
 };
 export const BUNDLES = {
   core: { file: 'gamutant.css', what: 'the core, gamut mapping, gamut check, 64-combo runtime stage mux, white-point adaptation, kelvin and utilities', parts: ['fit-screen', 'screen-edge', 'pipe', 'check', 'alpha', 'color-equal', 'light-dark', 'adapt', 'kelvin'] },

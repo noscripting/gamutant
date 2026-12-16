@@ -225,6 +225,10 @@ export function evalZcamInverseJs({ J, C, h }, vcOpts = {}) {
   const rad = C > 0 ? Math.pow(C / (v.kC * eccZcamJs(h)), 1 / 0.74) : 0;
   const pq = mul(OPP_INV, [Iz, rad * Math.cos(h * DEG), rad * Math.sin(h * DEG)]);
   const lms = pq.map((x) => pqDecodeJs(x) / v.whiteNits);
+  return zcamConeToXyz(lms,v);
+}
+
+export function zcamConeToXyz(lms,v) {
   const unadapted = mul(v.basis, mul(CONE_INV, lms)).map((x, i) => x / v.g[i]);
   const basisInv = v.cat === 'cat02' ? CAT02_INV : M16_INV;
   return mul(basisInv, unadapted);

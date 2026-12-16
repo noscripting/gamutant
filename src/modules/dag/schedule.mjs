@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: MIT
 
 import { refId } from './ir.mjs';
+import { fuseDag } from './fuse.mjs';
 
 export const DEFAULT_SCHEDULE_OPTS = Object.freeze({
   concreteTokenBudget: 48000,
@@ -19,6 +20,7 @@ export const DEFAULT_SCHEDULE_OPTS = Object.freeze({
   maxBarriers: 16,
   strictIntervals: false,
   strictSymbolic: true,
+  fuse: true,
 });
 
 // Direct child node IDs of any DAG node.
@@ -298,6 +300,7 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
 // Full unified barrier scheduler for a DAG.
 export function scheduleDag(dag, opts = {}) {
   const cfg = { ...DEFAULT_SCHEDULE_OPTS, ...opts };
+  if (cfg.fuse !== false) fuseDag(dag, { fuseAffine: cfg.fuseAffine ?? true, protectedRelIds: cfg.protectedRelIds ?? null });
   const rootIds = [...dag.outputs.values()];
   const { postOrder, fanOut } = collectReachable(dag, rootIds);
   const safety = verifyIntervals(dag, postOrder);

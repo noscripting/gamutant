@@ -1,0 +1,610 @@
+// Partial evaluation of canonical part declarations only. Keep the same
+// arithmetic and registration boundaries in both class and call syntax.
+import { varsOf } from './amplify.mjs';
+
+const P = '--gamut--', G = '--gamut-', out = G+'out';
+const color = (src, body) => 'color(from '+src+' srgb-linear '+body+'/1)';
+const mix = (a,b) => 'color-mix(in srgb-linear,'+a+','+b+')';
+const value = k => 'var('+P+k+')';
+const contrast = ['apca-text','wcag-cvd','brand-repair','theme-solve','palette-solve'];
+const viewing = ['zcam','cam16-vc','hct-vc'];
+const presses = ['fogra39','uncoated','newsprint'];
+const lights = {d65:['.95046','1.0891'], d50:['.9643','.8251'], a:['1.0985','.3558']};
+const surrounds = {average:1, dim:.9, dark:.8};
+const keys = o => Object.keys(o);
+const only = (o, names) => keys(o).every(k => names.includes(k));
+const number = v => typeof v === 'string' && /^[+-]?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/i.test(v) ? +v : NaN;
+const within = (x,lo,hi) => Number.isFinite(x) && x >= lo && x <= hi;
+const light = x => typeof x === 'string' && Object.hasOwn(lights,x);
+const surround = x => typeof x === 'string' && Object.hasOwn(surrounds,x) ? surrounds[x] : x;
+const validView = (part,o) => only(o,['surround','la','white','mode','yb','whiteNits',
+    ...(part==='cam16-vc' ? ['toWhite','toSurround','toLa'] : [])]) &&
+  within(surround(o.surround),.5,1.2) && light(o.white) && within(o.la,1e-6,1e6) &&
+  ['yb','whiteNits','toLa'].every(k => !(k in o) || within(o[k],1e-6,1e6)) &&
+  (!('toWhite' in o) || light(o.toWhite)) && (!('toSurround' in o) || within(surround(o.toSurround),.5,1.2)) &&
+  (!('mode' in o) || o.mode==='relative' || part==='zcam' && ['hunt','absolute'].includes(o.mode));
+const validPress = o => only(o,['press','gcr','tac','bpc','paperSim']) && presses.includes(o.press) &&
+  within(o.gcr,0,1) && within(o.tac,.5,4) && within(o.bpc,0,1) && within(o.paperSim,0,1);
+
+function bind(text, table) {
+  let result = '', last = 0;
+  for (const {at,end,name,fallback} of varsOf(text)) {
+    const fixed = table.get(name);
+    result += text.slice(last,at) + (fixed != null ? fixed : fallback?.includes('var(')
+      ? 'var('+name+','+bind(fallback,table)+')' : text.slice(at,end));
+    last = end;
+  }
+  return result + text.slice(last);
+}
+
+// The precomputed zero-severity metric and the palette audit use
+// different representations. The latter still needs its rounding grid.
+function noMachado(v, sevProp) {
+  if (v === 'clamp(0,var(--gamut-severity,1),1)' || v === 'clamp(0,var(--gamut-severity),1)') return '0';
+  if (/^var\(--gamut--[\w-]+,srgb-linear clamp\(/.test(v)) return 'srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)';
+  if (!v.includes('var(--gamut-severity') && !(sevProp && v.includes('var(' + sevProp))) return v;
+  if (v.startsWith('srgb-linear ')) return v.startsWith('srgb-linear clamp')
+    ? 'srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)' : 'srgb-linear r g b';
+  return v.replaceAll('(1 - clamp(0,var(--gamut-severity),1))*','')
+    .replaceAll('clamp(0,var(--gamut-severity,1),1)','0');
+}
+
+function stripIdentityMachado(v, idMachado) {
+  if (!idMachado.size) return v;
+  return v.replace(/color\(from (var\(--gamut--[\w-]+\)) var\((--gamut--[\w-]+),0\)\)/g,
+    (m, src, p) => idMachado.has(p) ? src : m);
+}
+
+function findMachadoMeta(decls) {
+  const sevProp = decls.find(([,v]) => v === 'clamp(0,var(--gamut-severity,1),1)')?.[0];
+  const idMachado = new Set();
+  for (const [p, v] of decls) {
+    if (noMachado(v, sevProp) === 'srgb-linear r g b' && v !== 'srgb-linear r g b') idMachado.add(p);
+  }
+  return { sevProp, idMachado };
+}
+
+function collapseBrandObs(v, wide, idMachado) {
+  const s = stripIdentityMachado(v, idMachado);
+  const obs0 = s.match(/oklab\(from (oklab\(from color-mix\(var\(--gamut--[\w-]+\),oklab\(from var\(--gamut--[\w-]+\) calc\((?:1 - l|l\*-1 \+ 1)\) calc\(a\*-1\) calc\(b\*-1\)\/none\)\) var\(--gamut--[\w-]+,0\)\/1\)) (calc\(\(l - a\)\*max\(0,sign\(l - abs\(a\)\)\)\)) none 0\)/);
+  if (!obs0) return s;
+  const fullRe = /oklab\(from color-mix\(oklab\(from color-mix\(oklab\(from oklab\(from color-mix\(.+?0 0 0\/max\(l,a\)\)/;
+  if (!wide) return s.replace(fullRe, 'oklab(from ' + obs0[1] + ' 0 0 0/' + obs0[2] + ')');
+  const obs1 = s.match(/oklab\(from (oklab\(from color-mix\(color\(from color\(from var\(--gamut--[\w-]+\) var\(--gamut--[\w-]+\)\) var\(--gamut--[\w-]+\)\),oklab\(from color\(from color\(from var\(--gamut--[\w-]+\) var\(--gamut--[\w-]+\)\) var\(--gamut--[\w-]+\)\) calc\((?:1 - l|l\*-1 \+ 1)\) calc\(a\*-1\) calc\(b\*-1\)\/none\)\) var\(--gamut--[\w-]+,0\)\/1\)) none (calc\(\(l - a\)\*max\(0,sign\(l - abs\(a\)\)\)\)) 0\)/);
+  if (!obs1) return s;
+  return s.replace(fullRe, 'oklab(from color-mix(oklab(from ' + obs0[1] + ' ' + obs0[2] + ' none 0),oklab(from ' + obs1[1] + ' none ' + obs1[2] + ' 0)) 0 0 0/max(l,a))');
+}
+
+function normal(part, decls) {
+  const { sevProp, idMachado } = findMachadoMeta(decls);
+  const m = new Map(decls.map(([p,v])=>[p,noMachado(v, sevProp)]));
+  if (part==='palette-solve') return [...m];
+  const lumProp = [...m].find(([,v])=>/^calc\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)$/.test(v))?.[0] ?? P+'k23';
+  const apcaLumProp = [...m].find(([,v])=>/^calc\(\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)\*6\.30957e-8\)$/.test(v))?.[0];
+  const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
+  const toeProp = [...m].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k33';
+  const slopeProp = [...m].find(([,v])=>v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P+'k20';
+  const pairProp = [...m].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k22';
+  const k34Prop = [...m].find(([,v])=>v==='color(from var(--gamut--t4) srgb-linear none none none/calc(r*.5 + .5))')?.[0];
+  if (part==='brand-repair') {
+    const raw = color('color(from var(--gamut--v0) var('+toeProp+',0)/1)', apcaLum+' 0 0');
+    const lane = 'max(.00448,r,.00448 + .741*r,.00348 + .83*r)';
+    m.set(P+'v1', color(raw, lane+' '+lane+' 0'));
+    if (m.has(P+'rb-o')) m.set(P+'rb-o', collapseBrandObs(m.get(P+'rb-o'), false, idMachado));
+    return [...m];
+  }
+  const ap = part!=='wcag-cvd';
+  const put = (i,v) => m.set(P+'t'+i,v);
+  // Preserve the original luminance computation, including its APCA toe.
+  function y(i,srcProp) {
+    const initial = ap ? 'color(from var('+srcProp+') var('+toeProp+',0))' : 'var('+srcProp+')';
+    const raw = color(initial, (ap?apcaLum:'var('+lumProp+',0)')+' 0 0');
+    const lane = ap ? 'max(.00448,r,.00448 + .741*r,.00348 + .83*r)' : 'r';
+    put(i,color(raw,[lane,lane,lane].join(' ')));
+    put(i+1,value('t'+i));
+  }
+  const bgSrc = [...m].find(([,v])=>/^color\(from var\(--gamut-bg,/.test(v))?.[0] ?? P+(ap?'k67':'t7');
+  const fgSrc = [...m].find(([,v])=>/^color\(from var\(--gamut-fg,/.test(v))?.[0] ?? P+'k26';
+  y(ap?7:8,bgSrc);
+  if (part==='theme-solve') y(9,fgSrc);
+  else {
+    const q = 'color(from var(--gamut--t0) var('+pairProp+',0)/1)';
+    const slope = color(mix(q,color(value('t5'),'none none r')),'var('+slopeProp+',0) none none');
+    const inv = ap ? color(value('t4'),'none none g') :
+      color(m.get(P+'t5').replace(k34Prop?'var('+k34Prop+',0)':'r*.5 + .5',
+        k34Prop?'color(from var(--gamut--t4) srgb-linear none none none/calc(1 - .5*r))':'1 - r*.5'),'none none r');
+    const kept = color(mix(color(q,'none r none'),inv),
+      'none '+(ap?'max(0,sign(2*g - b))':'min(1,sign(2*g + b - 1) + 1)')+' none');
+    put(6,color(mix(slope,kept),'max(r,g) 0 0'));
+  }
+  if (part!=='theme-solve') { m.delete(P+'t1'); m.delete(P+'t2'); m.delete(P+'t3'); }
+  return [...m];
+}
+
+function press(decls,o,patch) {
+  const m = new Map(decls);
+  const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
+  const unitGainProp = [...constants].find(([,v])=>v==='1')?.[0] ?? P+'e0';
+  const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.includes(value('v2')) && v.includes('/calc(r*.5 + .5))'))?.[0];
+  const paperProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.startsWith('srgb-linear calc(r*(1 + var(--gamut-paper-sim,'))?.[0];
+  if (o.input) constants.set(G+'in', o.input);
+  if (patch) {
+    // The existing difference and alarm rows read effective K. Restore
+    // dot gain from the first lane of the fitted black ink value.
+    if (!effKProp || !m.has(G+'cmyk-k'))
+      throw Error('Missing effective black ink in soft-proof');
+    // With black point compensation off the reference is the same
+    // opaque input in Lab. Its clients convert it to Lab or LCH already.
+    if (!o.bpc) constants.set(P+'v10',o.input);
+    m.set(G+'cmyk-cmy',patch.cmy);
+    m.set(G+'cmyk-k',patch.black);
+    m.set(out,patch.proof);
+    m.set(effKProp,'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))');
+  }
+  for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
+  return [...m].map(([p,v])=>{
+    if (!o.paperSim && p===paperProp) v='srgb-linear r g b';
+    if (!o.bpc && p===P+'v10') v=v.replace(/srgb-linear calc\(r \+ var\(--gamut-bpc.*?\)\/1\)/,'srgb-linear r g b/1)');
+    if (o.press==='fogra39') v=v.replaceAll('var('+unitGainProp+')*','').replaceAll('/var('+unitGainProp+')','');
+    v=bind(v,constants).replaceAll('clamp(.5,'+o.tac+',4)',String(o.tac));
+    return [p,v];
+  });
+}
+
+// Evaluate the small, closed numeric subgraph of the viewing conditions.
+// Never execute an authored string. Unknown functions, units, colors,
+// unbound inputs and arithmetic outside the subset stay in the stylesheet.
+function scalar(s) {
+  if (s.includes('var(') || !/^[\s\da-z.,+*/()-]+$/.test(s)) return;
+  const functions = {calc:x=>x,clamp:(l,x,h)=>Math.max(l,Math.min(x,h)),
+    pow:Math.pow,exp:Math.exp,log:Math.log,max:Math.max,min:Math.min,sqrt:Math.sqrt};
+  const t = s.match(/(?:\d*\.)?\d+(?:e[+-]?\d+)?|[a-z]+|\S/g) ?? [];
+  let i = 0;
+  const take = x => t[i]===x && ++i;
+  function term() {
+    if (take('-')) return -term();
+    if (take('(')) { const a=sum(); return take(')') ? a : NaN; }
+    const k=t[i++];
+    if (!Object.hasOwn(functions,k)) return number(k);
+    if (!take('(')) return NaN;
+    const args=[sum()];
+    while (take(',')) args.push(sum());
+    return take(')') ? functions[k](...args) : NaN;
+  }
+  function product() {
+    let x=term();
+    while (i<t.length) { if (take('*')) x*=term(); else if (take('/')) x/=term(); else break; }
+    return x;
+  }
+  function sum() {
+    let x=product();
+    while (i<t.length) { if (take('+')) x+=product(); else if (take('-')) x-=product(); else break; }
+    return x;
+  }
+  const x=sum();
+  if (i===t.length && Number.isFinite(x)) return String(x);
+}
+
+function view(part,decls,o) {
+  const z=part==='zcam', cam=part==='cam16-vc';
+  const nits=o.whiteNits ?? (z?203:100);
+  const yb=o.yb ?? (z?nits*.2:cam?20:18.419);
+  const [x,b]=lights[o.white], [tx,tb]=lights[o.toWhite ?? o.white];
+  const table=new Map(Object.entries({
+    'white-x':x,'white-z':b,'hdr-white-nits':nits,'hdr-la':o.la,'hdr-background':yb,
+    surround:surround(o.surround),'to-surround':surround(o.toSurround ?? o.surround),
+    'to-white-x':tx,'to-white-z':tb,'to-la':o.toLa ?? o.la,'to-background':yb,'to-white-nits':nits,
+  }).map(([p,v])=>[G+p,String(v)]));
+  const m=new Map(decls);
+  for (const k of table.keys()) m.delete(k);
+  let changed=true;
+  while (changed) {
+    changed=false;
+    for (const [p,v] of m) {
+      if ((!p.startsWith(P+'s') && !p.startsWith(P+'vm') && !p.startsWith(P+'zn') && !(part==='hct-vc' && p.startsWith(P+'v'))) || table.has(p) || (z && v.includes('42891/320'))) continue;
+      const n=scalar(bind(v,table));
+      if (n!==undefined) { table.set(p,n); changed=true; }
+    }
+    if (!changed && z) {
+      const seen = new Map();
+      for (const [p,v] of [...m]) {
+        if (!p.startsWith(P) || table.has(p)) continue;
+        const b = bind(v,table);
+        const prev = seen.get(b);
+        if (prev) { table.set(p,'var('+prev+')'); m.delete(p); changed=true; }
+        else seen.set(b,p);
+      }
+    }
+  }
+  return [...m].map(([p,v])=>[p,bind(v,table)
+    .replace(/calc\(0\*(?:\d*\.)?\d+ \+ /g,'calc(')
+    .replace(/var\((--gamut--[\w-]+),color\(from var\(--gamut--[\w-]+\) xyz [^;{}]+\/1\)\)/g,(all,k)=>m.has(k)?'var('+k+')':all)
+    .replace(/clamp\(\.5,([\d.]+),1\.2\)/g,'$1')]);
+}
+
+
+// The wide conversion and its rounded inverse are not an identity,
+// even at severity zero. Keep one transformed observer beside the
+// normal one on a wide target. The other two read its stored result.
+function wideRows(part,decls,rows) {
+  if (!['apca-text','wcag-cvd','theme-solve'].includes(part)) return [];
+  const { sevProp, idMachado } = findMachadoMeta(decls);
+  const m=new Map(rows), wide=[];
+  for (const [p,v] of decls) {
+    if ((v===m.get(p) && p!==P+'t1') || !p.startsWith(P+'t') || p===P+'t2' || p===P+'t3') continue;
+    let next=noMachado(v, sevProp).replaceAll(value('t2'),value('t1')).replaceAll(value('t3'),value('t1'));
+    for (const id of idMachado) next=next.replaceAll('var('+id+',0)','srgb-linear r g b');
+    wide.push([p,next.replace(/var\(--gamut--k(?:29|30|31),0\)/g,'srgb-linear r g b')]);
+  }
+  return wide;
+}
+
+export function controlCall(part,got,decls,rules,reachable) {
+  const input=new Map(got.set);
+  const num=(k,d)=>input.has(G+k)?number(input.get(G+k)):d;
+  let rows, profile;
+  if (contrast.includes(part) && num('severity',1)===0) {
+    profile={severity:0};
+    rows=normal(part,decls);
+  } else if (viewing.includes(part)) {
+    if (input.size===1 && input.has(G+'in')) return;
+    profile={white:got.meta.white,surround:num('surround',1),la:num('hdr-la',part==='zcam'?100:part==='cam16-vc'?31.831:11.726)};
+    if (part==='cam16-vc') Object.assign(profile,{toWhite:got.meta.toWhite,
+      toLa:num('to-la',profile.la), toSurround:num('to-surround',profile.surround)});
+    if (validView(part,profile)) rows=view(part,decls,profile);
+  } else if (part==='soft-proof' || part==='cmyk-from') {
+    const id=got.meta.press;
+    profile={press:id,gcr:num('gcr',.5),tac:num('tac',[3,2.6,2.2][presses.indexOf(id)]),
+      bpc:num('bpc',0),paperSim:num('paper-sim',0)};
+    if (validPress(profile)) rows=press(decls,profile);
+  }
+  if (!rows) return;
+  const wide=wideRows(part,decls,rows);
+  const atRules=wide.length ? [...rules,{chain:[['container','style(--gamut-target:display-p3) or style(--gamut-target:rec2020)']],decls:wide}] : rules;
+  return {key:JSON.stringify(profile),decls:reachable(rows,atRules.flatMap(r=>r.decls)),atRules};
+}
+
+// Bind a fixed destination gamut on fit-screen. When fastInside is true,
+// preserve the built-in IF_SUPPORTS in-gamut shortcut with the fixed target;
+// when fastInside is false, strip the shortcut guard and search unconditionally.
+function fixedFit(m, { target, fastInside = true }) {
+  m.delete(P + 'tgt');
+  m.delete(P + 'cs0');
+  if (!fastInside) {
+    const runProp = [...m].find(([, v]) => v === '')?.[0];
+    if (runProp) m.delete(runProp);
+    for (const [p, v] of m) {
+      let next = runProp && v.startsWith('var(' + runProp + ') ') ? v.slice(('var(' + runProp + ') ').length) : v;
+      if (p === out && /^var\(--gamut--[\w-]+,/.test(next) && next.endsWith(')')) {
+        next = next.slice(next.indexOf(',') + 1, -1);
+      }
+      m.set(p, next);
+    }
+  }
+  return [...m].map(([p, v]) => [p, v.replaceAll(value('tgt'), target).replaceAll(value('cs0'), target)]);
+}
+
+const fitTargets=['srgb','display-p3','rec2020','a98-rgb','prophoto-rgb'];
+const fitMethods=['css','ray-trace','adaptive','edge-seeker'];
+function valid(part,o) {
+  if (!o || typeof o!=='object' || Array.isArray(o)) return false;
+  if (contrast.includes(part)) return only(o,['severity']) && o.severity===0;
+  if (viewing.includes(part)) return validView(part,o);
+  if (part==='soft-proof') return validPress(o);
+  if (part==='fit-screen') return only(o,['target','method','fastInside']) &&
+    fitTargets.includes(o.target) && (!('method' in o) || fitMethods.includes(o.method)) &&
+    (!('fastInside' in o) || typeof o.fastInside==='boolean');
+  return only(o,['space','alpha','hdr','bytes']) && o.alpha===false && o.hdr===false &&
+    ['srgb','srgb-linear','xyz-d65','oklab','oklch'].includes(o.space) &&
+    (!('bytes' in o) || typeof o.bytes==='boolean');
+}
+
+const names = new Set([...contrast,...viewing,'soft-proof','fit-screen','color-extract']);
+const entries = r => r.nodes.filter(d=>d.type==='decl').map(d=>[d.prop,d.value]);
+const declarations = rows => rows.map(([p,v])=>p+':'+v).join(';');
+
+// Split shared selectors before editing. Compare declaration lists
+// rather than selectors, since a part sheet narrows shared selectors.
+export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfaces) {
+  if (!names.has(part)) return false;
+  let patch;
+  if (part==='soft-proof' && typeof o?.input==='string' && /^#[a-f0-9]{6}$/i.test(o.input) && pressSurfaces) {
+    const {input,...controls}=o;
+    if (!validPress({...controls,gcr:.5,tac:3})) throw Error('Invalid gamutant specialization for '+part);
+    patch=pressSurfaces(o);
+  } else if (!valid(part,o)) throw Error('Invalid gamutant specialization for '+part);
+  const selector='.gamut-'+part;
+  const canonical=postcss.parse(read(part));
+  if (part==='color-extract') {
+    extract(sheet,canonical,o,postcss);
+    return true;
+  }
+  const pressPart=part==='soft-proof';
+  const owns = s=>s===selector || pressPart && s==='.gamut-cmyk-from';
+  const base=[], extra=[], overrides=[], remove=[];
+  canonical.walkRules(r=>{
+    if (r.parent.name==='layer' && r.selectors.some(owns)) base.push(...entries(r));
+    if (pressPart && r.selectors.includes(selector+'.gamut-press-'+o.press)) overrides.push(...entries(r));
+    if (part==='zcam' && r.parent.params==='style(--gamut-zcam-mode:'+o.mode+')') overrides.push(...entries(r));
+  });
+  const { sevProp, idMachado } = contrast.includes(part) ? findMachadoMeta(base) : { sevProp: null, idMachado: new Set() };
+  const baseMap = new Map(base);
+  let layer, found=[], hasWideContainer = false;
+  let unionRule = null;
+  const p3Rules = [], recRules = [];
+  sheet.walkRules(r=>{
+    if (part==='palette-solve' && r.selector.startsWith(selector) && r.selector!==selector) {
+      extra.push(...entries(r));
+      r.walkDecls(d=>{d.value=noMachado(d.value, sevProp);});
+    }
+    if (pressPart && r.selectors.some(s=>s.startsWith(selector+'.gamut-press-'))) { remove.push(r); return; }
+    if (patch && !o.bpc && r.selectors.every(s=>s===selector+'-alarm' || s===selector+'-heatmap'))
+      r.walkDecls(G+'press-de',d=>{ d.value=d.value.replaceAll(value('v10'),o.input); });
+    // Alarm, plate and ECG rules also consume private aliases of the
+    // press graph. A fixed swatch must keep their transitive inputs.
+    if (pressPart && o.input && r.selectors.some(s=>s.startsWith(selector+'-') || s.startsWith('.gamut-cmyk-plate-')))
+      extra.push(...entries(r));
+    if (!r.selectors.some(owns)) return;
+    if (r.parent.name==='layer') {
+      found.push(...entries(r));
+      layer ??= r.parent;
+    } else if (part==='fit-screen' && r.parent.name==='supports' && r.parent.params.trim()==='(-moz-orient:inline)') {
+      r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
+      extra.push(...entries(r));
+      return;
+    } else if (part==='fit-screen' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))') {
+      if (o.fastInside === false) remove.push(r);
+      else {
+        r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
+        extra.push(...entries(r));
+      }
+      return;
+    } else if (pressPart && o.input && r.parent.name==='supports' && entries(r).every(([p,v])=>p.startsWith(P+'e') && v.includes('var(--gamut-in,'))) {
+      // Only an opaque hex swatch may take this path. The missing-hue
+      // override would read the unbound input again on WebKit and Firefox.
+    } else if (contrast.includes(part) && r.parent.name==='container' && /--gamut-target/.test(r.parent.params)) {
+      hasWideContainer = true;
+      const params = r.parent.params;
+      const isUnion = params.includes(' or ');
+      if (isUnion) unionRule = r;
+      else if (params.includes('display-p3')) p3Rules.push(r);
+      else if (params.includes('rec2020')) recRules.push(r);
+      r.walkDecls(d=>{
+        d.value = stripIdentityMachado(noMachado(d.value, sevProp), idMachado);
+        if (part==='brand-repair' && isUnion && d.value.includes('0 0 0/max(l,a))'))
+          d.value = collapseBrandObs(d.value, true, idMachado);
+        if ((part==='apca-text' || part==='wcag-cvd') && (d.prop===P+'t2' || d.prop===P+'t3')) d.remove();
+      });
+      if (isUnion && (part==='apca-text' || part==='wcag-cvd') && baseMap.has(P+'t6')) {
+        if (part==='wcag-cvd') {
+          const slopeProp = [...baseMap].find(([,v])=>v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P+'k36';
+          const pairProp = [...baseMap].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k38';
+          const k34Prop = [...baseMap].find(([,v])=>v==='color(from var(--gamut--t4) srgb-linear none none none/calc(r*.5 + .5))')?.[0];
+          const q0 = 'color(from var(--gamut--t0) var('+pairProp+',0)/1)';
+          const s0 = color(mix(q0, color(value('t5'), 'none none r')), 'var('+slopeProp+',0) none 0');
+          const s1 = color(mix(value('t1'), color(value('t5'), 'none none g')), 'none var('+slopeProp+',0) 0');
+          const minSlope = 'color(from '+mix(s0, s1)+' srgb-linear min(r,g) none 0)';
+          const obs2x = mix(color(q0, 'calc(r*2) none 0'), color(value('t1'), 'none calc(r*2) 0'));
+          const inv2 = baseMap.get(P+'t5').replace(k34Prop?'var('+k34Prop+',0)':'r*.5 + .5',
+            k34Prop?'color(from var(--gamut--t4) srgb-linear none none none/calc(1 - .5*r))':'1 - r*.5');
+          const kept2 = 'color(from '+mix(obs2x, inv2)+' srgb-linear none none calc(min(1,sign(min(r,g) - .5) + 1)*2))';
+          r.append({prop:P+'t6', value:'color(from '+mix(minSlope, kept2)+' srgb-linear max(b,r) 0 0)'});
+        } else {
+          r.append({prop:P+'t6', value:baseMap.get(P+'t6').replaceAll(value('t2'),value('t1')).replaceAll(value('t3'),value('t1'))});
+        }
+      }
+      if (isUnion && part==='brand-repair' && baseMap.has(P+'v1')) {
+        const lumProp = [...baseMap].find(([,v])=>/^calc\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)$/.test(v))?.[0] ?? P+'k21';
+        const toeProp = [...baseMap].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k24';
+        const k79Prop = [...baseMap].find(([,v])=>v==='var(--gamut--v0)')?.[0] ?? P+'k79';
+        const k22Prop = [...baseMap].find(([,v])=>v==='srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)')?.[0] ?? P+'k22';
+        const lane = c => 'max(.00448,'+c+',.00448 + .741*'+c+',.00348 + .83*'+c+')';
+        const wv1 = color(color(mix(
+          color('color(from var(--gamut--v0) var('+toeProp+',0)/1)', 'calc(var('+lumProp+',0)*6.30957e-8) none 0'),
+          color('color(from color(from var('+k79Prop+') var('+k22Prop+')) var('+toeProp+',0))', 'none calc(var('+lumProp+',0)*6.30957e-8) 0')),
+          lane('r')+' '+lane('g')+' 0'), 'min(r,g) max(r,g) 0');
+        r.append({prop:P+'v1', value:wv1});
+      }
+      return;
+    } else if (!(r.parent.name==='container' && (pressPart || viewing.includes(part)))) {
+      extra.push(...entries(r));
+      return;
+    }
+    const other=r.selectors.filter(s=>!owns(s));
+    if (other.length) r.selector=other.join(',');
+    else remove.push(r);
+  });
+  if (unionRule && p3Rules.length && recRules.length) {
+    const p3Decls = new Map(), recDecls = new Map();
+    for (const r of p3Rules) r.walkDecls(d => p3Decls.set(d.prop, d));
+    for (const r of recRules) r.walkDecls(d => recDecls.set(d.prop, d));
+    for (const [prop, d] of p3Decls) {
+      const d2 = recDecls.get(prop);
+      if (d2 && d.value === d2.value) {
+        unionRule.append({ prop, value: d.value });
+        d.remove();
+        d2.remove();
+      }
+    }
+    for (const r of [...p3Rules, ...recRules]) if (!r.nodes.length) r.remove();
+    // Inline single-use union-only aliases (e.g. --gamut--k024..k033).
+    const uMap = new Map(entries(unionRule));
+    for (const [prop, val] of [...uMap]) {
+      if (!/^--gamut--k0\d+$/.test(prop)) continue;
+      const ref = 'var(' + prop + ')';
+      const users = [...uMap].filter(([p, v]) => p !== prop && v.includes(ref));
+      if (users.length === 1 && users[0][1] === ref) {
+        uMap.set(users[0][0], val);
+        uMap.delete(prop);
+      }
+    }
+    // Collapse redundant 3rd observer channel in wide bg/fg luminance (b === g at severity 0).
+    for (const [prop, val] of [...uMap]) {
+      if (prop === P + 't6') continue;
+      const m3 = /^(color\(from )?color-mix\(in srgb-linear,(color-mix\(in srgb-linear,color\(from .+? none (?:0|none)(?:\/1)?\),color\(from .+? none .+?\)\)),color\(from .+? none none (?:calc\((?:1\.261914e-7\*|2\*))?var\(--gamut--[\w-]+,0\)\)?\)\)(.*)$/.exec(val);
+      if (m3) uMap.set(prop, (m3[1] ?? '') + 'color(from ' + m3[2] + ' srgb-linear r g g)' + m3[3]);
+    }
+    if (part === 'apca-text' && uMap.has(P+'t7') && uMap.has(P+'t8'))
+      uMap.set(P+'t8', 'color(from var(--gamut--t7) srgb-linear g .00448 .00448)');
+    if (part === 'wcag-cvd' && uMap.has(P+'t8') && uMap.has(P+'t9'))
+      uMap.set(P+'t9', 'color(from var(--gamut--t8) srgb-linear g 0 0)');
+    if (part === 'theme-solve' && uMap.has(P+'t7') && uMap.has(P+'t8'))
+      uMap.set(P+'t8', 'color(from var(--gamut--t7) srgb-linear g .00448 .00448)');
+    if (part === 'theme-solve' && uMap.has(P+'t9') && uMap.has(P+'t10'))
+      uMap.set(P+'t10', 'color(from var(--gamut--t9) srgb-linear g .00448 .00448)');
+    unionRule.removeAll();
+    for (const [prop, value] of uMap) unionRule.append({ prop, value });
+  }
+  for (const r of [unionRule, ...p3Rules, ...recRules]) if (r && r.parent) extra.push(...entries(r));
+  if (!layer || !base.length || declarations(base)!==declarations(found))
+    throw Error('Missing or modified gamutant rule '+selector);
+  for (const r of remove) {
+    const parent = r.parent;
+    r.remove();
+    if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
+  }
+  const decls=[...base,...overrides];
+  const css = text=>layer.prepend(postcss.parse(text).nodes);
+  if (part==='fit-screen' && o.method && o.method!=='css' && !(o.method==='edge-seeker' && o.target==='prophoto-rgb')) {
+    css(fit(o));
+    return true;
+  }
+  let rows;
+  if (part==='fit-screen') {
+    rows=fixedFit(new Map(decls),o);
+  } else if (contrast.includes(part)) rows=normal(part,decls);
+  else if (pressPart) rows=press(decls,o,patch);
+  else rows=view(part,decls,o);
+  const wide=hasWideContainer ? [] : wideRows(part,decls,rows);
+  if (wide.length) {
+    extra.push(...wide);
+    layer.append(postcss.parse('@container style(--gamut-target:display-p3) or style(--gamut-target:rec2020){'+selector+'{'+declarations(wide)+'}}').nodes);
+  }
+  css(selector+(pressPart?',.gamut-cmyk-from':'')+'{'+declarations(reachable(rows,extra))+'}');
+  return true;
+}
+
+// A non-HDR color can still contain fractions of a byte. Only a caller
+// promising byte input may discard the shared exponent for those cases.
+function extract(sheet,canonical,{space,bytes},postcss) {
+  const host='.gamut-color-extract', reader=host+'-read';
+  const owns=r=>r.selector.includes(host);
+  const roots=s=>{
+    const rows=[];
+    s.walkRules(r=>{if(owns(r)) rows.push(r);});
+    return rows;
+  };
+  const original=roots(canonical), actual=roots(sheet);
+  if (original.length!==actual.length || original.some((r,i)=>r.toString().replaceAll('\n','')!==actual[i].clone({selector:r.selector}).toString().replaceAll('\n','')))
+    throw Error('Missing or modified gamutant rule '+host);
+  const layer=actual[0].parent;
+  const property=G+space+'-', xyz=space==='xyz-d65';
+  const picked=r=>new RegExp('\\.gamut-extract-'+space+'(?![\\w-])').test(r.selector);
+  const derived=original.find(r=>r.selector.startsWith(':is('));
+  const math=new Map(entries(derived));
+  derived.each(r=>{
+    if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
+      for (const [k,v] of entries(r)) math.set(k,v);
+  });
+  const publicKeys=xyz?['--gamut-x','--gamut-y','--gamut-z']:
+    [...math.keys()].filter(p=>p.startsWith(property) && !p.slice(property.length).includes('-'));
+  function prune() {
+    const used=new Set(publicKeys);
+    if (!bytes) for (const r of original) {
+      if (r===derived) continue;
+      for (const [,v] of entries(r)) for (const m of v.matchAll(/--gamut--[\w-]+/g)) used.add(m[0]);
+    }
+    for (const p of used) for (const m of (math.get(p)??'').matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
+    return [...math].filter(([p])=>used.has(p));
+  }
+  if (!bytes) {
+    // Keep the class's full mantissa on non-byte input. Replace the
+    // two alpha digits with the opaque sentinels and remove their tests.
+    let p2Prop = null;
+    for (const r of original) r.walkDecls(d => {
+      if (!p2Prop && d.value.includes('mod(round(alpha*524287),1024)')) p2Prop = d.prop;
+    });
+    const droppedAlphaBits = new Set();
+    for (const r of actual) {
+      if (r.selector===derived.selector) {
+        r.removeAll().append(postcss.parse('x{'+declarations(prune())+'}').first.nodes);
+      } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':')) {
+        if (space!=='srgb-linear') r.remove();
+      } else {
+        const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
+        r.walkAtRules('container',a=>{
+          if (p2Prop && a.params.startsWith('style(' + p2Prop + ':') && /\/(?:calc\()?mod\([yz],/.test(a.params)) {
+            a.walkDecls(d=>droppedAlphaBits.add(d.prop));
+            a.remove();
+          }
+        });
+        let fastIfProp = null;
+        if (isIfSupports) {
+          r.walkDecls(d => {
+            const fm = d.value.match(/^if\(style\((--gamut--a\w+):color\(from var\(\1\) xyz x y z\/1\)\):/);
+            if (fm) fastIfProp = fm[1];
+          });
+        }
+        r.walkDecls(d=>{
+          if (d.prop===G+'alpha') return d.remove();
+          if (droppedAlphaBits.has(d.prop)) return d.remove();
+          if (isIfSupports && (d.prop===fastIfProp || (fastIfProp && d.value.startsWith('if(style('+fastIfProp+':'))))
+            return d.remove();
+          if (d.value.includes('mod(round(alpha*524287),1024)')) {
+            d.value = d.value
+              .replace(/,color\(from var\(--gamut-in,red\) xyz none mod\(round\(alpha\*524287\),1024\) round\(down,round\(alpha\*524287\)\/1024\)\/1\)\)/g,
+                ',color(xyz none 1023 511))')
+              .replace(/color\(from var\(--gamut-in,red\) xyz 0 mod\(round\(alpha\*524287\),1024\) round\(down,round\(alpha\*524287\)\/1024\)\/1\)/g,
+                'color(xyz 0 1023 511)');
+          }
+        });
+      }
+    }
+    return;
+  }
+  const numRegs = [];
+  let pack = P+'a8';
+  canonical.walkAtRules('property', a => {
+    let syn = '';
+    a.walkDecls('syntax', d => { syn = d.value; });
+    if (syn.includes('<number>') && numRegs.length < 3) numRegs.push(a.params);
+    else if (syn.includes('<color>') && pack === P+'a8' && a.params.startsWith(P+'a')) pack = a.params;
+  });
+  const xyzOut = ['x','y','z'].map(c => /--gamut--[\w-]+/.exec(math.get(G+c) ?? '')?.[0]);
+  const xyzFast = ['calc((.41239','calc((.21263','calc((.01933'].map(pre => [...math].find(([,v])=>v.startsWith(pre))?.[0]);
+  const linFast = [...(math.get(xyzFast[0]) ?? '').matchAll(/--gamut--[\w-]+/g)].map(m => m[0]);
+  const lanes = linFast.map(p => /--gamut--[\w-]+/.exec(math.get(p) ?? '')?.[0]);
+  for (const r of actual) {
+    const other=r.selectors.filter(s=>!s.includes(host));
+    if (other.length) r.selector=other.join(',');
+    else r.remove();
+  }
+  const copy=P+'b';
+  let css=host+'{'+pack+':color(from var(--gamut-in,red) srgb round(r*255) round(g*255) round(b*255)/1);'+copy+':var('+pack+')}';
+  const same=[], child=[], rules=[];
+  for (const [i,c] of [...'rgb'].entries()) {
+    const lane=lanes[i];
+    const terms=[], vars=[];
+    for (let b=1; b<256; b*=2) {
+      const bit=P+'b'+c+b;
+      const test='style('+pack+':color(from var('+copy+') srgb r g b/calc(mod('+c+','+2*b+') - '+(b-1)+')))';
+      terms.push('if('+test+':'+b+';else:0)');
+      rules.push('@container '+test+'{'+reader+'{'+bit+':'+b+'}}');
+      vars.push('var('+bit+',0)');
+    }
+    const typed=numRegs[i];
+    same.push(typed+':calc('+terms.join(' + ')+');'+lane+':var('+typed+')');
+    child.push(lane+':calc('+vars.join(' + ')+')');
+    if (space==='srgb' || space==='srgb-linear') {
+      const p=property+c;
+      math.set(p,space==='srgb'?'calc(var('+lane+')/255)':'var('+linFast[i]+')');
+      if (!publicKeys.includes(p)) publicKeys.push(p);
+    }
+    math.set(xyzOut[i],'var('+xyzFast[i]+')');
+  }
+  const supports='(color:if(style(--a:b):red))';
+  css+='@supports '+supports+'{'+host+'{'+same.join(';')+'}}@supports not '+supports+
+    '{'+rules.join('')+reader+'{'+child.join(';')+'}}';
+  css+=host+','+reader+'{'+declarations(prune())+'}';
+  layer.append(postcss.parse(css).nodes);
+}

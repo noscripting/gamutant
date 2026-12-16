@@ -14,32 +14,44 @@ const syntaxEntry = existsSync(resolve(srcDir, 'scripts/syntax.mjs')) ? './scrip
 
 export const COMPILER_EXPORTS = {
   syntax: ['compileSyntax', 'SYNTAX_FUNCTIONS'],
-  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers', 'FUNCTION_PARTS', 'CLASS_PARTS'],
+  sheet: ['compileSheet', 'trimSheet', 'linkSheet', 'demoteBarriers', 'promoteHotBarriers', 'FUNCTION_PARTS', 'CLASS_PARTS', 'compileShapeExtract'],
   icc: ['compileIccProfile', 'proofIccProfile', 'compileCubeLut', 'compileLiveCubeLut', 'parseCube', 'evalCubeTetra'],
-  spectral: ['compileSpectral', 'compileSpectral1nm'],
-  shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'liveShaderDaltonizeMarkup', 'filtersSvg', 'filtersCss'],
+  spectral: ['compileSpectral', 'compileSpectral1nm', 'compileSpectralPresets'],
+  font: ['compilePaletteLutFont', 'compilePaletteGridFont', 'compileFontSolver', 'FONT_SOLVER_PRESETS', 'FONT_SOLVER_ND_PRESETS'],
+  shaders: ['cssShadersCss', 'cssMatrixMarkup', 'livePixelShadersCss', 'adaptiveGlassMarkup', 'chromaticGlassMarkup', 'liveLinearMatrixMarkup', 'liveAgxMarkup', 'liveFilmicMarkup', 'liveZebraMarkup', 'liveSoftproofMarkup', 'liveOogMarkup', 'liveIreMarkup', 'liveSplitMarkup', 'liveShaderDaltonizeMarkup', 'compileLiveLut', 'LIVE_LUT_PRESETS', 'compileImageDiff', 'IMAGE_DIFF_PALETTE', 'filtersSvg', 'filtersCss'],
   vite: ['gamutantVite'],
   postcss: ['gamutantPostcss'],
 };
 
 const ENTRIES = {
+  'fit-call': `export { STEPS, hwFitMinde, fitData, fitTagOf, emitFitGroup, emitFitTagSetup } from './modules/fit-call.mjs';`,
+  specialize: `export { fixedCall, fixedBundle, adaptationChains, boundedProducer } from './modules/specialize.mjs';`,
+  'native-color': `export { nativeColor, inlineOpaqueHue, inlineAlphaHue } from './modules/native-color.mjs';`,
+  'path-fold': `export { compilePaths, pressSurfaces } from './modules/path-fold.mjs';`,
   syntax: [
     `export { compile as compileSyntax, FUNCTIONS as SYNTAX_FUNCTIONS } from '${syntaxEntry}';`,
   ].join('\n'),
   sheet: [
     `export { compileSheet, trimSheet, FUNCTION_PARTS, CLASS_PARTS } from './modules/sheet-compiler.mjs';`,
     `export { linkSheet, demoteBarriers, promoteHotBarriers } from './modules/css-linker.mjs';`,
+    `export { compileShapeExtract } from './modules/shape-extract.mjs';`,
   ].join('\n'),
   icc: [
     `export { compileIccProfile, proofIccProfile, compileCubeLut, parseCube, evalCubeTetra } from './modules/icc-compiler.mjs';`,
     `export { compileLiveCubeLut } from './modules/lut.mjs';`,
   ].join('\n'),
   spectral: [
-    `export { compileSpectral, compileSpectral1nm } from './modules/spectral.mjs';`,
+    `export { compileSpectral, compileSpectral1nm, compileSpectralPresets } from './modules/spectral.mjs';`,
+  ].join('\n'),
+  font: [
+    `export { compilePaletteLutFont, compilePaletteGridFont } from './modules/palette-lut-font.mjs';`,
+    `export { compileFontSolver, FONT_SOLVER_PRESETS, FONT_SOLVER_ND_PRESETS } from './modules/font-solver.mjs';`,
   ].join('\n'),
   shaders: [
     `export { cssShadersCss, cssMatrixMarkup } from './modules/css-shaders.mjs';`,
     `export { livePixelShadersCss, adaptiveGlassMarkup, chromaticGlassMarkup, liveLinearMatrixMarkup, liveAgxMarkup, liveFilmicMarkup, liveZebraMarkup, liveSoftproofMarkup, liveOogMarkup, liveIreMarkup, liveSplitMarkup, liveShaderDaltonizeMarkup } from './modules/live-pixel-shaders.mjs';`,
+    `export { compileLiveLut, LIVE_LUT_PRESETS } from './modules/live-lut.mjs';`,
+    `export { compileImageDiff, IMAGE_DIFF_PALETTE } from './modules/image-diff.mjs';`,
     `export { filtersSvg, filtersCss } from './modules/filters-kit.mjs';`,
   ].join('\n'),
   vite: [
@@ -49,7 +61,7 @@ const ENTRIES = {
     `export { gamutantPostcss } from './modules/postcss-plugin.mjs';`,
   ].join('\n'),
   'static-fold': [
-    `export { CSS4_NAMED, PROFILE_TARGETS, paletteYellow, tryStaticFold, tryProfileFold } from './modules/static-fold.mjs';`,
+    `export { toXYZMatrix, toLinearMatrix, spectralWeights, CSS4_NAMED, PROFILE_TARGETS, paletteYellow, isStaticColor, fixedEndpoints, systemSeed, tryStaticFold, tryProfileFold } from './modules/static-fold.mjs';`,
   ].join('\n'),
 };
 
@@ -189,15 +201,6 @@ export async function compilerBundles({ metafile = false } = {}) {
             if (cutCli >= 0) { text = `${text.slice(0, cutCli)}\n`; changed = true; }
             const noSupportedIn = text.replace(/export async function supportedIn\([\s\S]*?\n  return \(e, c\) => m\.get\(e\)\?\.get\(c\) \?\? true; \}/, '');
             if (noSupportedIn !== text) { text = noSupportedIn; changed = true; }
-          }
-
-          // 1c. Route syntax.mjs lazy static-fold loader directly to the sibling bundled chunk in dist/compiler/.
-          if (args.path.endsWith('/syntax.mjs')) {
-            const directFold = text.replace(
-              /const spec = existsSync\(new URL\('\.\/static-fold\.mjs'[\s\S]*?'(?:\.\.\/modules\/static-fold\.mjs)'\);\n\s*return \(_staticFold = __req\(spec\)\);/,
-              "return (_staticFold = __req('./static-fold.mjs'));",
-            );
-            if (directFold !== text) { text = directFold; changed = true; }
           }
 
           // 2. Route eager require()/need() parser loaders through lazy-peer ESM proxies so 0 peers load at import time.

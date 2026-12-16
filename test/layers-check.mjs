@@ -149,6 +149,38 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (Object.keys(worstK).length) console.log(`  WebKit's own paint, worst off a mode: ${JSON.stringify(worstK)}`);
     failed ||= bad.length + badW.length + badP.length > 0;
     console.log(`${name}: WPT's ${wptCount - badW.length} of ${wptCount}, random ${cases.length - wptCount - bad.length} of ${cases.length - wptCount} match Compositing 1 (${(() => { const ns = cases.filter((c) => NONSEP[c.mode]).length, nb = bad.filter((x) => NONSEP[x.split(' ')[1].replace(':', '')]).length; return `${ns - nb} of ${ns} in ${Object.keys(NONSEP).join(', ')}`; })()}); paint ${painted - badP.length - known.length - bytes.length} of ${painted} within 3/255 of the browser's own${bytes.length ? `, ${bytes.length} more within 3/255 of Compositing 1 with bytes between layers (its paint's own rounding, magnified by ${[...new Set(bytes.map((x) => x.split(' ')[1].replace(':', '')))].join(' and ')})` : ''}${known.length ? ` (${known.length} more where WebKit paints ${WEBKIT_PAINT.join(', ')} off Compositing 1, off the sRGB reference as measured, within its worst: L3 FAIL in WebKit)` : ''}${[...badW, ...bad, ...badP].length ? `\n  ${[...badW, ...bad, ...badP].slice(0, 8).join('\n  ')}` : ''}`);
+    // Omitted layers can be anywhere. Toggle inherited and local inputs
+    // on one stack inside a second stack with a different blend mode.
+    const colors = ['#ef537a3b', '#3377994a', '#a92f2871', '#032af454', '#99e2de36', '#ffcc0042'];
+    const sparse = await p.evaluate(({ modes, colors }) => {
+      const parent = document.createElement('div'), child = document.createElement('i');
+      parent.className = 'gamut-color-layers gamut-blend-saturation';
+      document.body.append(parent);
+      parent.append(child);
+      const results = [];
+      for (const mode of modes) {
+        child.className = 'gamut-color-layers' + (mode === 'normal' ? '' : ' gamut-blend-' + mode);
+        for (let mask = 0; mask < 64; mask++) {
+          colors.forEach((color, k) => {
+            const style = (k % 2 ? parent : child).style;
+            style.setProperty('--gamut-' + (k + 1), mask & (1 << k) ? color : '');
+          });
+          results.push(getComputedStyle(child).getPropertyValue('--gamut-out'));
+        }
+      }
+      return results;
+    }, { modes, colors });
+    const misses = [];
+    sparse.forEach((value, i) => {
+      const mode = modes[Math.floor(i / 64)], mask = i % 64;
+      const want = layers(colors.filter((_, k) => mask & (1 << k)), mode);
+      const got = rgba(value);
+      const off = Math.max(...[0, 1, 2].map(k => Math.abs(got[k] - want[k]))) * 255;
+      if (!(off <= 1.5 && Math.abs(got[3] - want[3]) * 255 <= 2))
+        misses.push([mode, mask, value, want]);
+    });
+    failed ||= misses.length > 0;
+    console.log(name, 'sparse stacks', sparse.length - misses.length, 'of', sparse.length, ...misses.slice(0, 4));
     await b.close();
   }
   process.exit(failed ? 1 : 0);

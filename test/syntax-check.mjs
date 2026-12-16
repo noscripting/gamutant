@@ -383,14 +383,16 @@ await eachEngine(async ({ name, p, log }) => {
   log(!plBad.length && !sibBad.length, `${name}: --gamut-palette-step(): ${palCases.length - plBad.length}/${palCases.length} toned (incl. #ffff00 tone 99) + ${4 - sibBad.length}/4 sibling steps match .gamut-palette-step within 0.1/255${plBad.length || sibBad.length ? ': ' + [...plBad, ...sibBad].slice(0, 2).map(([i, d, a, z]) => `#${i} ${d.toFixed(2)} (${a} vs ${z})`).join('; ') : ''}`);
   const gmBad = got.gm.map(([a, z], i) => [i, off(a, z), a, z]).filter(([, d]) => !(d <= 0.1));
   log(!gmBad.length, `${name}: --gamut-color-mix(): ${gMixCases.length - gmBad.length} of ${gMixCases.length} (paint + light) match .gamut-color-mix within 0.1/255${gmBad.length ? ': ' + gmBad.slice(0, 2).map(([i, d, a, z]) => `#${i} ${d.toFixed(2)} (${a} vs ${z})`).join('; ') : ''}`);
+  // the compiled call maps each of its 9 stops by .gamut-fit-screen (the exact css method); the class solves each stop
+  // to the just noticeable difference, so it is held to S2's own bar against it, 2/255 a channel
   const grBad = [];
   gradCases.forEach((c, i) => {
     const csA = colorsIn(got.gr[i][0]), csB = colorsIn(got.gr[i][1]);
     if (csA.length !== 9 || csB.length !== 9) { grBad.push(`#${i} stops ${csA.length}/${csB.length}`); return; }
     const maxD = Math.max(...csA.map((a, k) => diff255(a, csB[k], spOf(c.target))));
-    if (!(maxD <= 0.2)) grBad.push(`#${i} ${c.target}/${c.hue} ${maxD.toFixed(2)}/255`);
+    if (!(maxD <= 2)) grBad.push(`#${i} ${c.target}/${c.hue} ${maxD.toFixed(2)}/255`);
   });
-  log(!grBad.length, `${name}: --gamut-fit-gradient(): ${gradCases.length - grBad.length} of ${gradCases.length} gradients (54 stops) match .gamut-fit-gradient within 0.2/255${grBad.length ? ': ' + grBad.slice(0, 3).join('; ') : ''}`);
+  log(!grBad.length, `${name}: --gamut-fit-gradient(): ${gradCases.length - grBad.length} of ${gradCases.length} gradients (54 stops) match .gamut-fit-gradient within 2/255 (S2)${grBad.length ? ': ' + grBad.slice(0, 3).join('; ') : ''}`);
   const dedupOk = got.dups[0] === got.rt[0][0] && got.dups[1] === got.pl[2][0] && got.dups[2] === got.gm[0][0] && got.dups[3] === got.gr[0][0];
   const pipeContrast = new Color(got.pl[2][0]).contrast(new Color(got.pipe[0]), 'WCAG21');
   const pipeOk = pipeContrast >= 4.49 && off(got.pipe[1], got.gm[0][0]) <= 2;

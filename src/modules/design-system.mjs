@@ -22,7 +22,7 @@ const fmt = (x, p = 3) => {
 
 // Exact ZCAM Bartleson-Breneman average->dark surround exponent ratio:
 // n_avg / n_dark = (0.69 / 0.525) * (sqrt(0.1) / sqrt(0.2))^0.12 = 1.2607 (Safdar et al. 2021, modules/zcam.mjs).
-const ZCAM_BB_EXP = 1.2607;
+export const ZCAM_BB_EXP = 1.2607;
 
 export const DESIGN_SYSTEM_TOKENS = Object.freeze([
   '--gamut-sys-bg',
@@ -100,7 +100,7 @@ export const SEMANTIC_ANCHORS = Object.freeze([
 ]);
 
 // 11-step perceptual OKLab tonal ramp (50..950) with exact ZCAM Bartleson-Breneman dark-surround shaping.
-const RAMP_STEPS = [
+export const RAMP_STEPS = [
   [50,  0.97, 0.02],
   [100, 0.93, 0.05],
   [200, 0.86, 0.10],
@@ -114,7 +114,7 @@ const RAMP_STEPS = [
   [950, 0.16, 0.05],
 ];
 
-const HARMONY_DEG = Object.freeze([
+export const HARMONY_DEG = Object.freeze([
   ['analogous', '30'],
   ['complementary', '180'],
   ['triadic', '120'],

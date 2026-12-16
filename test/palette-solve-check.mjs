@@ -33,8 +33,12 @@ function worstPair(colors) {
 const css = readFileSync(new URL('../dist/parts/palette-solve.css', import.meta.url), 'utf8');
 const rawB = Buffer.byteLength(css);
 const br11B = brotliCompressSync(Buffer.from(css), { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 } }).length;
-const colorProps = (css.match(/syntax:\s*'<color>'/g) || []).length;
-const numProps = (css.match(/syntax:\s*'<number>'/g) || []).length;
+const colorProps = (css.match(/syntax:\s*'<color>(?: \| <number>)?'/g) || []).length;
+// a bank slot typed '<color> | <number>' is a color here only if every value this part gives it is one
+const eitherSlots = [...css.matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*syntax:\s*'<color> \| <number>'/g)].map((m) => m[1]);
+const holdsNumber = (name) => [...css.matchAll(new RegExp(`[{;]\\s*${name}\\s*:\\s*([^;}]+)`, 'g'))]
+  .some((m) => !/^(?:color|color-mix|oklab|oklch|lab|lch|rgb|hsl|contrast-color)\(/.test(m[1].trim()));
+const numProps = (css.match(/syntax:\s*'<number>'/g) || []).length + eitherSlots.filter(holdsNumber).length;
 const totalProps = (css.match(/@property\b/g) || []).length;
 const fontFaces = (css.match(/@font-face\b/g) || []).length;
 const animations = (css.match(/\banimation\s*:|@keyframes\b/g) || []).length;

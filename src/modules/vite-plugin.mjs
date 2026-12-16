@@ -35,6 +35,7 @@ export function gamutantVite(options = {}) {
     bytesIn: 0,
     bytesOut: 0,
     refused: [],
+    ...(options.paths && { paths: [] }),
   };
 
   const resetStats = () => {
@@ -46,6 +47,7 @@ export function gamutantVite(options = {}) {
     stats.bytesIn = 0;
     stats.bytesOut = 0;
     stats.refused = [];
+    if (stats.paths) stats.paths.length = 0;
   };
 
   return {
@@ -60,11 +62,11 @@ export function gamutantVite(options = {}) {
       if (!matchFilter(include, id) || matchFilter(exclude, id)) return null;
       const hasCalls = hasCompilerCall(code);
       if (!hasCalls && !bundleCss) return null;
-      const effBundle = bundleCss && prefix ? bundleCss.replace(/\.gamut-/g, `.${prefix}`) : bundleCss;
       const res = compileSheet(code, {
         from: id,
         staticFold,
-        bundleCss: effBundle,
+        contrastPaths: options.contrastPaths, branchPaths: options.branchPaths, guardPaths: options.guardPaths, paths: options.paths,
+        bundleCss, prefix, specialize: options.specialize,
         html,
         trim,
         all,
@@ -72,12 +74,13 @@ export function gamutantVite(options = {}) {
       stats.files++;
       stats.calls += res.syntax.calls;
       stats.folded += res.syntax.folded;
+      if (res.syntax.paths) stats.paths.push(...res.syntax.paths);
       stats.hoisted += res.syntax.hoisted;
       stats.deduped += res.syntax.deduped;
       stats.bytesIn += res.bytes.in;
       stats.bytesOut += res.bytes.out;
       if (res.syntax.refused.length) stats.refused.push(...res.syntax.refused);
-      if (res.syntax.calls === 0 && !effBundle && res.css === code) return null;
+      if (res.syntax.calls === 0 && !bundleCss && res.css === code) return null;
       return { code: res.css, map: null };
     },
   };

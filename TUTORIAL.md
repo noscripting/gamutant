@@ -4,7 +4,7 @@ You build one page: a vivid green fitted to the screen, text that reads on it, a
 
 ## Before you start
 
-- A browser. This page is checked in Chrome 158, WebKit 26.4 and Firefox 161.
+- A browser. This page is checked in Chrome 159, WebKit 27.2 and Firefox 162.
 - `gamutant.css`, `dist/contrast.css` and `dist/mix.css` from this repository, in a new folder: the core fits colors, the second picks text colors, the third has the tones.
 - A new file in that folder, `page.html`.
 
@@ -128,7 +128,7 @@ Reload. The box is `#00C248` and the five tones the same on every screen. Read i
 
 ## 6. Read a color channel as a number in 0 frames
 
-`.gamut-color-extract` reads every channel of a color to 24 bits in style alone (`dist/parts/color-extract.css`, 7.2 KB gzipped). When you only need one channel as a number (for a bar width, an opacity, or a layout rule) and want a ~20-line companion with zero `@container style()` rules, `shape-outside` + anchor positioning + `100cqw / 1px` extracts any channel to 13 bits in 0 frames and updates synchronously when `--c` changes (checked in Chrome 158, WebKit 26.4 and Firefox 161):
+`.gamut-color-extract` reads x, y and z to 18 bits of the largest one (3.9e-6 of it; an 8-bit sRGB color exactly) in style alone (`dist/parts/color-extract.css`, 7.2 KB gzipped). When you only need one channel as a number (for a bar width, an opacity, or a layout rule) and want a ~20-line companion with zero `@container style()` rules, `shape-outside` + anchor positioning + `100cqw / 1px` extracts any channel to 13 bits in 0 frames and updates synchronously when `--c` changes (checked in Chrome 159, WebKit 27.2 and Firefox 162):
 
 ```html
 <style>
@@ -166,18 +166,148 @@ Reload. The box is `#00C248` and the five tones the same on every screen. Read i
 
 On `#00C248`, `.l-out` computes `--l` to `0.709` (OkLab lightness); changing `--c` to `#004815` updates `--l` synchronously to `0.350` in the same frame.
 
+When you need all the bits of x, y and z in the supported range, build the reader once.
+`compileShapeExtract()` returns a sheet and its markup. Fifteen CSS floats read the
+three coordinates at 32-bit precision for exponents from −63 through 63.
+Alpha uses 24-bit fixed point, so it can differ in the last digits.
+The reader uses no `@container` rule (17,274 B, 1,175 B Brotli).
+
+```js
+import { compileShapeExtract } from 'gamutant.css/compiler/sheet';
+const { css, markup } = compileShapeExtract();
+const html = `<style>${css}</style>
+<div class="gamut-shape-extract" style="--gamut-in: oklch(0.7 0.2 40)">${markup('<p>…</p>')}</div>`;
+```
+
+The `<p>` gets `--gamut-x`, `--gamut-y`, `--gamut-z` and `--gamut-alpha`. Two costs come with the bits. A distinct color takes 1.4 ms against 0.5 for `.gamut-color-extract` in Chrome 159, 8.4 against 1.0 in WebKit 27.2 and 1.4 against 0.14 in Firefox 162. And the `<p>` is laid out at the root's top left corner, outside the page's flow, so give the root the size its content needs.
+
+### A table in a font
+
+When the numbers are already on the page and the map is a table (a `.cube`, an ICC profile, or a solver you can afford to sample), `compileFontSolver()` puts the table in one variable font and lets the font engine interpolate it. Each output channel is one glyph whose advance varies over three axes, with one region a grid point; two advances are read as `1ch` and `1ic`, the third as the width of one glyph of text.
+
+```js
+import { compileFontSolver } from 'gamutant.css/compiler/font';
+const { css, markup, bytes } = compileFontSolver({ cube: cubeText, name: 'film' });
+const html = `<style>${css}</style>
+<div style="--gamut-srgb-r: 0.2; --gamut-srgb-g: 0.5; --gamut-srgb-b: 0.8">${markup('<p>…</p>')}</div>`;
+```
+
+The `<p>` gets `--gamut-out`. The inputs are three numbers, since a font takes no color: by default the ones `.gamut-color-extract-read.gamut-extract-srgb` publishes, so the markup can sit inside that element, or name your own with `inputs`. A `.cube` comes out as its own trilinear value within a step of the font's scale (1/2040). `icc: bytes` samples a binary ICC profile's proof of sRGB. `preset: 'soft-proof'`, `'soft-proof-uncoated'` and `'soft-proof-newsprint'` sample `.gamut-soft-proof`'s solver, and there the table is the limit: the `soft-proof` preset, 13 points an axis on knots fitted to that press, is an 11.4 KB font and 0.8 of an 8-bit step from the solver on average, 10 at worst, where the solver creases at the press's gamut edge. `size` sets an even grid (9 points: 4.7 KB, 1.9 on average; 17: 24 KB, 0.6) and `knots` three lists of your own. What it buys is time: a distinct input costs 106 µs in Chrome 159, 156 in WebKit 27.2 and 78 in Firefox 162, against 1,386, 2,267 and 412 for `.gamut-soft-proof`. Use it for a swatch wall where a step or two is fine, and the part where the proof must hold. Two things to know. The read waits for the font: until `document.fonts.ready` the output is the fallback font's width. And what you put inside the reader descends from the element that carries the solver's font, so it keeps the page's font size, weight and style but not its family: pass `font: "'Your Family', sans-serif"` (the default is `system-ui, sans-serif`).
+
+### A table in a filter
+
+`compileLiveLut()` does the same for pixels instead of values: a 16-point table applied by an SVG filter whose input is `flood-color: var(--gamut-in)`, so the color is live and the style system computes nothing for it.
+
+```js
+import { compileLiveLut } from 'gamutant.css/compiler/shaders';
+const proof = compileLiveLut({ preset: 'soft-proof' });   // or cube: cubeText, or lutFn: ([r, g, b]) => [r, g, b]
+const html = proof.markup({ id: 'p1', style: '--gamut-in: rgb(200 60 40)' });
+```
+
+The `<svg>` paints a 128 px swatch of the table's value for that color, and repaints when `--gamut-in` changes on it. The swatch is always opaque: a color past sRGB is clipped to it first, a translucent color is read without its alpha, and a fully transparent one reads as black. `inputs: ['--a', '--b']` paints the table applied along a gradient between two colors. In Chrome 159, WebKit 27.2 and Firefox 162 the pixels are the table's trilinear value within 1.5 of an 8-bit step, the same bytes in all three. The table is the limit here too: 16 points of the soft-proof solver are 0.7 of a step from it on average and 5.6 at worst. Each swatch carries its own filter (a flood reads `var()` where the filter is, not where it is used), about 75 KB of markup, so this is for a handful of large previews, not a wall of chips.
+
+The table can also come from a binary ICC profile (`icc: bytes`, with `intent` and `direction`), and two presets draw what the press cannot print instead of the proof: `soft-proof-alarm` lays a flag color over the input where the press's ΔE passes 1.5 (`alarm: { threshold, scale, color }`; `scale: 0` makes it a hard edge), and `soft-proof-heatmap` paints ΔE through a colormap. For a picture instead of a color there are two ways. `source: 'photo.png'` makes the filter read a still picture by address and `markup()` paints it graded, in all three engines. `source: true` grades the element the filter is put on, a live `<img>` or `<video>` of 128 px or less: put `filter()` in an `<svg width="0" height="0">` and `filter: url(#id); transform: translateZ(0)` on the element. That one works in Chrome 159 and WebKit 27.2 only: Firefox 162, following Filter Effects 1 §15.1, does no displacement by a map read from the element.
+
 ## 7. Compose stages on one element, call `@function`s, or grade an image
 
-`gamutant.css` also includes `.gamut-pipe`, a 2-stage runtime mux (`--gamut-op-1`, `--gamut-op-2` across 8 built-in operations, 64 combinations, `--gamut-in` to `--gamut-out`) that composes on one element with any Bank `t` text or contrast part such as `.gamut-readable-text` with zero wrapper markup and zero `@function` calls:
+`.gamut-pipe` takes a color, applies two operations and writes `--gamut-out`. The same button
+can read that result to pick its text color. Each stage takes one of eight colors that name
+the operations. Use `var()` to read them.
 
 ```html
 <button class="gamut-pipe gamut-readable-text"
-        style="--gamut-in: oklch(0.75 0.35 145); --gamut-op-1: adapt-d50; --gamut-op-2: fit-srgb; --gamut-bg: var(--gamut-out); background: var(--gamut-out); color: var(--gamut-text)">
-  Adapted, fitted, readable
+        style="--gamut-in: oklch(0.75 0.35 145); --gamut-op-1: var(--gamut-op-tint); --gamut-op-2: var(--gamut-op-fit-srgb); --gamut-bg: var(--gamut-out); background: var(--gamut-out); color: var(--gamut-text)">
+  Tinted, fitted, readable
 </button>
 ```
 
 Where native CSS `@function` parses, link `dist/fn.css` (`import "gamutant.css/fn"`) to call any of the 47 `--gamut-*()` functions directly without class markup (`background: --gamut-fit-screen(oklch(0.75 0.35 145), srgb)`). For pure-CSS image grading with zero `<svg>` sprites, link `dist/filters/shaders.css` (`import "gamutant.css/shaders"`), set `--gamut-img: url(...)`, and add a shader class such as `.gamut-css-grade` or `.gamut-css-split-tone`.
+
+### Pick the operations when you build the sheet
+
+If every pipe tints and then fits to sRGB, pick those two operations once. You can still change
+`--gamut-in` and `--gamut-pipe-amount` on each button, on a parent or on hover.
+
+```js
+import { readFileSync } from 'node:fs'
+import { compileSheet } from 'gamutant.css/compiler/sheet'
+
+const bundleCss = readFileSync(new URL(import.meta.resolve('gamutant.css/all')), 'utf8')
+const { css } = compileSheet('', {
+  bundleCss,
+  html: '<button class="gamut-pipe gamut-readable-text"></button>',
+  specialize: { pipe: ['tint', 'fit-srgb'] }
+})
+```
+
+Save `css` and link it on the page. You can drop both `--gamut-op-1` and `--gamut-op-2` from the
+button. Changing them has no effect on this sheet. If only the first stage is fixed, use
+`pipe: ['tint', null]`. The second stage still follows `--gamut-op-2` in the cascade.
+Leave out `specialize` to keep both live. Vite takes the same option.
+
+| Key in `specialize` | Example | What you fix across the sheet |
+| --- | --- | --- |
+| `pipe` | `['tint', 'fit-srgb']` | Each stage takes `pass`, `fit-srgb`, `fit-p3`, `hdr-reinhard`, `cvd-deutan`, `relight-a`, `tint`, `contrast-text` or a live `null` |
+| `cvd-sim`, `daltonize` | `'protan'` | One of `protan`, `deutan`, `tritan`. Leave the key out for mixed weights |
+| `adapt` | `['a', 'd75']` | Source and destination whites from `a`, `d50`, `d65`, `d75`, `e`, `fl2` |
+| `color-mix` | `[37, null]` | One to six shares from 0 to 100. A `null` share takes its part of the remainder |
+| `color-layers` | `2` | Last layer in use. Leave all later slots empty, including on ancestors |
+| `contrast-color` | `2` | Only the first two candidate slots are in use. The background and contrast target still change |
+
+When you write a function call in the CSS you compile, the arguments already tell the compiler
+which choices are fixed. For example, `--gamut-cvd-sim(var(--ink), var(--gamut-protan), var(--level))`
+keeps both the ink and severity live. It needs no entry in `specialize`.
+
+### Keep a whole color live
+
+If the color itself can change, put it in `color` and use `currentColor` as the input.
+For example, give `compileSheet` this rule.
+
+```css
+.photo {
+  color: var(--ink);
+  background-color: --gamut-lut-filmic(currentColor);
+}
+```
+
+Change `--ink` to any color. The browser has already parsed the filmic curve, and the only variable
+it needs to read is `--ink`. This also works with the default calls for Cine, Kodak, adaptation, CVD
+simulation and CAM16 viewing conditions, and with `--gamut-hdr-tone(currentColor, aces, 2, srgb)`.
+
+### Change one number in a chain of colors
+
+Let's take a red in Display P3, add some green, fit the color to sRGB with CAM16 and see how it would look in print.
+We can do all that work when we build the stylesheet and still change the amount of green on the page.
+
+```js
+import { compileSheet } from 'gamutant.css/compiler/sheet'
+
+const source = `
+  .chip {
+    --t: .35;
+    background: --gamut-soft-proof(--gamut-cam16-fit(color(display-p3-linear 1 var(--t) 0)));
+  }
+  .chip:hover { --t: .77 }
+`
+const { css, syntax } = compileSheet(source, { paths: { '--t': [0, 1] } })
+console.log(syntax.paths)
+```
+
+Save `css` as your stylesheet and give a button the class `chip`. Hover over it. The browser moves three
+paused animations to a different point on their curves, one for each channel of the **final** color.
+The page needs no JavaScript. To try another green, change the value of `--t` in the inspector.
+
+Use a dedicated element. One rule owns its animations. Give `--t` a number in the declared range.
+If the value can fall outside that range, set `guardPaths: true` beside `paths`.
+This registers a private number for the input, clamps it to the interval and uses
+the low end for invalid tokens. Keep the other inputs fixed, including the target gamut.
+The curves approximate the colors you'd get
+by compiling literal numbers. They can differ from the live solver. The compiler checks samples along the
+range, so a very narrow change between samples can escape the check.
+
+Look for `reason: 'compiled'` in the report. It gives the number of samples and the largest sampled channel
+error in units of 1/255. If the expression needs another variable, changes too abruptly or costs less to
+keep as is, you get the usual CSS. The same `paths` option works in the Vite and PostCSS plugins.
 
 ### Keeping hover and layout restyles fast
 
@@ -186,9 +316,11 @@ Heavy solvers compute their custom properties during style recalculation. Two la
 - **Prefer stylesheet rules over inline `style=""` for inputs on elements whose `opacity` changes.** Moving `--gamut-in` from inline `style` to a class or attribute selector keeps the matched-properties cache warm on `opacity` toggles (measured at 1.04 µs/element against 69.53 µs inline on a 12-stage color chain).
 - **Split compute parent from interactive child when mutating unrelated custom properties or `z-index`.** Because `--gamut-out` and `--gamut-text` inherit, placing the gamutant class on a wrapper and applying hover classes or unrelated `--*` mutations on its child avoids recomputing the color chain (measured at 2.08–2.60 µs per element across all three engines).
 
-When updating 200 swatches from script, a class toggle gave Chrome 158 all 200 matched-properties cache hits on the warmed update. Replacing each complete inline style with `setAttribute('style', text)` gave 199 hits. Changing one property with `style.setProperty()` gave zero. The attribute replacement used 4.53 million tracked style instructions, compared with 3.58 million for the property change. Preserve the other declarations when replacing the inline style. 200-swatch measurements
+When updating 200 swatches from script, a class toggle gave Chrome 158 all 200 matched-properties cache hits on the warmed update. Replacing each complete inline style with `setAttribute('style', text)` gave 199 hits. Changing one property with `style.setProperty()` gave zero. The attribute replacement used 4.53 million tracked style instructions, compared with 3.58 million for the property change. Preserve the other declarations when replacing the inline style.
 
-Keep repeated swatches off a container with many valued style queries when a class can select the same rules. In Chrome 158, increasing both sibling count (1–64) and rule count (1–16) added about 8,154 tracked instructions per extra sibling–rule pair in the measured grid. Style-query measurements
+When many elements take the same input, write it once. One `--gamut-in` on their parent, or a class rule in a `<style>` whose text you replace, lets the engine work the chain out once and share the result. On 100 `.gamut-fit-screen` siblings a write costs 2.5 µs a sibling from the parent against 189 µs inline in Chrome 159, 5 against 343 in WebKit 27.2 and 5 against 80 in Firefox 162; on `.gamut-soft-proof`, 13 against 1,374, 25 against 2,190 and 18 against 393. Every part whose chain costs enough to measure shares this way. `.gamut-palette-step` does once its siblings take one `--gamut-tone` or `--gamut-step` in place of their position. Editing the rule in place through the CSSOM does not share in Chrome 159, which works every sibling out again (measured on a 40-step color chain).
+
+Keep repeated swatches off a container with many valued style queries when a class can select the same rules. In Chrome 158, increasing both sibling count (1–64) and rule count (1–16) added about 8,154 tracked instructions per extra sibling–rule pair in the measured grid.
 
 ## Next
 

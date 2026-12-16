@@ -1,6 +1,6 @@
 {
   "name": "gamutant.css",
-  "version": "0.2.2",
+  "version": "0.5.0",
   "description": "Gamut mapping, contrast and color operations in one stylesheet, no script: each part follows a CSS draft, a CSSWG issue or a published color library.",
   "license": "MIT AND Apache-2.0 AND W3C-20150513 AND CC-BY-SA-4.0",
   "repository": {
@@ -38,11 +38,13 @@
     "./parts/*": "./dist/parts/*",
     "./dist/*.css": "./dist/*.css",
     "./package.json": "./package.json",
+    "./compiler/boundary": "./src/gamut-boundary.mjs",
     "./compiler": "./dist/compiler/index.mjs",
     "./compiler/syntax": "./dist/compiler/syntax.mjs",
     "./compiler/sheet": "./dist/compiler/sheet.mjs",
     "./compiler/icc": "./dist/compiler/icc.mjs",
     "./compiler/spectral": "./dist/compiler/spectral.mjs",
+    "./compiler/font": "./dist/compiler/font.mjs",
     "./compiler/shaders": "./dist/compiler/shaders.mjs",
     "./vite": "./dist/compiler/vite.mjs",
     "./postcss": "./dist/compiler/postcss.mjs"
@@ -53,6 +55,7 @@
     "dist/parts/*.css",
     "dist/filters/*.css",
     "dist/filters/*.svg",
+    "src/gamut-boundary.mjs",
     "dist/compiler/*.mjs",
     "README.md",
     "LICENSE",

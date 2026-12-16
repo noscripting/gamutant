@@ -9,10 +9,15 @@ import { createRequire } from 'node:module';
 import { across, share } from './lib/fold.mjs';
 import { ALL, BUNDLES, FN_SHEET, REGISTRY, SIZE_LIMITS } from './registry.mjs';
 import { compileDagBundleByName, compileAllDagFunctions } from './modules/dag/bundles/index.mjs';
+import { shareScreen } from './modules/dag/bundles/core.mjs';
+import { proofColors } from './modules/dag/bundles/spectral.mjs';
+import { registerViewingConditions } from './modules/dag/bundles/spaces.mjs';
+import { nativePolarity } from './modules/dag/bundles/contrast.mjs';
 import { fitFunctionSheet } from './modules/functions.mjs';
 import { topRules, peephole } from './modules/build-passes.mjs';
+import { registerCopies } from './modules/amplify.mjs';
 import { ALL_BANNER, shipFunctions, shipSheet, formatFnSheet } from './modules/ship.mjs';
-import { BUNDLE_TAG, isFixedAbi, bankFixedAbi, formatBundleBanner, composeAllFromBundles } from './modules/bundle-abi.mjs';
+import { BANK_SLOTS, BUNDLE_TAG, isFixedAbi, bankFixedAbi, formatBundleBanner, composeAllFromBundles } from './modules/bundle-abi.mjs';
 export * from './modules/mapping.mjs';
 export * from './modules/common.mjs';
 export * from './modules/extract.mjs';
@@ -22,6 +27,11 @@ const postcss = createRequire(import.meta.url)('postcss');
 
 // The function forms, in the sheet's order: registry.mjs's fn, one a part
 export const FUNCTIONS = REGISTRY.filter((p) => p.fn).map(({ part, fn }) => ({ cls: part, ...fn }));
+
+// WebKit keeps six decimals of a registered <number>. These parts need more: color-interpolate divides by the distance of
+// two positions that can be a hair apart, kelvin puts its number in a channel a rational fit magnifies. Theirs stay text.
+// So do system's, whose tokens are text until something reads them: with three in use, a page paid for all of them.
+const TEXT_NUMBERS = new Set(['color-interpolate', 'kelvin', 'system', 'spectral-glaze']);
 
 const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve', 'fit-gradient', 'contrast-score', 'delta-e', 'theme-solve', 'bt2390-pq', 'color-extract', 'color-equal']);
 
@@ -80,7 +90,7 @@ export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
 export function bundleRaw(name) {
   const { classCss } = compileDagBundleByName(name);
   const tag = BUNDLE_TAG[name];
-  const ml = ({ contrast: 250, spectral: 32, analysis: 64, mix: 144 })[name] ?? 80;
+  const ml = ({ contrast: 250, spectral: 48, analysis: 128, mix: 144 })[name] ?? 80;
   let folded = classCss;
   if (!PLAIN) {
     folded = share(across(classCss, { prefix: `${tag}_`, minLength: name === 'spectral' ? 64 : ml, scope: true }).css, { prefix: `${tag}_`, minLength: ml }).css
@@ -90,7 +100,14 @@ export function bundleRaw(name) {
   if (!PLAIN) {
     const OUT_GROUP = Object.fromEntries(exclusiveGroupsFor(folded, ''));
     const pin = (n) => !n.startsWith('--gamut--') || PINNED_BANK_EXACT.has(n) || isFixedAbi(n);
-    const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag, pin });
+    const root = postcss.parse(flat[0]), bankOf = (unit) => Object.values(OUT_GROUP).find((g) => g[1] === unit)[0];
+    const picked = registerCopies(root, postcss, { parts: new Set(Object.keys(OUT_GROUP)), exact: TEXT_NUMBERS, name: `${tag}-amp`, asText: ['--gamut-lc'], unit: (p) => OUT_GROUP[p][1], bank: bankOf, floor: 60, room: (unit) => {
+      const b = bankOf(unit);
+      return b === 'o' || b === 't' || b === 'g';
+    }, pin });
+    if (process.argv.includes('--picks')) console.log(name, picked.map((p) => `${p.name} ${p.gain} ${p.parts}`).join('\n  '));
+    if (picked.length) flat[0] = root.toString();
+    const banked = bankFixedAbi(flat, { groups: OUT_GROUP, tag, pin, loose: new Set(picked.map((p) => p.name)) });
     flat[0] = banked.chunks[0];
     if (banked.propsCss) flat[0] = `${banked.propsCss}\n${flat[0]}`;
   }
@@ -101,14 +118,20 @@ export function bundleRaw(name) {
       const k = m0.replace(/\s+/g, ' ').trim();
       return seenMediaProp.has(k) ? '' : (seenMediaProp.add(k), m0);
     })
-    .replace(/^@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m0, n) => (seenProp.has(n) ? '' : (seenProp.add(n), m0)));
+    .replace(/(?:^|(?<=\}))@property\s+(--[\w-]+)\s*\{[^}]*\}\n?/gm, (m0, n) => (seenProp.has(n) ? '' : (seenProp.add(n), m0)));
   return flat.map(dedupProps).join('\n');
 }
+
+export const NAMING = {
+  core: { alphabet: '0123456789abcdef', firstName: 3 }, spaces: { alphabet: '0123456789abcdefghijklmnopqrstuvwxyz', firstName: 0 },
+  mix: { alphabet: '0123456789', firstName: 21 }, analysis: { alphabet: '0123456789abcdefgh', firstName: 0, prioritySelector: '.gamut-ciede2000-fit' },
+  contrast: { alphabet: '0123456789', firstName: 30 }, spectral: { alphabet: '0123456789abcdef', firstName: 0 },
+};
 
 export function buildBundle(name, { final = {} } = {}) {
   const raw = bundleRaw(name);
   const tag = BUNDLE_TAG[name];
-  return shipSheet(raw, {
+  const sheet = shipSheet(raw, {
     plain: PLAIN,
     classPrefix: CLASS_PREFIX,
     final,
@@ -116,13 +139,23 @@ export function buildBundle(name, { final = {} } = {}) {
     outPrefix: `--gamut--${tag}`,
     pin: isFixedAbi,
     poolPrefix: `--gamut--${tag}g`,
-    // The narrower alphabets compress repeated private names in these bundles.
+    // Private names are counted out from `firstName` in an alphabet's digits: the pair that compressed best.
     // Fixed register names and the bundle prefix keep independent sheets compatible.
-    alphabet: ({ core: '0123456789abcdef', spaces: '0123456789abcdef', analysis: '0123456789abcdef',
-      mix: '0123456789', contrast: '0123456789', spectral: '0123456789' })[name],
+    ...NAMING[name],
     banner: formatBundleBanner(name),
     exclusiveGroupsFor,
   });
+  if (name === 'core' && !PLAIN) return shareScreen(sheet, postcss);
+  if (name === 'spaces' && !PLAIN) return registerViewingConditions(sheet, postcss);
+  if (name === 'contrast' && !PLAIN) return nativePolarity(sheet, postcss);
+  if (name !== 'spectral') return sheet;
+  // The last inlining pass duplicates press expressions after the first
+  // share pass. Register the repeated, complete colors only after
+  // assigning names so the press controls keep their existing aliases.
+  const shared = sheet.replace(/\.gamut-soft-proof,\.gamut-cmyk-from\{[^}]+\}/g, rule =>
+    share(rule, { minLength: 90 }).css.replaceAll('--_s-', '--gamut--es-')
+      .replace(/\s*\n\s*/g, '').replaceAll(': ', ':'));
+  return PLAIN ? shared : proofColors(shared, postcss);
 }
 
 export function buildBundles({ final = {} } = {}) {

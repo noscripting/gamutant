@@ -23,7 +23,7 @@ import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass, emitColorOrAny } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
-import { NOT_IF_SUPPORTS } from '../../common.mjs';
+import { FIREFOX_SUPPORTS, NOT_IF_SUPPORTS } from '../../common.mjs';
 import {
   SPECTRAL_31_WL,
   SPECTRAL_31_CMF,
@@ -38,6 +38,82 @@ import {
 import { PRESS_PROFILES, ECG_INKS } from '../../soft-proof-eval.mjs';
 
 export const SPECTRAL_PARTS = Object.freeze(['spectral-31', 'soft-proof']);
+
+// The Planck spectrum reuses u and exp(-u) across 31 wavelengths
+// plus ultraviolet. Neither number needs a trip through a color.
+// Split the carrier after linking, when both the illuminant modifier
+// and container query have their final register names.
+function registerPlanck(root, layer) {
+  const u = '--gamut--kel-r', attenuation = '--gamut--kel-g';
+  let packed;
+  root.walkDecls(d => {
+    if (d.value.startsWith('color(srgb-linear calc(25693/clamp(1500,var(--gamut-kelvin,')) packed = d;
+  });
+  if (!packed) throw Error('Missing shared Planck spectrum');
+  const prefix = 'color(from var(' + packed.prop + ') srgb-linear ';
+  const banks = [];
+  root.walkDecls(d => {
+    if (d.value.startsWith(prefix)) banks.push(d);
+  });
+  if (banks.length < 3) throw Error('Expected shared Planck channels');
+  const match = packed.value.match(/^color\(srgb-linear (calc\(.+\)) exp\(-(.+)\) 0\)$/);
+  if (!match || match[1] !== 'calc(' + match[2] + ')') throw Error('Unexpected Planck carrier');
+  const parents = new Set(banks.map(b => b.parent));
+  for (const parent of parents) {
+    parent.prepend({ prop: attenuation, value: 'exp(-1*var(' + u + '))' });
+    parent.prepend({ prop: u, value: match[1] });
+  }
+  packed.remove();
+  for (const bank of banks) {
+    const channels = bank.value.slice(prefix.length).replace(/\b[rg]\b/g, c => 'var(' + (c === 'r' ? u : attenuation) + ')');
+    bank.value = 'color(srgb-linear ' + channels;
+  }
+  layer.before([u, attenuation].map(key =>
+    "@property " + key + "{syntax:'<number>';inherits:false;initial-value:0}").join('\n'));
+}
+
+// Register complete colors after sharing, preserving the press aliases.
+// A fixed swatch needs only the alarm and fifth-ink inputs. Keep their
+// dependencies separate from the registers for the live ink solve.
+export function proofColors(sheet, postcss) {
+  const root = postcss.parse(sheet);
+  const paper = '--gamut--es-paper', spot = '--gamut--es-spot';
+  let metric, residual, substrate, fifth;
+  root.walkRules('.gamut-soft-proof,.gamut-cmyk-from', rule => {
+    for (const d of rule.nodes) {
+      if (d.value?.startsWith('lab(from var(--gamut--v0) var(')) metric = d;
+      if (d.value?.startsWith('color-mix(in lab,var(--gamut--v12),lab(from var(--gamut--v10)')) residual = d;
+      if (d.prop === '--gamut--v17' && d.value.startsWith('color(from var(--gamut--v10)')) substrate = d;
+    }
+  });
+  root.walkRules('.gamut-soft-proof-ecg', rule => {
+    const base = rule.nodes.find(d => d.value?.startsWith('color(from color(from color(from color-mix(in srgb-linear,'));
+    if (base) fifth = base;
+  });
+  if (!metric || !residual || !substrate || !fifth) throw Error('Check the repeated proof colors');
+  for (const d of [metric, residual]) {
+    if (sheet.split(d.prop + ':').length !== 2) throw Error('Shared proof name ' + d.prop);
+  }
+  // The ordinary solver reads the metric six times. The alarm needs it once.
+  root.walkDecls('--gamut-press-de', d => {
+    d.value = d.value.replaceAll('var(' + metric.prop + ')', metric.value);
+  });
+  substrate.cloneBefore({ prop: paper });
+  substrate.value = 'var(' + paper + ')';
+
+  // The old fifth-ink name also denotes illuminant samples in other rules.
+  const ref = 'var(' + fifth.prop + ')';
+  if (fifth.parent.toString().split(ref).length !== 10) throw Error('Check the nine ECG reads');
+  fifth.prop = spot;
+  fifth.parent.walkDecls(d => {
+    d.value = d.value.replaceAll(ref, 'var(' + spot + ')').replaceAll('var(--gamut--v17)', 'var(' + paper + ')');
+  });
+  const layer = root.nodes.find(n => n.name === 'layer' && n.params === 'gamutant');
+  registerPlanck(root, layer);
+  layer.before([spot, metric.prop, residual.prop].map(key =>
+    "@property " + key + "{syntax:'<color>';inherits:false;initial-value:black}").join('\n'));
+  return root.toString();
+}
 
 // ---------------------------------------------------------------------------
 // 1. Shared Linear Algebra, CIE 1931 Bradford-Fused Quadrature & Illuminant Combinators
@@ -132,6 +208,15 @@ function cmfBankDag(d, bankNode, k) {
   const mult = BANK_MULT[k];
   const vars = k < 10 ? ['r', 'g', 'b'] : ['r'];
   const rows = [0, 1, 2].map((c) => dotChDag(d, vars.map((_, j) => CMF_B[i0 + j][c] * mult), vars, 4, true));
+  return d.rel(bankNode, 'srgb-linear', rows, 1);
+}
+
+// Fused D65 SPD + Bradford CIE 1931 quadrature (1 rel() per bank instead of scaleD65BankDag + cmfBankDag!)
+function cmfD65BankDag(d, bankNode, k, d65Q, multOverride = null) {
+  const i0 = 3 * k;
+  const mult = multOverride ?? BANK_MULT[k];
+  const vars = k < 10 ? ['r', 'g', 'b'] : ['r'];
+  const rows = [0, 1, 2].map((c) => dotChDag(d, vars.map((_, j) => CMF_B[i0 + j][c] * d65Q[i0 + j] * mult), vars, 4, true));
   return d.rel(bankNode, 'srgb-linear', rows, 1);
 }
 
@@ -458,9 +543,9 @@ function buildSpectral31Part() {
     d.input(`--gamut--s31-r${k}`, { kind: 'color', fallback: rSrcBanks[k], noneSafe: true, symbolic: true }),
   );
 
-  // Default D65 uses direct linear scaling + shared cmfBankDag macros (0 log/exp/powf/kBanks reads!);
+  // Default D65 fuses SPD scaling directly into CMF quadrature (11 rel() instead of 22 rel(), 0 log/exp/powf);
   // non-D65 illuminants select the single hoisted LAZY unregistered `lrGen` (mulPosBandsDag + integrate31LmsDag).
-  const lrD65 = integrate31LmsDag(d, rEffBanks.map((b, k) => scaleD65BankDag(d, b, k, staticData.d65.qSpd)));
+  const lrD65 = sum11Dag(d, rEffBanks.map((b, k) => cmfD65BankDag(d, b, k, staticData.d65.qSpd)));
   const fluxBanks = Array.from({ length: 11 }, (_, k) => mulPosBandsDag(d, rEffBanks[k], kBanks[k]));
   const lrGen = integrate31LmsDag(d, fluxBanks);
   const lrSel = d.select(
@@ -471,7 +556,7 @@ function buildSpectral31Part() {
 
   // Precomputed 3-channel LMS white point for ALL static illuminants (0 cmfBankDag, 0 sum11, 0 powf!);
   // only continuous `--gamut-kelvin` integrates `kBanks` at runtime.
-  const lwStaticNode = (id) => d.color('srgb-linear', staticData[id].lw.map((v) => d.num(v, 3)), 1);
+  const lwStaticNode = (id) => d.color('srgb-linear', staticData[id].lw.map((v) => d.num(v, 5)), 1);
   const lwKelvin = integrate31LmsDag(d, kBanks);
   const lwSel = d.select([
     ...nonD65Ids.map((id) => ({ cond: { kind: 'style', prop: '--gamut-illuminant', value: id }, value: lwStaticNode(id) })),
@@ -487,9 +572,9 @@ function buildSpectral31Part() {
 
   // Bradford diagonal cone adaptation gain: (L_D65 / L_w, M_D65 / M_w, S_D65 / S_w)
   const gnBrad = d.rel(lw, 'srgb-linear', [
-    d.div(d.num(LMS_D65[0], 3), d.max(d.num(1e-9), d.ch('r'))),
-    d.div(d.num(LMS_D65[1], 3), d.max(d.num(1e-9), d.ch('g'))),
-    d.div(d.num(LMS_D65[2], 3), d.max(d.num(1e-9), d.ch('b'))),
+    d.div(d.num(LMS_D65[0], 5), d.max(d.num(1e-9), d.ch('r'))),
+    d.div(d.num(LMS_D65[1], 5), d.max(d.num(1e-9), d.ch('g'))),
+    d.div(d.num(LMS_D65[2], 5), d.max(d.num(1e-9), d.ch('b'))),
   ], 1);
   // Mode hook --gamut--s31-gn (overridden by .spectral-camera for unadapted 1/Y_w gain)
   const gnEff = d.pin(
@@ -498,7 +583,13 @@ function buildSpectral31Part() {
   );
 
   // Final LMS * gain -> sRGB-linear (factor of 2 from mulHalfDag fused directly into 2*LMS_TO_SRGB -> 1 fewer hop!)
-  const out = d.mat3(mulHalfDag(d, lmsEff, gnEff, 'srgb-linear'), LMS_TO_SRGB_2, { space: 'srgb-linear', alpha: 1, minSf: 3 });
+  const out = d.mat3(mulHalfDag(d, lmsEff, gnEff, 'srgb-linear'), LMS_TO_SRGB_2, { space: 'srgb-linear', alpha: 1, minSf: 5 });
+  // Direct D65 output fuses constant D65 Bradford gain (LMS_D65 / lw_d65) into LMS_TO_SRGB,
+  // skipping mulHalfDag (3 color-mix + 3 rel + 6 squarings) + gnBrad + gnEff + lmso barrier.
+  const gnD65 = [0, 1, 2].map((c) => LMS_D65[c] / staticData.d65.lw[c]);
+  const LMS_D65_TO_SRGB = LMS_TO_SRGB.map((row) => row.map((v, c) => v * gnD65[c]));
+  const lmsDirectIn = d.input('--gamut--s31-lms', { kind: 'color', fallback: lr, noneSafe: true, symbolic: true });
+  const d65OutDirect = d.mat3(lmsDirectIn, LMS_D65_TO_SRGB, { space: 'srgb-linear', alpha: 1, minSf: 5 });
   d.output('--gamut-out', out);
 
   // ---- Modifiers authored directly as typed DAG nodes (all verified by verifyIntervals!) ----
@@ -569,7 +660,33 @@ function buildSpectral31Part() {
     }
     kmDecls.push({ name: '--gamut--s31-r' + k, node });
   }
-  modifierNodes.push(...kmDecls.map(x => x.node));
+  // Exact 4-term D65 integral for .spectral-km when no flat bank (0,1,4,5,7..10) has a custom spectrum:
+  // collapses 8 flat banks into 1 3x3 matrix on `rgb` + 3 transition banks (2,3,6) -> 3 color-mix() instead of 10!
+  const d65Q = staticData.d65.qSpd;
+  const flatWeights = (ks) => [0, 1, 2].map((c) => {
+    let s = 0;
+    for (const k of ks) {
+      const i0 = 3 * k, n = k < 10 ? 3 : 1;
+      for (let j = 0; j < n; j++) s += CMF_B[i0 + j][c] * d65Q[i0 + j];
+    }
+    return 4 * s;
+  });
+  const flatR = flatWeights([7, 8, 9, 10]);
+  const flatG = flatWeights([4, 5]);
+  const flatB = flatWeights([0, 1]);
+  const kmFlatLms = d.rel(
+    rgb,
+    'srgb-linear',
+    [0, 1, 2].map((c) => dotChDag(d, [flatR[c], flatG[c], flatB[c]], ['r', 'g', 'b'], 4, true)),
+    1,
+  );
+  const kmR = (k) => d.input(`--gamut--s31-r${k}`, { kind: 'color', noneSafe: true, symbolic: false });
+  const kmFastD65 = d.mix(
+    'srgb-linear',
+    d.mix('srgb-linear', kmFlatLms, cmfD65BankDag(d, kmR(2), 2, d65Q, 4)),
+    d.mix('srgb-linear', cmfD65BankDag(d, kmR(3), 3, d65Q, 4), cmfD65BankDag(d, kmR(6), 6, d65Q, 4)),
+  );
+  modifierNodes.push(...kmDecls.map(x => x.node), kmFastD65);
   d.addModifier('.spectral-km', kmDecls);
 
   // 3. .spectral-glaze: 31-band Kubelka (1948) two-flux translucent glazing
@@ -794,10 +911,14 @@ function buildSpectral31Part() {
       if (d.nodes[i].type.alpha === 'opaque') opaqueSet.add(i);
     }
     const fmtLwCss = (id) => {
-      const f = (x) => (Math.abs(x) < 1e-10 ? '0' : String(+x.toPrecision(3)).replace(/^(-?)0\./, '$1.'));
+      const f = (x) => (Math.abs(x) < 1e-10 ? '0' : String(+x.toPrecision(5)).replace(/^(-?)0\./, '$1.'));
       const v = staticData[id].lw;
       return `color(srgb-linear ${f(v[0])} ${f(v[1])} ${f(v[2])})`;
     };
+    const d65OutCss = emitColorOrAny(d, d65OutDirect.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet });
+    const kmFastD65Css = emitColorOrAny(d, kmFastD65.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet });
+    const lmsoVar = cls.varName.get(lmsEff.id);
+    const gnoVar = cls.varName.get(gnEff.id);
     const rules = [];
     for (const id of STATIC_ILL_ALL) {
       const { spd, uv, minSf } = staticData[id];
@@ -809,15 +930,28 @@ function buildSpectral31Part() {
         pairs.push([kVar(k), encodeBankHexCss(vals, bankRgb4Tol(id, k), minSf)]);
       }
       pairs.push([lwVar, fmtLwCss(id)]);
-      if (id === 'd65') pairs.push([lrSelVar, 'var(--gamut--s31-d65)']);
-      else pairs.push([lrSelVar, `var(${lrGenVar})`]);
+      if (id === 'd65') {
+        pairs.push([lrSelVar, 'var(--gamut--s31-d65)']);
+        pairs.push(['--gamut-out', d65OutCss]);
+      } else {
+        pairs.push([lrSelVar, `var(${lrGenVar})`]);
+        pairs.push(['__NON_D65_OUT__', '1']);
+      }
       rules.push(`.illuminant-${id} { ${sortDeclsStr(pairs)} }`);
     }
     const planckPairs = planck.banks.map((b, k) => [kVar(k), emitColorOrAny(d, b.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet })]);
     planckPairs.push([lwVar, '__LW_KELVIN__']);
     planckPairs.push([lrSelVar, `var(${lrGenVar})`]);
+    planckPairs.push(['__NON_D65_OUT__', '1']);
     rules.push(`.illuminant-kelvin { ${sortDeclsStr(planckPairs)} }`);
-    return { rules, lrSelVar, lwVar };
+    // .spectral-km exact 4-term D65 fast path via IACVT short-circuit when all 16 flat-bank overrides are unset.
+    const kmFlatNames = [0, 1, 4, 5, 7, 8, 9, 10].flatMap((k) => [`--gamut-s${k}`, `--gamut-p2-s${k}`]);
+    const kmAnyExpr = kmFlatNames.reduceRight((acc, nm) => (acc ? `var(${nm}, ${acc})` : `var(${nm})`), '');
+    rules.push(
+      `.spectral-km { --gamut--s31-kma: ${kmAnyExpr}; --gamut--s31-kmf: color-mix(in srgb-linear, var(--gamut--s31-kma) 0%, var(--gamut--s31-d65-full) 100%); --gamut--s31-d65: var(--gamut--s31-kmf, ${kmFastD65Css}); }`,
+    );
+    rules.push('.spectral-camera { __NON_D65_OUT__: 1; }');
+    return { rules, lrSelVar, lwVar, lmsoVar, gnoVar, d65OutCss };
   };
 
   d.meta.modifierNodes = modifierNodes;
@@ -838,7 +972,7 @@ function buildSpectral31Part() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 7 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 7, fuse: false },
     clsOpts: {
       selector: baseSel,
       prefix: '--gamut--s31-',
@@ -896,9 +1030,9 @@ function buildPressScalarsCombinator(d) {
 }
 
 // The press forward and inverse must agree within 0.35 of a byte in all three engines.
-function pressPolynomial(d, row, includeConstant) {
+function pressPolynomial(d, row, includeConstant, digits = 3) {
   const [a0, ac, am, ay, acm, acy, amy, acmy] = row;
-  const n = (v) => d.num(v, 3);
+  const n = (v) => d.num(v, digits);
   const r = d.ch('r'), g = d.ch('g'), b = d.ch('b');
   const gInR = Math.abs(acmy) < 1e-9 ? n(acm) : d.add(n(acm), d.mul(n(acmy), b));
   const rTerm = d.mul(r, d.add(n(ac), d.mul(g, gInR), Math.abs(acy) < 1e-9 ? d.num(0) : d.mul(n(acy), b)));
@@ -907,7 +1041,11 @@ function pressPolynomial(d, row, includeConstant) {
   return includeConstant ? d.add(n(a0), rTerm, gTerm, bTerm) : d.add(rTerm, gTerm, bTerm);
 }
 
-function buildSoftProofPart() {
+let softProofDefaults = Object.freeze({ stage1: true, secant: true, polarMetric: true });
+// Lab only: the options buildSoftProofPart takes when a caller passes none (the bundle build passes none).
+export function setSoftProofDefaults(opts = {}) { softProofDefaults = Object.freeze({ stage1: true, secant: true, polarMetric: true, ...opts }); }
+
+export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant = softProofDefaults.secant, polarMetric = softProofDefaults.polarMetric } = {}) {
   const d = new Dag('soft-proof');
   const F = PRESS_PROFILES.fogra39;
   const P = buildPressScalarsCombinator(d);
@@ -925,11 +1063,12 @@ function buildSoftProofPart() {
   const applyPn = (src) => d.rel(src, 'srgb-linear', ['r', 'g', 'b'].map((c) => d.pow(d.max(0, d.ch(c)), P.pn)), 1);
   const applyIn = (src) => d.rel(src, 'srgb-linear', ['r', 'g', 'b'].map((c) => d.pow(d.clamp(0, d.ch(c), 1), d.div(1, P.pn))), 1);
   // Rationalized inverse dot-gain (0 cancellation near 0, guarded sqrt(max(0, ...)), divisor >= 1 + pt >= 1.05!)
-  const applyTv = (src) => d.rel(src, 'srgb-linear', ['r', 'g', 'b'].map((c) => {
-    const cl = d.clamp(0, d.ch(c), 1);
-    const disc = d.max(0, d.add(1, d.mul(P.pt, d.sub(d.add(2, P.pt), d.mul(4, cl)))));
-    return d.clamp(0, d.div(d.mul(2, cl), d.add(1, P.pt, d.sqrt(disc))), 1);
-  }), 1);
+  // The source inks are already clamped to [0, 1], where the discriminant is (1 + pt)^2 - 4 pt c >= (1 - pt)^2.
+  const tvOf = (c) => {
+    const disc = d.max(0, d.add(1, d.mul(P.pt, d.sub(d.add(2, P.pt), d.mul(4, c)))));
+    return d.div(d.mul(2, c), d.add(1, P.pt, d.sqrt(disc)));
+  };
+  const applyTv = (src) => d.rel(src, 'srgb-linear', ['r', 'g', 'b'].map((c) => tvOf(d.ch(c))), 1);
   const applyEf = (src) => d.rel(src, 'srgb-linear', ['r', 'g', 'b'].map((c) =>
     d.mul(d.ch(c), d.sub(d.add(1, P.pt), d.mul(P.pt, d.ch(c)))),
   ), 1);
@@ -970,16 +1109,17 @@ function buildSoftProofPart() {
   const evalYNSingle = (cmy, kAl, stripAlpha = true) => applyYn(
     d.mix('srgb-linear', stripAlpha ? d.rel(cmy, 'srgb-linear', ['r', 'g', 'b'], null) : cmy, kAl),
   );
-  const evalLab = (cmy, kAl, stripAlpha = true) => d.rel(applyPn(evalYNSingle(cmy, kAl, stripAlpha)), 'lab', ['l', 'a', 'b'], 1);
+  // L is held to 100 first: from a color lighter than white, `l` reads 105 in Chrome and 100 in WebKit and Firefox.
+  const TENTH = [d.add(45, d.mul(0.1, d.min(100, 'l'))), d.mul(0.1, d.ch('a')), d.mul(0.1, d.ch('b'))];
+  const evalLab = (cmy, kAl, stripAlpha = true) => d.rel(applyPn(evalYNSingle(cmy, kAl, stripAlpha)), 'lab', TENTH, 1);
 
   // Native Lab centered arithmetic helpers (L centered at 50, a/b centered at 0)
   const negLab = (src) => d.rel(src, 'lab', [d.sub(100, d.ch('l')), d.neg(d.ch('a')), d.neg(d.ch('b'))], 1);
-  const sqLab = (src) => d.rel(src, 'lab', [d.add(50, d.mul(d.sub(d.ch('l'), 50), d.sub(d.ch('l'), 50))), d.mul(d.ch('a'), d.ch('a')), d.mul(d.ch('b'), d.ch('b'))], 1);
-  const nsqLab = (src) => d.rel(src, 'lab', [d.sub(50, d.mul(d.sub(d.ch('l'), 50), d.sub(d.ch('l'), 50))), d.neg(d.mul(d.ch('a'), d.ch('a'))), d.neg(d.mul(d.ch('b'), d.ch('b')))], 1);
-  const mulLabHalf = (A, B, nB = negLab(B)) => d.mix('lab', sqLab(d.mix('lab', A, B)), nsqLab(d.mix('lab', A, nB)));
-  const mulLabK2 = (A, kAl) => d.rel(d.mix('lab', A, kAl), 'lab', [
-    d.add(50, d.mul(d.sub(d.ch('l'), 50), d.sub(d.mul(0.8, d.ch('alpha')), 0.4))),
-    d.mul(d.ch('a'), d.sub(d.mul(0.8, d.ch('alpha')), 0.4)),
+  const sqLab = (src) => d.rel(src, 'lab', [d.add(50, d.pow(d.sub(d.ch('l'), 50), 2)), d.mul(d.ch('a'), d.ch('a')), d.mul(d.ch('b'), d.ch('b'))], 1);
+  // A's lightness is 50 (zero) in every use, and its a is 0 where `bOnly`.
+  const mulLabK2 = (A, kAl, bOnly = false) => d.rel(d.mix('lab', A, kAl), 'lab', [
+    50,
+    bOnly ? 0 : d.mul(d.ch('a'), d.sub(d.mul(0.8, d.ch('alpha')), 0.4)),
     d.mul(d.ch('b'), d.sub(d.mul(0.8, d.ch('alpha')), 0.4)),
   ], 1);
   const scaleLab = (src, k) => d.rel(src, 'lab', [
@@ -1017,7 +1157,31 @@ function buildSoftProofPart() {
   const a2 = d.mul(d.ch('a'), d.ch('a'));
   const b2 = d.mul(d.ch('b'), d.ch('b'));
   const ab = d.mul(d.ch('a'), d.ch('b'));
-  const Q1reg = d.pin(d.rel(wt0, 'lab', [
+  // Option `polarMetric` (on by default): the same tensor in polar form. With D = (1/sC^2 - 1/sH^2) / 2 and R the blue
+  // rotation term, its anisotropic part is (D + iR) e^(2ih). Neither D nor R is ever positive, so it is the sum of two
+  // lch() colors, at 2h + 180 and 2h - 90, and the engine does the sines and cosines. (One lch() with atan2() in its hue
+  // crashes Chrome 159's tab on an input built from currentColor:
+
+  // seven times here, against nineteen in the plain form.
+  const PI180 = Math.PI / 180;
+  // no pow(): 1 / (1 + kc)^2 is written out, the cube is a ratio, and (8 + 7 cos)^2 is a sum of two cosines
+  const inv2 = (k) => d.div(1, d.pow(d.add(1, d.mul(d.num(k, 5), 'c')), 2));
+  const pC2 = inv2(0.02925), pH2 = inv2(0.00975);
+  const th = (m) => d.cos(d.mul(d.num(m * PI180, 8), d.sub('h', 95)));
+  const hd2 = d.add(88.5, d.mul(112, th(1)), d.mul(24.5, th(2)));
+  const c3 = d.pow('c', 3);
+  const pR = d.div(d.mul(-1.88, c3), d.mul(d.max(1, hd2), d.add(56900, c3), d.add(1, d.mul(0.02925, 'c')), d.add(1, d.mul(0.00975, 'c'))));
+  const dL = d.abs(d.sub('l', 50));
+  const wp = d.mix('lab', d.rel(lT, 'lch', [
+    d.div(100, d.pow(d.add(1, d.mul(0.015, dL)), 2)),
+    d.mul(100, d.sub(pH2, pC2)),
+    d.add(d.mul(2, 'h'), 180),
+  ], d.mul(0.5, d.add(pC2, pH2))), d.rel(lT, 'lch', [0, d.neg(d.mul(100, pR)), d.sub(d.mul(2, 'h'), 90)], null));
+  const Q1reg = d.pin(polarMetric ? d.rel(wp, 'lab', [
+    d.add(50, d.mul(0.02, 'l')),
+    d.add('alpha', d.mul(0.01, 'a')),
+    d.sub('alpha', d.mul(0.01, 'a')),
+  ], d.add(0.5, d.mul(0.025, 'b'))) : d.rel(wt0, 'lab', [
     d.add(50, d.ch('alpha')),
     d.sub(d.add(d.mul(a2, invSC2), d.mul(b2, invSH2)), d.mul(2, rtHalf, ab, invSCH)),
     d.add(d.mul(b2, invSC2), d.mul(a2, invSH2), d.mul(2, rtHalf, ab, invSCH)),
@@ -1030,6 +1194,100 @@ function buildSoftProofPart() {
   const w1Al = d.rel(Q1reg, 'lab', [null, null, null], 'alpha');
 
   // ---- Stage 1: Hyperbolic K-Bracket (xA:2, xB:2) + 2-Step YN Warm Start ----
+  // Option `stage1` (on by default; null builds the Yule-Nielsen K bracket it replaced): ink-at-a-time solves. A channel of the press polynomial is affine in each ink, so
+  // ink i comes exactly from channel i of the preconditioned target (row i of Minv over its diagonal) given the other two
+  // inks and K: one relative color per solve, the target's lane swapped in by a none-lane mix, K riding in alpha as .5 + .5 K.
+  // Two anchors (K = 0 and K_B) solved in a wide box give the K interval without log/exp; the final solves start from
+  // the anchors' interpolation at the chosen K. `{ anchorSweeps, sweeps }` set the sweeps (three solves each).
+  const inkSolveStage1 = ({ anchorSweeps = 2, sweeps = 1 } = {}) => {
+    const LANES = ['r', 'g', 'b'], J = [1, 2, 3], OTH = [[1, 2], [0, 2], [0, 1]], PAIR = [[4, 5], [4, 6], [5, 6]];
+    const START = 0.45, EPS = 0.01, BOX = [-0.5, 1.5], TOP = 0.98, SLOPE = 0.02;
+    const isN = (v) => typeof v === 'number';
+    const nn = (v) => (isN(v) ? d.num(v, 6) : v);
+    const mulv = (x, y) => (isN(x) && isN(y) ? x * y : (isN(x) && Math.abs(x) < 1e-12) || (isN(y) && Math.abs(y) < 1e-12) ? 0 : d.mul(nn(x), nn(y)));
+    const addv = (...t) => {
+      const c = t.filter(isN).reduce((x, y) => x + y, 0), ns = t.filter((v) => !isN(v));
+      return !ns.length ? c : Math.abs(c) < 1e-12 ? (ns.length === 1 ? ns[0] : d.add(...ns)) : d.add(nn(c), ...ns);
+    };
+    // The solves invert the polynomial the forward model writes (pressPolynomial: three figures a coefficient), through
+    // one rounded W on both sides, so their fixed point is the forward model's; the mixed rows are written at six figures.
+    const r3 = (C) => C.map((row) => row.map((v) => +v.toPrecision(3)));
+    const W = F.Minv.map((r, i) => r.map((v) => +(v / r[i]).toPrecision(4)));
+    const mixRows = (C, keep0) => W.map((w) => C[0].map((_, t) => (t || keep0 ? w[0] * C[0][t] + w[1] * C[1][t] + w[2] * C[2][t] : 0)));
+    const C0w = mixRows(r3(F.C0), false), D1w = mixRows(r3(F.D1), true);
+    // In alpha = .5 + .5 K the polynomial is E0 + alpha E1.
+    const E0 = C0w.map((r, i) => r.map((v, t) => v - D1w[i][t])), E1 = D1w.map((r) => r.map((v) => 2 * v));
+    const parts = (row, i, p, q) => ({
+      B: addv(row[J[i]], mulv(p, addv(row[PAIR[i][0]], mulv(row[7], q))), mulv(row[PAIR[i][1]], q)),
+      A: addv(row[0], mulv(p, addv(row[J[OTH[i][0]]], mulv(row[15 - PAIR[i][0] - PAIR[i][1]], q))), mulv(row[J[OTH[i][1]]], q)),
+    });
+    const solveInk = (i, p, q, withK, lo, hi) => {
+      const c0 = parts((withK ? E0 : C0w)[i], i, p, q), k1 = withK ? parts(E1[i], i, p, q) : { A: 0, B: 0 };
+      const A = addv(c0.A, mulv(withK ? d.ch('alpha') : 0, k1.A)), B = addv(c0.B, mulv(withK ? d.ch('alpha') : 0, k1.B));
+      return d.clamp(lo, d.div(d.sub(d.ch(LANES[i]), nn(A)), isN(B) ? nn(Math.min(-EPS, B)) : d.min(-EPS, B)), hi);
+    };
+    const uw = d.pin(d.rel(yT, 'srgb-linear', W.map((w) =>
+      d.div(d.sub(dotChDag(d, w, LANES, 4, false), d.num(w[0] + w[1] + w[2], 6)), P.ps)), 1), { name: 'uw', reason: 'sp-target-rows' });
+    const uwLane = (i, alpha) => d.rel(uw, 'srgb-linear', LANES.map((c, j) => (j === i ? c : null)), alpha);
+    // col holds the target in lane 0 and inks (or the constant start) in the others; each solve leaves the next lane none.
+    // On sweep 1 (`freshUw`), `col` starts directly from `uw` (holding all 3 target lanes!), so solves 0, 1, 2
+    // read `uw[0], uw[1], uw[2]` in place with ZERO color-mix() and ZERO uwLane() reads!
+    const runSolves = (col, known, withK, count, lo, hi, freshUw = false, keepAlpha = false) => {
+      known = { ...known };
+      for (let s = 0; s < count; s++) {
+        const i = s % 3, next = (i + 1) % 3, last = s === count - 1, [pa, qa] = OTH[i];
+        const x = solveInk(i, known[pa] ?? d.ch(LANES[pa]), known[qa] ?? d.ch(LANES[qa]), withK, lo, hi);
+        delete known[i];
+        const keepNextFromCol = freshUw && s < 2;
+        col = d.rel(col, 'srgb-linear', LANES.map((c, j) => (
+          j === i ? x
+            : j === next && !last && !keepNextFromCol ? null
+            : freshUw && s < 2 && j > i ? c
+            : known[j] !== undefined ? nn(known[j])
+            : c
+        )), (last && !keepAlpha) || !withK ? 1 : 'alpha');
+        if (!last && !keepNextFromCol) col = d.mix('srgb-linear', col, uwLane(next, withK ? null : 1));
+      }
+      return col;
+    };
+    const flat = { 1: START, 2: START };
+    // K_B's alpha is rounded to the three decimals Firefox keeps after a mix, so the anchor and its coordinate agree.
+    const kBAl = d.rel(yT, 'srgb-linear', [null, null, null],
+      d.round(d.clamp(0.54, d.sub(1, d.mul(0.5, d.max(d.ch('r'), d.ch('g'), d.ch('b')))), 0.94), 0.001));
+    // Both brackets only need C and M refined once; Y's first estimate feeds the interpolation, and the at-K sweep solves Y.
+    const anchorCount = anchorSweeps === 2 ? 5 : 3 * anchorSweeps;
+    const x0 = d.pin(runSolves(uw, flat, false, anchorCount, ...BOX, true), { name: 'xa2', reason: 'sp-anchor-k0' });
+    const xB = d.pin(runSolves(d.mix('srgb-linear', d.rel(uw, 'srgb-linear', LANES, null), kBAl), flat, true, anchorCount, ...BOX, true), { name: 'xb2', reason: 'sp-anchor-kb' });
+
+    // K interval: per ink, the K = 0 anchor in blue and the K_B anchor in alpha as (x + 1) / 3; red and green keep the running bounds.
+    let acc = null;
+    for (let i = 0; i < 3; i++) {
+      const pair = d.mix('srgb-linear', d.rel(x0, 'srgb-linear', [null, null, LANES[i]], null), d.rel(xB, 'srgb-linear', [null, null, null], d.div(d.add(d.ch(LANES[i]), 1), 3)));
+      const dx = d.max(SLOPE, d.add(d.sub(d.ch('b'), d.mul(3, d.ch('alpha'))), 1));
+      const up = d.div(d.sub(d.ch('b'), 1), dx), dn = d.div(d.ch('b'), dx);
+      acc = d.rel(acc ? d.mix('srgb-linear', acc, pair) : pair, 'srgb-linear', [acc ? d.max(d.ch('r'), up) : d.max(0, up), acc ? d.min(d.ch('g'), dn) : dn, null], null);
+    }
+    // blue: .85 K_B / (1 - .85 K_B), from alpha = .5 + .5 K_B
+    const sB1 = d.rel(kBAl, 'srgb-linear', [null, null, d.sub(d.div(1, d.sub(1.85, d.mul(1.7, d.ch('alpha')))), 1)], 1);
+    const bound = (c) => d.clamp(0, d.div(d.sub(1, d.div(1, d.add(1, d.max(0, d.mul(d.ch('b'), d.ch(c)))))), 0.85), 1);
+    const bounds = d.rel(d.mix('srgb-linear', acc, sB1), 'srgb-linear', [bound('r'), bound('g'), 'b'], 1);
+    const gcrEff = d.clamp(0, d.add(gcrIn, d.mul(d.max(0, d.sub(3, tacExpr)), 0.45), d.mul(0.35, d.ch('r'))), 1);
+    const ek = d.clamp(0, d.add(d.min(d.ch('g'), d.ch('r')), d.mul(d.add(0.04, d.mul(0.9, gcrEff)), d.max(0, d.sub(d.ch('g'), d.ch('r'))))), 1);
+    // green: the interpolation weight t in [0, 2] between the anchors, kept as (t + 1) / 4 so it can ride in alpha.
+    const k0 = d.pin(d.rel(d.rel(bounds, 'srgb-linear', [ek, 0, 'b'], 1), 'srgb-linear', [
+      'r',
+      d.clamp(0.25, d.add(0.25, d.div(d.mul(0.25, d.sub(d.div(1, d.sub(1, d.mul(0.85, d.clamp(0, 'r', 1)))), 1)), d.max(1e-4, d.ch('b')))), 0.75),
+      0,
+    ], 1), { name: 'k0', reason: 'sp-k-init' });
+    const tAl = d.rel(k0, 'srgb-linear', [null, null, null], 'g');
+    const part = (x, w) => d.rel(d.mix('srgb-linear', d.rel(x, 'srgb-linear', [null, 'g', 'b'], null), tAl), 'srgb-linear', [null, d.mul('g', w), d.mul('b', w)], null);
+    const lerp = d.mix('srgb-linear', part(xB, d.sub(d.mul(8, d.ch('alpha')), 2)), part(x0, d.sub(4, d.mul(8, d.ch('alpha')))));
+    const kAl0 = kToAl(k0);
+    const start = d.mix('srgb-linear', lerp, d.mix('srgb-linear', uwLane(0, null), kAl0));
+    const cmy0 = d.pin(runSolves(start, {}, true, 3 * sweeps, 0, TOP, false, true), { name: 'y2', reason: 'yn-y2' });
+    return { cmy0, kAl0, k0, cmy0HasK: true };
+  };
+  const shippedStage1 = () => {
   const ynSolveAtK = (kCol, stepKs, doClamp, tag, pinSteps, xInit = null, zeroK = false) => {
     if (zeroK) {
       let cur = applyMi(d.rel(yT, 'srgb-linear', ['r', 'g', 'b'].map((c) => d.sub(d.ch(c), 1)), 1), 1);
@@ -1092,24 +1350,35 @@ function buildSoftProofPart() {
   const dxAB = d.rel(d.mix('srgb-linear', xB, negRgb(xA)), 'srgb-linear', ['r', 'g', 'b'], null);
   const xInit = clamp98(mul2Rgb(d.mix('srgb-linear', xA, d.rel(d.mix('srgb-linear', dxAB, tLerpAl), 'srgb-linear', ['r', 'g', 'b'].map((c) => d.mul(4, d.ch(c), d.ch('alpha'))), 1))));
   const ySolved = ynSolveAtK(k0, [-2.2, -2], true, 'y', [1, 2], xInit);
-  const cmy0 = ySolved.cur;
-  const kAl0 = ySolved.kAl;
+  return { cmy0: ySolved.cur, kAl0: ySolved.kAl, k0 };
+  };
+  const { cmy0, kAl0, k0, cmy0HasK = false } = stage1 ? inkSolveStage1(stage1 === true ? {} : stage1) : shippedStage1();
 
   // ---- Stage 2: Native-Lab 2-Block Active-Set Secant Gauss-Newton (h = -0.22) ----
-  const qMulExpr = (delta) => d.mix('lab', scaleLab(mulLabHalf(delta, Q1, nQ1), 4), mulLabK2(d.rel(delta, 'lab', [50, 'b', 'a'], null), w1Al));
+  // Four times the half-sum's square less the half-difference's is the product; the lightness lane stays within 50 +- 36.
+  const sq4 = (src, k) => d.rel(src, 'lab', [d.add(50, d.mul(k, d.mul(d.sub('l', 50), d.sub('l', 50)))), d.mul(k, d.ch('a'), d.ch('a')), d.mul(k, d.ch('b'), d.ch('b'))], 1);
+  const qMulExpr = (delta) => d.mix('lab', d.mix('lab', sq4(d.mix('lab', delta, Q1), 4), sq4(d.mix('lab', delta, nQ1), -4)), mulLabK2(d.rel(delta, 'lab', [50, 'b', 'a'], null), w1Al));
+  // Sum each half's three squares before mixing. Preserve the lightness
+  // clamp of the old +/- Lab result even outside the press gamut.
+  const diagonal = (A) => {
+    const offset = d.min(d.num(7.071068, 7), d.abs(d.sub('l', 50)));
+    const norm = d.pow(d.hypot(offset, 'a', 'b'), 2);
+    const scaled = d.mul(4, norm);
+    const half = (B, value) => d.rel(d.mix('lab', sqLab(A), B), 'lab', [50, 0, value], 1);
+    return d.mix('lab', half(Q1, scaled), half(nQ1, d.neg(scaled)));
+  };
   const denOf = (A) => d.mix('lab',
-    d.rel(mulLabHalf(sqLab(A), Q1, nQ1), 'lab', [50, 0, d.mul(4, d.add(d.sub(d.ch('l'), 50), d.ch('a'), d.ch('b')))], 1),
-    mulLabK2(d.rel(A, 'lab', [50, 0, d.mul(2, d.ch('a'), d.ch('b'))], null), w1Al),
+    diagonal(A),
+    mulLabK2(d.rel(A, 'lab', [50, 0, d.mul(2, d.ch('a'), d.ch('b'))], null), w1Al, true),
   );
   const stepCh = (A, g, nG, denExpr, ch) => {
     // The dot product is the difference of the squared norms of two
     // half-sums. Accumulate each norm directly in a*, then mix once.
-    const v = [d.sub('l', 50), d.ch('a'), d.ch('b')];
-    const norm = d.mul(2, d.add(...v.map(ch => d.mul(ch, ch))));
+    const norm = d.mul(2, d.add(d.mul(d.sub('l', 50), d.sub('l', 50)), d.mul('a', 'a'), d.mul('b', 'b')));
     const plus = d.rel(d.mix('lab', A, g), 'lab', [50, norm, 0], 1);
     const minus = d.rel(d.mix('lab', A, nG), 'lab', [50, d.neg(norm), 0], 1);
     const nm = d.mix('lab', plus, minus);
-    const al = d.rel(d.mix('lab', nm, denExpr), 'lab', [50, 0, 0], d.add(0.5, d.clamp(-0.35, d.div(d.mul(0.17, d.ch('a')), d.max(1e-4, d.add(d.ch('b'), 1e-4))), 0.35)));
+    const al = d.rel(d.mix('lab', nm, denExpr), 'lab', [50, 0, 0], d.clamp(0.15, d.add(0.5, d.div(d.mul(0.17, d.ch('a')), d.max(1e-4, d.ch('b')))), 0.85));
     if (ch === 0) return d.rel(al, 'srgb-linear', [d.mul(4, d.sub(d.ch('alpha'), 0.5)), 0, 0], 1);
     if (ch === 1) return d.rel(al, 'srgb-linear', [0, d.mul(4, d.sub(d.ch('alpha'), 0.5)), 0], 1);
     if (ch === 2) return d.rel(al, 'srgb-linear', [0, 0, d.mul(2, d.sub(d.ch('alpha'), 0.5))], 1);
@@ -1117,33 +1386,59 @@ function buildSoftProofPart() {
   };
 
   // Block 1
-  const L0 = d.pin(evalLab(cmy0, kAl0), { name: 'l0', reason: 'sp-L0' });
-  const nL0 = negLab(L0);
-  const d0 = scaleLab(d.mix('lab', L0, nlT), 0.1);
-  const g0 = d.pin(qMulExpr(d0), { name: 'd0k', reason: 'sp-grad0' });
-  const nG0 = negLab(g0);
+  // Option `secant` (on by default; one more register, so only with `stage1`): the polynomial is affine in each ink and
+  // in K, so the four shifted evaluations of the secant Jacobian are the registered Yule-Nielsen value at the start plus
+  // one derivative row each, in place of four more whole polynomials. Same numbers as the shifted evaluations.
+  // cmy0 already carries kAl0 in alpha when stage1 runs (deleting 4 at0 color-mix() + 8 rel() across Jacobian shifts);
+  // yn0 keeps exact at0 (kAl0 from k0.r) so Firefox 2-decimal registered alpha never perturbs L0.
+  const at0 = d.mix('srgb-linear', d.rel(cmy0, 'srgb-linear', ['r', 'g', 'b'], null), kAl0);
+  const jacSrc = cmy0HasK ? cmy0 : at0;
+  const yn0 = secant ? d.pin(applyYn(at0), { name: 'yn0', reason: 'sp-yn0' }) : null;
+  const dPoly = (row, j) => {
+    const n = (v) => d.num(v, 4), [pa, qa] = [[1, 2], [0, 2], [0, 1]][j], [u, v] = [[4, 5], [4, 6], [5, 6]][j], p = d.ch('rgb'[pa]), q = d.ch('rgb'[qa]);
+    const inP = Math.abs(row[7]) < 1e-9 ? n(row[u]) : d.add(n(row[u]), d.mul(n(row[7]), q));
+    return Math.abs(row[v]) < 1e-9 ? d.add(n(row[j + 1]), d.mul(p, inP)) : d.add(n(row[j + 1]), d.mul(p, inP), d.mul(n(row[v]), q));
+  };
+  const shiftedLab = (rows) => d.rel(d.rel(d.mix('srgb-linear', yn0, d.rel(jacSrc, 'srgb-linear', rows.map((e) => d.mul(P.ps, e)), 1)),
+    'srgb-linear', ['r', 'g', 'b'].map((c) => d.pow(d.max(0, d.mul(2, d.ch(c))), P.pn)), 1), 'lab', TENTH, 1);
+  // The step of -0.22 is in the coefficients, and C0 + (2 alpha - 1) D1 is C0 - D1 + alpha 2 D1.
+  const fig3 = (row, k) => row.map((v) => k * Number(v.toPrecision(3)));
+  const inkShift = (j) => shiftedLab(F.C0.map((row, i) => {
+    const c0 = fig3(row, -0.22), d1 = fig3(F.D1[i], -0.22);
+    return d.add(dPoly(c0.map((v, m) => v - d1[m]), j), d.mul(d.ch('alpha'), dPoly(d1.map((v) => 2 * v), j)));
+  }));
+  // The first print is only ever subtracted, so it is stored negated, and the first residual and its gradient with it.
+  const NTENTH = [d.sub(55, d.mul(0.1, d.min(100, 'l'))), d.mul(-0.1, d.ch('a')), d.mul(-0.1, d.ch('b'))];
+  const nL0 = d.pin(d.rel(secant ? applyPn(yn0) : applyPn(evalYNSingle(cmy0, kAl0)), 'lab', NTENTH, 1), { name: 'l0', reason: 'sp-L0' });
+  const nlT10 = d.rel(lT, 'lab', [d.sub(55, d.mul(0.1, d.ch('l'))), d.mul(-0.1, d.ch('a')), d.mul(-0.1, d.ch('b'))], 1);
+  const nD0 = d.mix('lab', nL0, d.rel(lT, 'lab', [d.add(45, d.mul(0.1, d.ch('l'))), d.mul(0.1, d.ch('a')), d.mul(0.1, d.ch('b'))], 1));
+  const nG0 = d.pin(qMulExpr(nD0), { name: 'd0k', reason: 'sp-grad0' });
+  const g0 = negLab(nG0);
 
-  const d1c = d.pin(scaleLab(d.mix('lab', evalLab(d.rel(cmy0, 'srgb-linear', [d.sub(d.ch('r'), 0.22), 'g', 'b'], null), kAl0, false), nL0), 0.1), { name: 'd1c', reason: 'sp-jac-c' });
-  const d1m = d.pin(scaleLab(d.mix('lab', evalLab(d.rel(cmy0, 'srgb-linear', ['r', d.sub(d.ch('g'), 0.22), 'b'], null), kAl0, false), nL0), 0.1), { name: 'd1m', reason: 'sp-jac-m' });
-  const d1y = d.pin(scaleLab(d.mix('lab', evalLab(d.rel(cmy0, 'srgb-linear', ['r', 'g', d.sub(d.ch('b'), 0.22)], null), kAl0, false), nL0), 0.1), { name: 'd1y', reason: 'sp-jac-y' });
+  const d1c = d.pin(d.mix('lab', secant ? inkShift(0) : evalLab(d.rel(cmy0, 'srgb-linear', [d.sub(d.ch('r'), 0.22), 'g', 'b'], null), kAl0, false), nL0), { name: 'd1c', reason: 'sp-jac-c' });
+  const d1m = d.pin(d.mix('lab', secant ? inkShift(1) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', d.sub(d.ch('g'), 0.22), 'b'], null), kAl0, false), nL0), { name: 'd1m', reason: 'sp-jac-m' });
+  const d1y = d.pin(d.mix('lab', secant ? inkShift(2) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', 'g', d.sub(d.ch('b'), 0.22)], null), kAl0, false), nL0), { name: 'd1y', reason: 'sp-jac-y' });
+  // Each ink supplies one lane. Missing neighbors copy that lane through
+  // both mixes. Preserve the first lane's old cap of 100 / 4.
   const qDen = d.pin(d.mix('lab',
-    d.mix('lab', d.rel(denOf(d1c), 'lab', [d.mul(4, d.ch('b')), 0, 0], 1), d.rel(denOf(d1m), 'lab', [0, d.mul(4, d.ch('b')), 0], 1)),
-    d.rel(denOf(d1y), 'lab', [0, 0, d.mul(2, d.ch('b'))], 1),
+    d.mix('lab', d.rel(denOf(d1c), 'lab', [d.min(25, 'b'), null, null], 1), d.rel(denOf(d1m), 'lab', [null, 'b', null], 1)),
+    d.rel(denOf(d1y), 'lab', [null, null, 'b'], 1),
   ), { name: 'q1', reason: 'sp-curv-pack' });
   const denC = d.rel(qDen, 'lab', [50, 0, 'l'], 1);
   const denM = d.rel(qDen, 'lab', [50, 0, 'a'], 1);
   const denY = d.rel(qDen, 'lab', [50, 0, 'b'], 1);
 
   const kAlM = d.rel(k0, 'srgb-linear', [null, null, null], d.add(0.39, d.mul(0.5, d.ch('r'))));
-  const Ak = d.pin(scaleLab(d.mix('lab', evalLab(cmy0, kAlM), nL0), 0.1), { name: 'ak', reason: 'sp-Ak' });
+  const Ak = d.pin(d.mix('lab', secant ? shiftedLab(F.D1.map((row) => pressPolynomial(d, fig3(row, -0.22), true, 4))) : evalLab(cmy0, kAlM), nL0), { name: 'ak', reason: 'sp-Ak' });
   const k1 = d.pin(d.rel(d.mix('srgb-linear', k0, stepCh(Ak, g0, nG0, denOf(Ak), 3)), 'srgb-linear', [d.clamp(0, d.mul(2, d.ch('r')), 1), 0, 0], 1), { name: 'c0k', reason: 'sp-k1' });
   const kAl1 = kToAl(k1);
 
   const st1 = d.mix('srgb-linear', d.mix('srgb-linear', stepCh(d1c, g0, nG0, denC, 0), stepCh(d1m, g0, nG0, denM, 1)), stepCh(d1y, g0, nG0, denY, 2));
-  const cmy1 = d.pin(d.rel(d.mix('srgb-linear', cmy0, st1), 'srgb-linear', ['r', 'g', 'b'].map((c) => d.clamp(0, d.mul(2, d.ch(c)), 1)), 1), { name: 'c1m', reason: 'sp-cmy1' });
+  const cmy0Opaque = cmy0HasK ? d.rel(cmy0, 'srgb-linear', ['r', 'g', 'b'], 1) : cmy0;
+  const cmy1 = d.pin(d.rel(d.mix('srgb-linear', cmy0Opaque, st1), 'srgb-linear', ['r', 'g', 'b'].map((c) => d.clamp(0, d.mul(2, d.ch(c)), 1)), 1), { name: 'c1m', reason: 'sp-cmy1' });
 
   // Block 2 (frozen Block-1 curvatures + Jacobian; pin d2c so evalLab runs ONCE -> 3 pow() instead of 9!)
-  const d2 = d.pin(scaleLab(d.mix('lab', evalLab(cmy1, kAl1), nlT), 0.1), { name: 'd2c', reason: 'sp-d2' });
+  const d2 = d.pin(d.mix('lab', evalLab(cmy1, kAl1), nlT10), { name: 'd2c', reason: 'sp-d2' });
   const g2 = d.pin(qMulExpr(d2), { name: 'd20', reason: 'sp-grad2' });
   const nG2 = negLab(g2);
   const st2 = d.mix('srgb-linear', d.mix('srgb-linear', stepCh(d1c, g2, nG2, denC, 0), stepCh(d1m, g2, nG2, denM, 1)), stepCh(d1y, g2, nG2, denY, 2));
@@ -1151,8 +1446,14 @@ function buildSoftProofPart() {
 
   // ---- Final Rationalized TVI Inverse, Exact Single-Reference TAC Enforcement & Reconstruction ----
   const cmyNomRaw = applyTv(cmy2);
-  const kNom = applyTv(k1);
-  const tacRemAl = d.rel(kNom, 'srgb-linear', [null, null, null], d.clamp(0, d.div(d.sub(tacExpr, d.ch('r')), 4), 1));
+  const kNom = d.rel(k1, 'srgb-linear', [tvOf(d.ch('r')), 0, 0], 1);
+  // Firefox rounds mixed alpha to .001 (Q77). Floor its allowance before
+  // the mix so multiplying back by four cannot add .002 of extra ink.
+  const allowance = d.div(d.sub(tacExpr, tvOf(d.ch('r'))), 4);
+  // A step smaller than the spacing of representable color components
+  // leaves the other engines' allowance unchanged at color precision.
+  const grid = d.input('--gamut--sp-grid', { kind: 'num', defaultVal: 1e-20, range: [1e-20, .001] });
+  const tacRemAl = d.rel(k1, 'srgb-linear', [null, null, null], d.roundDown(allowance, grid));
   const cmyFinalNom = d.pin(d.rel(
     d.mix('srgb-linear', d.rel(cmyNomRaw, 'srgb-linear', ['r', 'g', 'b'], null), tacRemAl),
     'srgb-linear',
@@ -1178,9 +1479,7 @@ function buildSoftProofPart() {
   // 1. .soft-proof-alarm & .soft-proof-heatmap (live press DeltaE00 + OOG warning + heatmap)
   const dLabAl = scaleLab(d.mix('lab', d.rel(finalLin, 'lab', ['l', 'a', 'b'], 1), nlT), 0.1);
   const dLabAlRef = d.input('--gamut--sp-ad', { kind: 'color', noneSafe: true, symbolic: false });
-  const qdAl = d.rel(mulLabHalf(sqLab(dLabAlRef), Q1, nQ1), 'lab', [50, 0, d.mul(4, d.add(d.sub(d.ch('l'), 50), d.ch('a'), d.ch('b')))], 1);
-  const qoAl = mulLabK2(d.rel(dLabAlRef, 'lab', [50, 0, d.mul(2, d.ch('a'), d.ch('b'))], null), w1Al);
-  const deLab = d.rel(d.mix('lab', qdAl, qoAl), 'lab', [50, 0, 0], d.clamp(0, d.div(d.sqrt(d.max(0, d.ch('b'))), 10), 1));
+  const deLab = d.rel(denOf(dLabAlRef), 'lab', [50, 0, 0], d.clamp(0, d.div(d.sqrt(d.max(0, d.ch('b'))), 10), 1));
   const deNode = d.rel(deLab, 'srgb-linear', [d.mul(200, d.ch('alpha')), 0, 0], 1);
   const deRef = d.input('--gamut-press-de', { kind: 'color', noneSafe: true, symbolic: false });
 
@@ -1260,7 +1559,7 @@ function buildSoftProofPart() {
 
   // 4. Multi-substrate press profile rules + ECG spot ink preset rules
   const baseSel = '.soft-proof, .cmyk-from';
-  const extraRules = [];
+  const extraRules = [`${FIREFOX_SUPPORTS} { ${baseSel} { --gamut--sp-grid: .001; } }`];
   const fN = (x, sf = 3) => (Math.abs(x) < 1e-10 ? '0' : String(+x.toPrecision(sf)).replace(/^(-?)0\./, '$1.'));
   const postRules = (cls) => {
     const entries = [
@@ -1297,7 +1596,7 @@ function buildSoftProofPart() {
 
   return {
     dag: d,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 21 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 21, fuseAffine: true },
     aliasBarrierToOutput: { barrier: '--gamut--sp-cnm', output: '--gamut-cmyk-cmy' },
     clsOpts: {
       selector: baseSel,
@@ -1429,8 +1728,35 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
           const esc = pr.lrSelVar.replace(/-/g, '\\-');
           baseCss = baseCss.replace(
             new RegExp(`(${esc}):\\s*([^;]+);`),
-            `--gamut--s31-d65: $2; $1: var(--gamut--s31-d65);`,
+            `--gamut--s31-d65-full: $2; --gamut--s31-d65: var(--gamut--s31-d65-full); $1: var(--gamut--s31-d65);`,
           );
+        }
+        if (pr.d65OutCss && pr.lmsoVar && pr.gnoVar) {
+          const esc = (s) => s.replace(/-/g, '\\-');
+          const baseRuleRe = /^(\.spectral-31, [^{]+\{\s*)([^}]+?)(\s*\})/m;
+          const bm = baseRuleRe.exec(baseCss);
+          if (bm) {
+            let body = bm[2];
+            const takeDecl = (prop) => {
+              const re = new RegExp(`(?:^|\\s)${esc(prop)}:\\s*([^;]+);`);
+              const dm = re.exec(body);
+              if (!dm) throw Error(`Missing ${prop} in spectral-31 base rule`);
+              body = body.replace(dm[0], '');
+              return dm[1].trim();
+            };
+            const lmsoExpr = takeDecl(pr.lmsoVar);
+            const gnoExpr = takeDecl(pr.gnoVar);
+            const outGenExpr = takeDecl('--gamut-out');
+            body = `${body.trim()} --gamut--s31-outg: ${outGenExpr}; --gamut-out: ${pr.d65OutCss};`;
+            baseCss = baseCss.replace(baseRuleRe, `${bm[1]}${body}${bm[3]}`);
+            const nonD65Bundle = `${pr.gnoVar}: ${gnoExpr}; ${pr.lmsoVar}: ${lmsoExpr}; --gamut-out: var(--gamut--s31-outg);`;
+            extraPost = extraPost.replaceAll('__NON_D65_OUT__: 1;', nonD65Bundle);
+            // Also wire non-D65 @container illuminant rules in baseCss to enable gno/lmso/outGenExpr!
+            baseCss = baseCss.replace(
+              /(@container style\(--gamut-illuminant:\s*[^)]+\)\s*\{\s*\.spectral-31[^{]*\{)([^}]+)(\}\s*\})/g,
+              (full, head, cbody, tail) => `${head}${cbody.trim()} ${nonD65Bundle} ${tail}`,
+            );
+          }
         }
         if (pr.lwVar) {
           const kIdx = baseCss.indexOf('@container style(--gamut-illuminant: kelvin)');

@@ -5,7 +5,7 @@
 // inherits:false <color> registers, and publish numbers synchronously:
 //   - directly on the element itself (and inside @function) where CSS if() parses
 //   - on ::before (with WebKit 0-frame anchor resume) and child elements via @container style() across all 3 engines.
-import { NOT_IF_SUPPORTS, WCAG_WEIGHTS, evalApcaLc } from './common.mjs';
+import { IF_SUPPORTS, NOT_IF_SUPPORTS, WCAG_WEIGHTS, evalApcaLc } from './common.mjs';
 import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
 import { compileHelperFunction, compilePartClass, compilePartFunction, schedulePartIr, selectIf } from './part-ir.mjs';
 
@@ -90,6 +90,34 @@ export function readbackFunctions() {
   ].join('\n');
 }
 
+// Helper: serialize emitBitReadback() rules to CSS strings
+export function formatBitReadbackCss(rb, { cls, emitIf = true, extraIfDecls = [] } = {}) {
+  const out = [];
+  if (rb.hostDecls.length) {
+    out.push(`${cls} { ${rb.hostDecls.map((d) => `${d.name}: ${d.expr};`).join(' ')} }`);
+  }
+  if (emitIf && (rb.ifDecls.length || extraIfDecls.length)) {
+    const all = [...rb.ifDecls, ...extraIfDecls];
+    out.push(`${IF_SUPPORTS} {\n  ${cls} { ${all.map((d) => `${d.name}: ${d.expr};`).join(' ')} }\n}`);
+  }
+  for (const fb of rb.fallbackBlocks) {
+    const rules = fb.rules ?? [fb];
+    const body = rules.map((r) => {
+      const decls = (r.decls ?? []).map((d) => `${d.name}: ${d.expr};`).join(' ');
+      const cbs = (r.blocks ?? []).map((b) => `${b.at} { ${b.decls.map((d) => `${d.name}: ${d.expr};`).join(' ')} }`).join('\n    ');
+      return `${r.selector} {\n    ${decls}\n    ${cbs}\n  }`;
+    }).join('\n  ');
+    out.push(fb.at ? `${fb.at} {\n  ${body}\n}` : body);
+  }
+  return out;
+}
+
+// Resolve the packed color once. Re-reading the registered value for
+// each RHS forces Firefox to serialize it once per bit.
+export function readbackSource(resVar, space) {
+  return `${resVar} ${space} ${space.startsWith('xyz') ? 'x y z' : 'r g b'}`;
+}
+
 // Helper: emit 0-frame synchronous self-masked binary bit decode for one or more channels of a registered <color> register
 // (alpha = 1 on both live values and initial-value). Putting resProp on both LHS and RHS of style() eliminates any separate
 // sentinel @property, cuts 2-hop space conversions, and guarantees live invalidation in WebKit 26.4 (StyleScopeRuleSets.cpp:402).
@@ -97,9 +125,9 @@ export function readbackFunctions() {
 // radix-4 @functions (--gamut--rb-d2/r4/r8/r12) where if()/@function parse (Chrome).
 export function emitBitReadback({ cls, resProp, resVar, specs, space = 'srgb-linear', targets = null, emitIf = true, useFn = false, bitPrefix = null, probePrefix = null, extraChildDecls = [] }) {
   const prop = resProp ?? resVar.replace(/^var\((--[^,)]+)\)$/, '$1');
-  const chs = space.startsWith('xyz') ? 'x y z' : 'r g b';
-  const hostDecls = probePrefix && !useFn ? [{ name: probePrefix, expr: `${resVar} ${space} ${chs}` }] : [];
-  const probeHead = probePrefix && !useFn ? `var(${probePrefix})` : `${resVar} ${space} ${chs}`;
+  const source = readbackSource(resVar, space);
+  const hostDecls = probePrefix && !useFn ? [{ name: probePrefix, expr: source }] : [];
+  const probeHead = hostDecls.length ? `var(${probePrefix})` : source;
   const ifDecls = [];
   const containerBlocks = [];
   const childTargets = targets ?? `${cls} > :not(${cls})`;

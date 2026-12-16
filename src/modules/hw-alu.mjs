@@ -20,7 +20,7 @@
 //     hwFitScreenPart(opts)          Upgraded .gamut-fit-screen: Chord-6 zero-packing GMA + embedded same-element --gamut-target (<= 0.95/255 all 2,855 gate + 5 targets, 6 @property, ~5.1 KB raw / ~844 B br11)
 //     hwScreenEdgePart(opts)         Upgraded .gamut-screen-edge: shares all 6 @property with hwFitScreenPart, 0 @container, 0 target matrices (~4.3 KB raw vs 10.6 KB!)
 //     hwTargetFitPart(opts)          9.6x-collapsed .gamut-target-fit (~730 B raw vs 7,038 B) via hwTargetDispatch
-//     hwMinde3dPart(opts)            Collapsed 3D OKLab MINDE solver: 3-vector Gram factoring + barriers (2.55-2.86x faster across Chrome/WebKit/Firefox, 81% fewer exp(), 78% fewer log()!)
+//     hwMinde3dPart(opts)            Weighted OKLab MINDE helper (three face evaluations via DAG)
 //     hwCiede2000FitPart(opts)       Collapsed 3D Minimum-CIEDE2000 GMA using 1-pass 3-wide vectorized exact polar gradient (eliminates 12x finite-diff evalEab, -22.8% raw bytes, 1.09-1.31x faster!)
 //     hwGamutCheckPart(opts)         Original Breakthrough: 0-calc() same-element 6-target perceptual in-gamut detector
 //     hwChromaBoostPart(opts)        Original Breakthrough: 0-calc() 1-hop wide-gamut perceptual chroma booster into --gamut-target
@@ -29,6 +29,9 @@
 import { compileFamilyClass, compilePartClass, compilePartFunction, selectIf } from './part-ir.mjs';
 import { ALPHA_SUPPORTS, ALPHA_NOT_FIREFOX_SUPPORTS, FIREFOX_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_FIREFOX_SUPPORTS, SEED, noneHueGuardCss } from './common.mjs';
 import { LINEAR_TO_XYZ, gamutSpace, gamutTransformDecls } from './active-set-gma.mjs';
+import { buildMinde3dDag } from './dag/minde-3d.mjs';
+import { scheduleDag } from './dag/schedule.mjs';
+import { lowerClass } from './dag/lower-class.mjs';
 import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from './cam16-fit-hw.mjs';
 import { labSpace } from './ciede2000-collapse.mjs';
 import { ALL_GMA_TARGETS, gamutTransformTemplates } from './direct-3d-gma.mjs';
@@ -711,11 +714,9 @@ const linStr = (row, v, p = 5) => `(${row.map((k, i) => `${fmtN(k, p)} * ${v[i]}
 //    Hardware-ALU OKLab CNL 3D MINDE Solver (.gamut-minde-3d / --gamut-minde-3d())
 //    - Typed keyword-union `@property --gamut--tgt` dispatches all 5 predefined RGB gamuts
 //      (`srgb | display-p3 | a98-rgb | rec2020 | prophoto-rgb`) on same-element or inherited (0 @container!).
-//    - Native `oklab(from ...)` evaluation with L shifted by `0.5 + 0.25*l` (HDR safe, 0 exp/log/pow/sqrt!)
-//      and `--gamut-wl`-weighted Law-of-Cosines projection `-(D.W0)/||D||^2` directly into space-invariant alpha.
-//    - 3-step Heavy-Ball CNL (`h0 = 0.04, fdH = 0.004, firstAlpha = 0.65, alphaMax = 2.0, beta = 0.35`):
-//      <= 0.95/255 across all 9 M3D_CASES (`--gamut-wl` 0.25..4), <= 0.0001 DeltaEOK from global 3D optimum on
-//      sRGB/P3/Rec2020/A98, beats constant-L across all 5 gamuts, exact identity & HDR black/white.
+//    - Each trial mixes 20% of its OKLab coordinates with 80% of the scaled negative target.
+//      The weighted projection uses a half difference between trials. The target cancels.
+//    - The default three steps use h0 = .04, fdH = .004, firstAlpha = .60 and beta = .25.
 // ---------------------------------------------------------------------------
 export function hwMinde3dSpec({
   prefix = '--gamut--hm-',
@@ -763,16 +764,17 @@ export function hwMinde3dSpec({
   const gt = loc('t', `var(${tgtProp})`);
 
   // Weighted OKLab residual templates (0 exp(), 0 log(), 0 pow(), 0 sqrt()!)
-  const tF = T('f', 'calc(.5 + .25*l) calc(.25*a) calc(.25*b)/1', true);
   const tNegW = T('ng', 'calc(1 - l) calc(-1*a) calc(-1*b)/1');
   const sqW = '(var(--gamut-wl,1)*(l - .5)*(l - .5) + a*a + b*b)';
   const tSqL = T('sl', `calc(${sqW}) none none/1`, true);
   const tSqA = T('sa', `none calc(${sqW}) none/1`, true);
   const tSqB = T('sb', `none none calc(${sqW})/1`, true);
-  const projCos = (Wp, negW0, nW, tpl) => oklab(mix(mix(nW, oklab(Wp, tSqA)), oklab(mix(Wp, negW0), tSqB)), tpl);
-
-  // Law-of-Cosines projection: u = .5 + (l - a) / max(1e-12, 8*b) === -((Wp - W0) . W0) / ||Wp - W0||^2
-  const uExpr = '(.5 + (l - a)/max(1e-12,8*b))';
+  // A direct chord needs no residual on either endpoint. Mixing the
+  // endpoints halves their difference, so use 2*(.2/.5)^2 in the
+  // denominator when the two squared residuals have scale .2.
+  const projCos = (p, negE, nW, tpl) =>
+    oklab(mix(mix(nW, oklab(evalW(p), tSqA)), oklab(mix(p, negE), tSqB)), tpl);
+  const uExpr = '(.5 + (l - a)/max(1e-12,.32*b))';
   const tUd0 = T('u0', `none none none/calc(.5 + ${fmtN(firstAlpha, 4)}*clamp(-.5,${fmtN(h0, 4)}*${uExpr},.5))`, true);
   const tUd1 = T('u1', `none none none/calc(.5 + ${fmtN(secondAlpha, 4)}*clamp(-.5,${fmtN(fdH, 4)}*${uExpr},.5))`, true);
   const tUdF = T('uf', `none none none/calc(.5 + clamp(-.5,${fmtN(fdH, 4)}*${uExpr},.5))`, true);
@@ -801,8 +803,8 @@ export function hwMinde3dSpec({
   const tUnshB = T('usb', 'clamp(0,8*r - 2,1) clamp(0,8*g - 2,1) clamp(0,8*b - 2,1)/1');
 
   const inC = loc('in', inExpr);
-  const nt = reg('nt', oklab(inC, 'calc(.5 - .25*l) calc(-.25*a) calc(-.25*b)/1'), true);
-  const evalW = (eExpr) => mix(oklab(eExpr, tF), nt);
+  const nt = reg('nt', oklab(inC, 'calc(.625 - .25*l) calc(-.25*a) calc(-.25*b)/1'), true);
+  const evalW = (eExpr) => mix(`${eExpr} 20%`, nt);
 
   let curE = loc('e0', `color(from ${inC} ${gt} clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`);
   let prevE = null;
@@ -817,16 +819,16 @@ export function hwMinde3dSpec({
     const eB = `color(from ${curE} ${gt} ${isFirst ? tPr0B : tPrFB})`;
 
     const W0 = loc(`w${k}`, evalW(curE), true);
-    const negW0 = loc(`nw${k}`, oklab(W0, tNegW), true);
+    const negE = loc(`nw${k}`, oklab(curE, tNegW), true);
     const nW = loc(`wl${k}`, oklab(W0, tSqL), true);
 
-    const WR = loc(`r${k}`, evalW(eR), true);
-    const WG = loc(`g${k}`, evalW(eG), true);
-    const WB = loc(`b${k}`, evalW(eB), true);
+    const trialR = loc(`r${k}`, eR, true);
+    const trialG = loc(`g${k}`, eG, true);
+    const trialB = loc(`b${k}`, eB, true);
 
-    const dR = `color(from ${projCos(WR, negW0, nW, udTpl)} ${gt} alpha none none/1)`;
-    const dG = `color(from ${projCos(WG, negW0, nW, udTpl)} ${gt} none alpha none/1)`;
-    const dB = `color(from ${projCos(WB, negW0, nW, udTpl)} ${gt} none none alpha/1)`;
+    const dR = `color(from ${projCos(trialR, negE, nW, udTpl)} ${gt} alpha none none/1)`;
+    const dG = `color(from ${projCos(trialG, negE, nW, udTpl)} ${gt} none alpha none/1)`;
+    const dB = `color(from ${projCos(trialB, negE, nW, udTpl)} ${gt} none none alpha/1)`;
     const D = `color-mix(in ${gt},${dR},color-mix(in ${gt},${dG},${dB}))`;
 
     if (isFirst || isSecond) {
@@ -847,8 +849,8 @@ export function hwMinde3dSpec({
     }
     const eTry = reg(`t${k}`, tryExpr, true);
 
-    const WT = loc(`wt${k}`, evalW(eTry), true);
-    const alGateT = `color(from ${projCos(WT, negW0, nW, tAl)} ${gt} none none none/alpha)`;
+    const trialT = loc(`wt${k}`, eTry, true);
+    const alGateT = `color(from ${projCos(trialT, negE, nW, tAl)} ${gt} none none none/alpha)`;
     const midDiff = `color-mix(in ${gt},${eTry},color(from ${curE} ${gt} ${tInv1}))`;
     const shifted = `color(from color-mix(in ${gt},color(from ${midDiff} ${gt} r g b/none),${alGateT}) ${gt} ${tShfB})`;
     const nextEExpr = `color(from color-mix(in ${gt},color(from ${curE} ${gt} ${tQtr}),${shifted}) ${gt} ${tUnshB})`;
@@ -887,25 +889,17 @@ export function hwSharedActiveSetDecls(sharedPrefix = '--gamut--as-') {
 export function hwMinde3dPart({
   cls = 'minde-3d',
   prefix = '--gamut--hm-',
-  steps = 3,
-  inExpr = 'var(--gamut-in)',
-  withNoneHueGuard = false,
 } = {}) {
-  const built = hwMinde3dSpec({
+  const dag = buildMinde3dDag();
+  const sched = scheduleDag(dag, { strictIntervals: true, strictSymbolic: false, maxBarriers: 10 });
+  const { css } = lowerClass(dag, sched, {
+    selector: `.${cls}`,
     prefix,
-    steps,
-    inExpr: withNoneHueGuard ? 'var(--gamut--hm-src)' : inExpr,
-  });
-  const classCss = compilePartClass({
-    name: cls,
     publicRegisters: [{ name: '--gamut-out', syntax: '<color>', inherits: true, initial: 'transparent' }],
-    registers: built.registers,
-    steps: built.steps,
-    outExpr: built.outExpr,
-    containers: [],
+    extraRegisters: [{ name: GMA_TARGET_PROP, syntax: GMA_TARGET_ENUM, inherits: false, initial: 'srgb' }],
+    extraRules: [`.${cls} { ${GMA_TARGET_PROP}: var(--gamut-target); }`],
   });
-  if (!withNoneHueGuard) return classCss;
-  return `${noneHueGuardCss(`.${cls}`, { prop: '--gamut--hm-src', src: inExpr, prefix: '--gamut--hmq-' })}\n${classCss}`;
+  return css.replaceAll('var(--gamut-target, srgb)', `var(${GMA_TARGET_PROP})`);
 }
 
 // ---------------------------------------------------------------------------

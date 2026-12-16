@@ -332,17 +332,42 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (eng)
   const bad = [];
   try {
     await page.setContent(html, { waitUntil: 'load', timeout: 120000 });
-    await page.evaluate(async () => {
+    const frames = await page.evaluate(async () => {
       await Promise.all([...document.images].map((im) => im.decode().catch(() => {})));
       await Promise.all([...document.querySelectorAll('video')].map((v) =>
         v.readyState >= 2 || new Promise((res) => { v.onloadeddata = res; v.onerror = res; })
       ));
-      await Promise.all([...document.querySelectorAll('video')].map((v) => new Promise((res) => {
+      return Promise.all([...document.querySelectorAll('video')].map(async (v) => {
         v.pause();
-        if (Math.abs(v.currentTime - 0.25) < 0.01 && !v.seeking) return res();
-        v.addEventListener('seeked', res, { once: true });
-        v.currentTime = 0.25;
-      })));
+        const target = 0.25, timestamps = [];
+        // The preloaded frame may still have a presentation callback
+        // pending when the seek starts. Frame 15 in this WebM has PTS .250.
+        const shown = new Promise(resolve => {
+          if (!v.requestVideoFrameCallback) return resolve();
+          const presented = (_, { mediaTime }) => {
+            timestamps.push(mediaTime);
+            if (Math.abs(mediaTime - target) < .001) resolve();
+            else v.requestVideoFrameCallback(presented);
+          };
+          v.requestVideoFrameCallback(presented);
+        });
+        const sought = new Promise(resolve => v.addEventListener('seeked', resolve, { once: true }));
+        v.currentTime = target;
+        await sought;
+        await Promise.race([shown, new Promise(r => setTimeout(r, 1000))]);
+        return timestamps;
+      }));
+    });
+    if (name === 'Chrome' && frames.some(ts => !(Math.abs(ts.at(-1) - .25) < .001)))
+      bad.push('video timestamps ' + JSON.stringify(frames));
+    // A presentation callback timestamps the decoder's frame, not the painted
+    // composite. Chrome captured a mix of old and new tiles even with all 21
+    // callbacks at .250. Attach the paused layers together after every seek.
+    if (name === 'Chrome') await page.evaluate(async () => {
+      const tiles = document.querySelectorAll('.vtile');
+      for (const tile of tiles) tile.style.display = 'none';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      for (const tile of tiles) tile.style.removeProperty('display');
     });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -513,7 +538,7 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (eng)
 
     return {
       bad: bad.length > 0,
-      line: `${bad.length ? 'FAIL' : 'PASS'} ${name}: ag(dom=${agDom.minCr}:1,img=${agImg.minCr}:1,cliff=${agCliffMinCr.toFixed(2)}:1) cg(min=${cgImg.minCr}:1,tint=${cgRedTint}/${cgGreenTint}/${cgBlueTint}) lm(${lmBrad.worst},${lmProt.worst},d=${dpProt.worst}) agx(${ax25.worst},${ax15.worst},rG=${agxRedG}) fm(${fm15.worst},${fm10.worst}) zb(${zb1.worst},${zb2.worst},m=${zbMidErr}) sp(${sp1.worst},${sp05.worst}) oog(${oog1.worst},${oog2.worst},in=${oogInErr}) ire(${ire1.worst}) split(${spl50Err}/${spl25RawErr}/${spl25IreErr}) vid(sp=${vidSpMax},ire=${vidIreBad}/${vidIreN},ag=${vidAgMinCr.toFixed(1)}:1) [svg=${meta.svgs},canvas=${meta.canvases},anim=${meta.anims},font=${meta.fonts}]${bad.length ? `\n  ${bad.join('\n  ')}` : ''}`,
+      line: `${bad.length ? 'FAIL' : 'PASS'} ${name}: ag(dom=${agDom.minCr}:1,img=${agImg.minCr}:1,cliff=${agCliffMinCr.toFixed(2)}:1) cg(min=${cgImg.minCr}:1,tint=${cgRedTint}/${cgGreenTint}/${cgBlueTint}) lm(${lmBrad.worst},${lmProt.worst},d=${dpProt.worst}) agx(${ax25.worst},${ax15.worst},rG=${agxRedG}) fm(${fm15.worst},${fm10.worst}) zb(${zb1.worst},${zb2.worst},m=${zbMidErr}) sp(${sp1.worst},${sp05.worst}) oog(${oog1.worst},${oog2.worst},in=${oogInErr}) ire(${ire1.worst}) split(${spl50Err}/${spl25RawErr}/${spl25IreErr}) vid(pts=${JSON.stringify(frames)},sp=${vidSpMax},ire=${vidIreBad}/${vidIreN},ag=${vidAgMinCr.toFixed(1)}:1) [svg=${meta.svgs},canvas=${meta.canvases},anim=${meta.anims},font=${meta.fonts}]${bad.length ? `\n  ${bad.join('\n  ')}` : ''}`,
     };
   } finally {
     await browser.close();

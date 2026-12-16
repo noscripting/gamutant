@@ -8,7 +8,7 @@ import {
   sanitize,
   serializeAlpha,
   serializeChannel,
-} from './v05-color-twin.mjs';
+} from './v11-color-twin.mjs';
 
 const NAMED_COLORS = {
   black: [0, 0, 0, 1], white: [1, 1, 1, 1], red: [1, 0, 0, 1], lime: [0, 1, 0, 1], blue: [0, 0, 1, 1],

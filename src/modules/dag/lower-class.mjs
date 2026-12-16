@@ -12,7 +12,7 @@ import { FUNC_SPACES, fmtDagNum } from './ir.mjs';
 import { childIds, usesRelativeChannel } from './schedule.mjs';
 import {
   ALPHA_NOT_FIREFOX_SUPPORTS, ALPHA_SUPPORTS, COLOR_MIX_3_SUPPORTS,
-  FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_NATIVE_ALPHA_SUPPORTS, APPLE_SYSTEM_FONT, restoreMissingHue,
+  FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_NATIVE_ALPHA_SUPPORTS, APPLE_SYSTEM_FONT,
   NOT_COLOR_MIX_3_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS,
 } from '../common.mjs';
 
@@ -61,16 +61,55 @@ export function emitNumExpr(dag, id, refOf, { topChannel = false } = {}) {
       let inner;
       if (n.name === 'neg') inner = `-1 * ${wrapFactor(dag, a[0], refOf)}`;
       else if (n.name === 'add') {
-        inner = a.map((x, i) => {
+        // Flatten direct child add nodes to eliminate redundant calc() AST parens (WebKit +105% on extra parens).
+        const flat = [];
+        const pushAdd = (x) => {
           const xn = dag.nodes[x];
-          if (i > 0 && xn.op === 'op' && xn.name === 'neg') return ` - ${wrapFactor(dag, xn.args[0], refOf)}`;
-          if (i > 0 && xn.op === 'num' && xn.val < 0) return ` - ${fmtDagNum(-xn.val, xn.type.minSf)}`;
+          if (!refOf(x) && xn.op === 'op' && xn.name === 'add') {
+            for (const c of xn.args) pushAdd(c);
+          } else flat.push(x);
+        };
+        for (const x of a) pushAdd(x);
+        // Collapse Euclidean sums of 2-3 squares `u^2 + v^2 (+ w^2)` into `pow(hypot(u, v[, w]), 2)`
+        // (Dynamo measured 23-35% fewer instructions in Chrome/WebKit/Firefox vs sum of products).
+        if (flat.length >= 2 && flat.length <= 3) {
+          const bases = flat.map((x) => squareBaseId(dag, x, refOf));
+          if (bases.every((b) => b !== null) && (flat.length === 3 || bases.some((b) => isCompoundNum(dag, b, refOf)))) {
+            return `pow(hypot(${bases.map((b) => emitNumExpr(dag, b, refOf)).join(', ')}), 2)`;
+          }
+        }
+        // Keep positive terms first so `add(neg(x), y)` emits `y - x` instead of `-1 * x + y`
+        // (Dynamo measured 26-37% fewer instructions in Chrome/WebKit and 13% in Firefox).
+        if (flat.length > 1 && isNegTerm(dag, flat[0], refOf)) {
+          const posIdx = flat.findIndex((x) => !isNegTerm(dag, x, refOf));
+          if (posIdx > 0) flat.unshift(...flat.splice(posIdx, 1));
+        }
+        inner = flat.map((x, i) => {
+          const xn = dag.nodes[x];
+          if (i > 0 && !refOf(x)) {
+            if (xn.op === 'op' && xn.name === 'neg') return ` - ${wrapFactor(dag, xn.args[0], refOf)}`;
+            if (xn.op === 'num' && xn.val < 0) return ` - ${fmtDagNum(-xn.val, xn.type.minSf)}`;
+            if (xn.op === 'op' && xn.name === 'mul' && xn.args.length >= 2 && !refOf(xn.args[0])) {
+              const c0 = dag.nodes[xn.args[0]];
+              if (c0.op === 'num' && c0.val < 0) {
+                const rest = emitMulFactors(dag, xn.args.slice(1), refOf);
+                return c0.val === -1 ? ` - ${rest}` : ` - ${fmtDagNum(-c0.val, c0.type.minSf)} * ${rest}`;
+              }
+            }
+          }
           return (i > 0 ? ' + ' : '') + emitNumExpr(dag, x, refOf);
         }).join('');
       } else if (n.name === 'sub') {
         inner = `${emitNumExpr(dag, a[0], refOf)} - ${wrapSubRhs(dag, a[1], refOf)}`;
       } else if (n.name === 'mul') {
-        inner = a.map((x) => wrapFactor(dag, x, refOf)).join(' * ');
+        // Collapse repeated compound factors `E * E` -> `pow(E, 2)` (Dynamo: 30-36% faster across all 3 engines).
+        if (a.length === 2 && a[0] === a[1] && isCompoundNum(dag, a[0], refOf)) {
+          return `pow(${emitNumExpr(dag, a[0], refOf)}, 2)`;
+        }
+        if (a.length === 3 && a[0] === a[1] && a[1] === a[2] && isCompoundNum(dag, a[0], refOf)) {
+          return `pow(${emitNumExpr(dag, a[0], refOf)}, 3)`;
+        }
+        inner = emitMulFactors(dag, a, refOf);
       } else if (n.name === 'div') {
         inner = `${wrapFactor(dag, a[0], refOf)} / ${wrapDivRhs(dag, a[1], refOf)}`;
       } else {
@@ -97,15 +136,67 @@ export function emitNumExpr(dag, id, refOf, { topChannel = false } = {}) {
   }
 }
 
+function isCompoundNum(dag, id, refOf) {
+  if (refOf(id)) return false;
+  return dag.nodes[id].op === 'op';
+}
+function isNegTerm(dag, id, refOf) {
+  if (refOf(id)) return false;
+  const n = dag.nodes[id];
+  if (n.op === 'op' && n.name === 'neg') return true;
+  if (n.op === 'op' && n.name === 'mul' && n.args.length >= 2 && !refOf(n.args[0])) {
+    const c0 = dag.nodes[n.args[0]];
+    if (c0.op === 'num' && c0.val === -1) return true;
+  }
+  return false;
+}
+function squareBaseId(dag, id, refOf) {
+  if (refOf(id)) return null;
+  const n = dag.nodes[id];
+  if (n.op === 'op' && n.name === 'mul' && n.args.length === 2 && n.args[0] === n.args[1]) return n.args[0];
+  if (n.op === 'op' && n.name === 'pow' && n.args.length === 2 && !refOf(n.args[1])) {
+    const p = dag.nodes[n.args[1]];
+    if (p.op === 'num' && p.val === 2) return n.args[0];
+  }
+  return null;
+}
+function emitMulFactors(dag, args, refOf) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    let run = 1;
+    while (i + run < args.length && args[i + run] === args[i] && isCompoundNum(dag, args[i], refOf)) run++;
+    if (run >= 2) {
+      out.push(`pow(${emitNumExpr(dag, args[i], refOf)}, ${run})`);
+      i += run - 1;
+    } else {
+      out.push(wrapFactor(dag, args[i], refOf));
+    }
+  }
+  return out.join(' * ');
+}
+
 function isAddSub(dag, id, refOf) {
   if (refOf(id)) return false;
   const n = dag.nodes[id];
-  return n.op === 'op' && (n.name === 'add' || n.name === 'sub');
+  if (n.op !== 'op') return false;
+  if (n.name === 'sub') return true;
+  if (n.name === 'add') {
+    if (n.args.length >= 2 && n.args.length <= 3) {
+      const bases = n.args.map((x) => squareBaseId(dag, x, refOf));
+      if (bases.every((b) => b !== null) && (n.args.length === 3 || bases.some((b) => isCompoundNum(dag, b, refOf)))) return false;
+    }
+    return true;
+  }
+  return false;
 }
 function isMulDiv(dag, id, refOf) {
   if (refOf(id)) return false;
   const n = dag.nodes[id];
-  return n.op === 'op' && (n.name === 'mul' || n.name === 'div' || n.name === 'neg');
+  if (n.op !== 'op') return false;
+  if (n.name === 'mul' && ((n.args.length === 2 && n.args[0] === n.args[1]) || (n.args.length === 3 && n.args[0] === n.args[1] && n.args[1] === n.args[2])) && isCompoundNum(dag, n.args[0], refOf)) {
+    return false;
+  }
+  return n.name === 'mul' || n.name === 'div' || n.name === 'neg';
 }
 function wrapFactor(dag, id, refOf) {
   const s = emitNumExpr(dag, id, refOf);
@@ -120,12 +211,12 @@ function wrapDivRhs(dag, id, refOf) {
   return isAddSub(dag, id, refOf) || isMulDiv(dag, id, refOf) ? `(${s})` : s;
 }
 
-export function emitColorOrAny(dag, id, refOf, { topExpr = false, opaqueBarriers = null, relMacros = null, relCounts = null } = {}) {
+export function emitColorOrAny(dag, id, refOf, { topExpr = false, opaqueBarriers = null, relMacros = null, relCounts = null, tupleAlpha = false } = {}) {
   const ref = refOf(id);
   if (ref) return ref;
   const n = dag.nodes[id];
   if (n.type.kind === 'num') return emitNumExpr(dag, id, refOf, { topChannel: topExpr });
-  const subOpts = { opaqueBarriers, relMacros, relCounts };
+  const subOpts = { opaqueBarriers, relMacros, relCounts, tupleAlpha };
   switch (n.op) {
     case 'kw': return n.val;
     case 'input': {
@@ -159,17 +250,19 @@ export function emitColorOrAny(dag, id, refOf, { topExpr = false, opaqueBarriers
       }
       const sp = n.space === 'xyz-d65' ? 'xyz' : n.space;
       const isFunc = FUNC_SPACES.has(n.space);
-      const body = isFunc ? chs : `${sp} ${chs}`;
+      // LUT vertices share the entire transform, including the luma in alpha.
+      const body = (isFunc ? chs : `${sp} ${chs}`) + (tupleAlpha ? alPart : '');
+      const suffix = tupleAlpha ? '' : alPart;
       if (relCounts && body.length >= 24) {
         relCounts.set(body, (relCounts.get(body) ?? 0) + 1);
       }
       const macroVar = relMacros?.get(body);
       if (macroVar) {
-        return isFunc ? `${n.space}(from ${srcStr} var(${macroVar})${alPart})` : `color(from ${srcStr} var(${macroVar})${alPart})`;
+        return isFunc ? `${n.space}(from ${srcStr} var(${macroVar})${suffix})` : `color(from ${srcStr} var(${macroVar})${suffix})`;
       }
       return isFunc
-        ? `${n.space}(from ${srcStr} ${body}${alPart})`
-        : `color(from ${srcStr} ${body}${alPart})`;
+        ? `${n.space}(from ${srcStr} ${body}${suffix})`
+        : `color(from ${srcStr} ${body}${suffix})`;
     }
     case 'mix': {
       const sp = typeof n.space === 'number' ? emitColorOrAny(dag, n.space, refOf, subOpts) : (n.space === 'xyz-d65' ? 'xyz' : n.space);
@@ -227,21 +320,57 @@ export function emitColorOrAny(dag, id, refOf, { topExpr = false, opaqueBarriers
   }
 }
 
-// WebKit Q3 HDR-safe none-hue guard expression: zero-perturbation oklab-first gate (exact on chromatic colors and
-// hsl(none ...); falls through to oklch/lch none-hue hops only when oklab chroma <= 1e-6).
-const WEBKIT_NONE_HUE_HOP = (src) => {
-  const hop = `color-mix(in oklab, oklab(from oklch(from ${src} l c calc(h) / clamp(0, sign(c - .000001), 1)) l a b / alpha), oklab(from lch(from ${src} l min(c, 400) calc(h + .001)) l a b / .000001))`;
-  const gate = `oklab(from ${src} none none none / calc(1 - clamp(0, sign(hypot(a, b) - .000001), 1)))`;
-  return `color-mix(in oklab, oklab(from ${src} l a b / clamp(0, sign(hypot(a, b) - .000001), 1)), color-mix(in oklab, oklab(from ${hop} l a b / none) 100%, ${gate} 0%))`;
+// Inside the Q3 branch the source already reads as grey, so the hop needs no oklab chroma gate of its own: the
+// oklch reading where it has chroma, else the lch one. The source takes a fixed alpha of 2^-30 beside the hop's q3
+// (0 or 1), which selects the source at q3 = 0 and the hop at q3 = 1: one Q3 test, where `1 - q3` beside `q3` read
+// it twice. 1 + 2^-30 is 1 in float32, where WebKit mixes, so the chosen side comes out bit-exact (1e-6 moved it by
+// 8 ulp: 1e-4 of a hue degree at chroma .03, test/functions-check.mjs against the unguarded @function).
+// calc(h) is what turns a none hue into 0 (a bare h keeps it none); each reading greys the other space's none hue
+// (WebKit 27.2: oklch(.7 .15 none) and lch(50 30 none) both come out right only with both readings).
+// The small alpha is 2^-30, a power of two, so multiplying by it and dividing it back out is exact in float32 (1e-9
+// rounded twice, and cam16-fit moved 2.1e-4 near black). It is written 1 / max(2^30, a channel): WebKit prints a color
+// it has not resolved (one built from currentColor, in a registered property) with six decimals, where a plain 9.3e-10
+// is 0 and the mix of two zero alphas is black.
+const WEBKIT_TINY = (ch) => `calc(1 / max(1073741824, ${ch}))`;
+const WEBKIT_GREY_HOP = (src) =>
+  `color-mix(in oklab, oklch(from ${src} l c calc(h) / sign(c - .000001)), lch(from ${src} l c calc(h) / ${WEBKIT_TINY('l')}))`;
+// WebKit Q3 none-hue guard for a part that reads the input in oklab and sets its own alpha after: the source where
+// it converts with oklab chroma, else the grey hop, by the same fixed 2^-30 alpha beside the source's 0-or-1 chroma
+// gate. A chromatic source comes out exact; the alpha that comes out is not the source's.
+const WEBKIT_NONE_HUE_HOP = (src) =>
+  `color-mix(in oklab, oklab(from ${src} l a b / sign(hypot(a, b) - .000001)), oklab(from ${WEBKIT_GREY_HOP(src)} l a b / ${WEBKIT_TINY('l')}))`;
+// An in-gamut grey: r, g and b within 1e-5 of each other and r within [0, 1] to 1e-5. Read as an alpha, so the -1 of
+// sign() clamps to 0 there with no max(0, ...) of its own.
+const WEBKIT_IS_Q3 = 'sign(1e-5 - max(abs(r - g), abs(g - b), abs(r - .5) - .5))';
+// In xyz the color skips the trip through srgb-linear, which cost a near-black imaginary color the digits cam16-fit needs
+// (2.1e-4 from its @function). The Q3 test reads r, g and b, so its alpha hops into xyz: none stays none inside one space only.
+// The color comes with its alpha held to half and up, where no mix can lose its channels; this puts the alpha back.
+const WEBKIT_KEPT = (kept, sp) => `color(from ${kept} ${sp} ${sp.startsWith('xyz') ? 'x y z' : 'r g b'} / calc(2 * alpha - 1))`;
+// Comparing the input itself to a reconstruction misses unresolved color-mix()s.
+// Compare just the converted grey flag. WebKit can then skip both polar reads
+// for chromatic colors. Keep the input alpha separately for linear readers.
+export const hueFlag = src => `color(from ${src} srgb-linear 0 0 0 / ${WEBKIT_IS_Q3})`;
+export function repairGray(src, linear = false, flagVar = '--gamut--res') {
+  const hop = WEBKIT_GREY_HOP(src);
+  const gray = linear ? WEBKIT_KEPT(`color-mix(in srgb-linear, color(from ${hop} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha)))`, 'srgb-linear') : hop;
+  return `if(style(${flagVar}: color(srgb-linear 0 0 0)): ${gray}; else: ${src})`;
+}
+const WEBKIT_SAFE_GUARD = (src, q3Var, preserveAlpha, sp, raw = false) => {
+  const test = q3Var ? `var(${q3Var})` : WEBKIT_IS_Q3;
+  const hop = WEBKIT_GREY_HOP(src), xyz = sp.startsWith('xyz'), ch = xyz ? 'x y z' : 'r g b';
+  const q3 = xyz ? `color(from color(from ${src} srgb-linear none none none / ${test}) ${sp} none none none / alpha)` : `color(from ${src} ${sp} none none none / ${test})`;
+  const mix = `color-mix(in ${sp}, color(from ${src} ${sp} ${ch} / ${WEBKIT_TINY(ch[0])}), color-mix(in ${sp}, color(from ${hop} ${sp} ${ch} / none), ${q3}))`;
+  if (!preserveAlpha) return `color(from ${mix} ${sp} ${ch} / 1)`;
+  const kept = `color-mix(in ${sp}, color(from ${mix} ${sp} ${ch} / none), color(from ${src} ${sp} none none none / calc(.5 + .5 * alpha)))`;
+  return raw ? kept : WEBKIT_KEPT(kept, sp);
 };
-const WEBKIT_IS_Q3 = 'max(0, sign(1e-5 - max(max(r, g, b) - min(r, g, b), -1 * min(r, g, b), max(r, g, b) - 1)))';
-const WEBKIT_SAFE_GUARD = (src, q3Var, preserveAlpha) => {
-  const hop = WEBKIT_NONE_HUE_HOP(src);
-  const sp = preserveAlpha ? 'srgb-linear' : 'srgb';
-  const rgb = `color(from color-mix(in ${sp}, color(from ${src} ${sp} r g b / calc(1 - var(${q3Var}))), color-mix(in ${sp}, color(from ${hop} ${sp} r g b / none), color(from ${src} ${sp} none none none / var(${q3Var})))) ${sp} r g b / 1)`;
-  if (!preserveAlpha) return rgb;
-  return `color(from color-mix(in srgb-linear, color(from ${rgb} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear r g b / calc(2 * alpha - 1))`;
-};
+
+// A pre-parsed currentColor tree cannot query the class's registered
+// neutral flag. Use the original branch-free repair.
+export const inlineOpaqueHue = src =>
+  WEBKIT_SAFE_GUARD(src, null, false, 'srgb');
+export const inlineAlphaHue = src =>
+  WEBKIT_SAFE_GUARD(src, null, true, 'xyz-d65');
 
 function sortDecls(decls) {
   return [...decls].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -295,7 +424,8 @@ export function lowerClass(dag, sched, opts = {}) {
     varName.set(id, nm);
     isRegistered.add(id);
     const syn = n.type.kind === 'color' ? '<color>' : n.type.kind === 'num' ? '<number>' : '*';
-    const ini = (n.op === 'pin' && n.initial != null)
+    // readable-text reads only the channels of its background: transparent's are black's, and fit a bank slot
+    const ini = (n.op === 'pin' && n.initial != null && n.reason !== 'fl5-bg-black')
       ? String(n.initial)
       : (syn === '<color>' ? 'transparent' : syn === '<number>' ? '0' : 'initial');
     if (syn === '<color>' && ini !== 'transparent') opaqueBarriers.add(id);
@@ -380,7 +510,7 @@ export function lowerClass(dag, sched, opts = {}) {
         const hasHeavyMath = !isRelCh && n.type.kind === 'num' && (n.op === 'pow' || n.op === 'exp' || n.op === 'log' || /\b(?:pow|exp|log)\(/.test(probe));
         const refCost = prefix.length + 8;
         const minSavings = isRelCh ? 24 : 8;
-        if (hasHeavyMath || (fo >= 2 && (fo - 1) * probe.length > refCost * (fo + 1) + minSavings)) {
+        if (hasHeavyMath || (dag.sharePow && fo >= 3 && /^pow\(/.test(probe)) || (fo >= 2 && (fo - 1) * probe.length > refCost * (fo + 1) + minSavings)) {
           varName.set(id, allocCaName('h', probe, () => `${prefix}u${uIdx++}`));
           unregLocalNodes.push(id);
         }
@@ -396,7 +526,7 @@ export function lowerClass(dag, sched, opts = {}) {
   const firstSel = selector.split(',')[0].trim();
   const isSameElMod = (modSel) => !/[\s>]|:has\(/.test(modSel.trim().replace(/,\s*/g, ','));
   const relCounts = new Map();
-  const countOpts = { topExpr: true, opaqueBarriers, relCounts };
+  const countOpts = { topExpr: true, opaqueBarriers, relCounts, tupleAlpha: opts.tupleAlpha };
   for (const id of emitOrder) {
     const n = dag.nodes[id];
     const refOf = mkRef(id);
@@ -449,7 +579,7 @@ export function lowerClass(dag, sched, opts = {}) {
       baseDecls.push({ name: mName, expr: body });
     }
   }
-  const emitOpts = { topExpr: true, opaqueBarriers, relMacros };
+  const emitOpts = { topExpr: true, opaqueBarriers, relMacros, tupleAlpha: opts.tupleAlpha };
 
   const webkitDecls = [];
   const mediaBlocks = new Map(); // query -> decl[]
@@ -479,23 +609,51 @@ export function lowerClass(dag, sched, opts = {}) {
 
     if (n.op === 'guardNoneHue') {
       const srcExpr = emitColorOrAny(dag, n.src, refOf, emitOpts);
+      if (opts.sharedHue) {
+        regDecls.push({ name: '--gamut--res', syntax: '<color>', inherits: false, initial: 'transparent' });
+        baseDecls.push({ name: nm, expr: `var(${opts.sharedHue}, ${srcExpr})` });
+        continue; // The bundle emits the repair once for all its readers.
+      }
       baseDecls.push({ name: nm, expr: srcExpr });
       if (opts.hueRegister) {
         const { name, source } = opts.hueRegister;
+        regDecls.push({ name, syntax: '<color>', inherits: false, initial: 'transparent' });
         const guard = `${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT}`;
         const raw = `${prefix}raw`;
         const rules = supportsBlocks.get(guard) ?? [];
-        rules.push({ name, expr: source }, { name: raw, expr: srcExpr }, { name: nm, expr: restoreMissingHue(name, `var(${raw})`) });
+        const fixed = repairGray(`var(${raw})`, Boolean(n.preserveAlpha), name);
+        // Drop the powerless hue of an achromatic input before screen-edge reads it.
+        rules.push({ name, expr: hueFlag(source) }, { name: raw, expr: srcExpr },
+          { name: nm, expr: opts.hueRegister.normalizeLab ? `oklab(from ${fixed} l a b / 1)` : fixed });
         supportsBlocks.set(guard, rules);
+        continue; // This selector has the typed repair. Do not emit the older mix too.
       }
+      // A guard read twice or more is computed into a register in the WebKit block and read from it: unregistered, its
+      // text (four color functions and some 40 calc()s) was parsed once a read, in WebKit only (hdr-tone 1.76M to 3.79M
+      // instructions against 0.2.1, color-extract 1.47x, zcam 1.27x; scripts/insn-gate.mjs). Chrome and Firefox never set
+      // the register, so their sheets compute what they did.
+      // (not in a part whose readers want the engine's own floats: WebKit keeps a registered <color> as 32-bit floats)
+      // (nor in a part whose bundle lifts one guard shared by several parts and registers that one)
+      const viaRegister = !dag.exactFloats && !dag.sharedGuard && (sched.fanOut.get(id) ?? 0) >= 2;
+      // A register turns an input it can't read into its initial value, where the part has to stay invalid and leave the
+      // parent's color (SPEC FL5): the input is mixed back in at 0%, unless the part also reads it outside the guard.
+      const unread = !dag.nodes.some((m, i) => m.op !== 'guardNoneHue' && m.op !== 'input' && sched.fanOut.has(i) && childIds(m).includes(n.src));
+      const held = viaRegister && unread && n.preserveHdr && n.preserveAlpha;
+      const put = (expr, sp) => {
+        if (!viaRegister) { webkitDecls.push({ name: nm, expr }); return; }
+        const rn = `${nm}r`;
+        regDecls.push({ name: rn, syntax: '<color>', inherits: false, initial: 'transparent' });
+        webkitDecls.push({ name: rn, expr }, { name: nm, expr: !unread ? `var(${rn})`
+          : held ? WEBKIT_KEPT(`color-mix(in ${sp}, var(${rn}), ${srcExpr} 0%)`, sp) : `color-mix(in ${sp}, var(${rn}), ${srcExpr} 0%)` });
+      };
       if (!n.preserveHdr) {
-        webkitDecls.push({ name: nm, expr: WEBKIT_NONE_HUE_HOP(srcExpr) });
+        put(WEBKIT_NONE_HUE_HOP(srcExpr), 'oklab');
       } else {
         const q3Var = '--gamut--wq3';
         if (!webkitDecls.some((d) => d.name === q3Var)) {
           webkitDecls.push({ name: q3Var, expr: WEBKIT_IS_Q3 });
         }
-        webkitDecls.push({ name: nm, expr: WEBKIT_SAFE_GUARD(srcExpr, q3Var, n.preserveAlpha) });
+        put(WEBKIT_SAFE_GUARD(srcExpr, q3Var, n.preserveAlpha, n.space, held), n.space);
       }
     } else if (n.op === 'select' && n.branches.every((b) => b.cond.kind === 'media')) {
       baseDecls.push({ name: nm, expr: emitColorOrAny(dag, n.fallback, refOf, emitOpts) });
@@ -533,6 +691,63 @@ export function lowerClass(dag, sched, opts = {}) {
     }
   }
 
+  // A projection that leaves the input unchanged can reuse its first
+  // point before restoring alpha. Invalidate shared expressions as well.
+  // Selecting the output alone still computes every registered color.
+  // Engines without if() always evaluate the full search.
+  let outputRef = mkRef(-1);
+  if (dag.meta.projection) {
+    const { first, input, solution, shared } = dag.meta.projection;
+    // These three projections already share the exclusive --gamut-out bank.
+    // Only the if() block writes the shared first point, on every matching element.
+    const pass = '--gamut--gma-pass', run = prefix + 'run';
+    let point = varName.get(first.id);
+    const rules = supportsBlocks.get(IF_SUPPORTS) ?? [];
+    if (!point) {
+      const fNode = dag.nodes[first.id];
+      const fSrc = fNode.op === 'pin' ? fNode.src : first.id;
+      point = `${prefix}clip`;
+      regDecls.push({ name: point, syntax: '<color>', inherits: false, initial: 'transparent' });
+      rules.push({ name: point, expr: emitColorOrAny(dag, fSrc, outputRef, emitOpts) });
+    }
+    for (const node of shared) {
+      const decl = baseDecls.find(({ name }) => name === varName.get(node.id));
+      if (!decl) throw Error('Missing shared projection expression in ' + selector);
+      decl.expr = `var(${run}) ${decl.expr}`;
+    }
+    baseDecls.push({ name: run, expr: '' });
+    const target = emitColorOrAny(dag, input.id, outputRef, emitOpts);
+    rules.push({ name: run, expr: `if(style(${pass}): initial; else: )` },
+      { name: pass, expr: `if(style(${point}: ${target}): var(${point}); else: initial)` });
+    supportsBlocks.set(IF_SUPPORTS, rules);
+    const ref = outputRef, search = emitColorOrAny(dag, solution.id, ref, emitOpts);
+    outputRef = id => id === solution.id ? `var(${pass}, ${search})` : ref(id);
+  }
+
+  // Each stop may independently bypass the boundary and both trials.
+  // Guard all stored values, including the trial shared with easing.
+  const trialPass = new Map();
+  if (dag.meta.stops) {
+    const rules = supportsBlocks.get(IF_SUPPORTS) ?? [];
+    const stops = new Map();
+    for (const [k, { reference, test, src, held, pair, trial, fit }] of dag.meta.stops.entries()) {
+      const pass = prefix + 'pass' + k;
+      const expr = emitColorOrAny(dag, test.id, outputRef, emitOpts);
+      // With no if() support this private property has no writer at any depth.
+      rules.push({ name: pass, expr: `if(style(${varName.get(reference.id)}: ${expr}): var(${varName.get(src.id)}); else: initial)` });
+      for (const node of [held, pair]) {
+        const decl = baseDecls.find(({ name }) => name === varName.get(node.id));
+        if (!decl) throw Error('Missing gradient trial in ' + selector);
+        decl.expr = `var(${pass}, ${decl.expr})`;
+      }
+      trialPass.set(trial, pass);
+      stops.set(fit.id, `var(${pass}, ${emitColorOrAny(dag, fit.id, outputRef, emitOpts)})`);
+    }
+    supportsBlocks.set(IF_SUPPORTS, rules);
+    const ref = outputRef;
+    outputRef = id => stops.get(id) ?? ref(id);
+  }
+
   // Emit public outputs
   for (const [cond, decls] of styleContainerBlocks) {
     const block = `@container ${cond} { ${formatRule(selector, decls)} }`;
@@ -551,8 +766,9 @@ export function lowerClass(dag, sched, opts = {}) {
         + `@container style(${colVar}: ${outNode.matchColor}) { ${selector} > :not(${selector}) { ${outProp}: ${tExpr}; } }`,
       );
     } else {
-      const refOf = mkRef(-1);
-      baseDecls.push({ name: outProp, expr: emitColorOrAny(dag, outId, refOf, emitOpts) });
+      const expr = emitColorOrAny(dag, outId, outputRef, emitOpts);
+      const pass = trialPass.get(outProp);
+      baseDecls.push({ name: outProp, expr: pass ? `var(${pass}, ${expr})` : expr });
     }
   }
 
@@ -595,12 +811,12 @@ export function lowerClass(dag, sched, opts = {}) {
   }
 
   // WebKit Q3 guard block (0 us overhead in Chrome/Firefox); emitted before supportsBlocks
-  // so WebKit 27.2's `@supports (if) and (font: -apple-system-body)` restoreMissingHue wins over Q3 hop.
+  // so the WebKit 27.2 typed hue check can override the Q3 hop.
   if (webkitDecls.length) {
     chunks.push(`${NOT_ALPHA_SUPPORTS} {\n  ${formatRule(selector, webkitDecls)}\n}`);
   }
 
-  // @supports blocks (from supports-based select nodes & WebKit 27.2 hueRegister restoreMissingHue)
+  // @supports blocks from select nodes and the WebKit 27.2 hue check.
   for (const [at, decls] of supportsBlocks) {
     chunks.push(`${at} {\n  ${formatRule(selector, decls)}\n}`);
   }

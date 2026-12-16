@@ -309,9 +309,9 @@ export class Dag {
     });
   }
 
-  // 3. Relative-color channel keyword
+  // 3. Relative-color channel keyword. `c` is a chroma (lch, oklch), which CSS clamps at 0.
   ch(name) {
-    const r = name === 'alpha' ? iv(0, 1) : ivUnk();
+    const r = name === 'alpha' ? iv(0, 1) : name === 'c' ? iv(0, Infinity) : ivUnk();
     return this._add(`ch:${name}`, {
       op: 'ch',
       name,
@@ -621,24 +621,27 @@ export class Dag {
 
   // ---- First-Class Engine-Law Primitives ----
 
-  pin(nodeRef, { name = null, pin = true, noBarrier = false, initial = null, reason = '' } = {}) {
+  pin(nodeRef, { name = null, pin = true, noBarrier = false, initial = null, optional = false, allowMissingAlpha = false, reason = '' } = {}) {
     const srcId = this._id(nodeRef);
     const src = this.nodes[srcId];
     const nb = noBarrier || src.type.noBarrier;
     if (pin && nb && src.type.kind === 'color') {
       throw new Error(`Dag.pin(${name ?? srcId}): cannot pin a <color> barrier on an f64-locked node (${reason})`);
     }
-    if (pin && src.type.kind === 'color' && src.type.alpha === 'missing') {
+    if (pin && !allowMissingAlpha && src.type.kind === 'color' && src.type.alpha === 'missing') {
       throw new Error(`Dag.pin(${name ?? srcId}): cannot pin a <color> barrier with missing (/ none) alpha — wrap with opaqueWrap() first (${reason})`);
     }
-    return this._add(`pin:${srcId}:${name ?? ''}:${pin}:${nb}:${initial ?? ''}`, {
+    // An absent input can make an opaque expression compute to its
+    // transparent initial value. Mixes downstream must keep explicit / 1.
+    const alpha = optional && src.type.kind === 'color' ? 'unknown' : src.type.alpha;
+    return this._add(`pin:${srcId}:${name ?? ''}:${pin}:${nb}:${initial ?? ''}:${optional}`, {
       op: 'pin',
       src: srcId,
       name,
       pin,
       initial,
       reason,
-      type: Object.freeze({ ...src.type, noBarrier: nb }),
+      type: Object.freeze({ ...src.type, alpha, noBarrier: nb }),
     });
   }
 
@@ -648,25 +651,32 @@ export class Dag {
     return this.pin(nodeRef, { pin: false, noBarrier: true, reason });
   }
 
-  guardNoneHue(srcRef, { preserveAlpha = true, preserveHdr = true } = {}) {
+  // `space` is where WebKit's guard carries the color: the one the part reads it in, so the guard changes no digit of it.
+  guardNoneHue(srcRef, { preserveAlpha = true, preserveHdr = true, space = preserveAlpha ? 'srgb-linear' : 'srgb' } = {}) {
     const src = this._id(srcRef);
     const n = this.nodes[src];
     if (n.type.noneSafe) return this._refs[src];
-    return this._add(`guardNoneHue:${src}:${preserveAlpha}:${preserveHdr}`, {
+    return this._add(`guardNoneHue:${src}:${preserveAlpha}:${preserveHdr}:${space}`, {
       op: 'guardNoneHue',
       src,
       preserveAlpha,
       preserveHdr,
+      space,
       type: Object.freeze({ ...n.type, noneSafe: true }),
     });
   }
 
-  keepAlpha(rgbRef, alphaSrcRef, { space = 'srgb-linear' } = {}) {
+  keepAlpha(rgbRef, alphaSrcRef, { space = 'srgb-linear', floor = 0.5 } = {}) {
     const chs = isRef(space) ? ['r', 'g', 'b'] : (SPACE_CHANNELS[space] ?? ['r', 'g', 'b']);
     const rgbMissing = this.rel(rgbRef, space, chs, null);
-    const alphaCarry = this.rel(alphaSrcRef, space, [null, null, null], this.add(0.5, this.mul(0.5, 'alpha')));
+    // A nonzero floor keeps hidden RGB alive through a zero-alpha mix
+    // in Chrome. A smaller floor reduces the effect of alpha rounding
+    // in Firefox. Keep the exact multiply for the usual half-range.
+    const alphaCarry = this.rel(alphaSrcRef, space, [null, null, null], this.add(floor, this.mul(1 - floor, 'alpha')));
     const mixed = this.mix(space, rgbMissing, alphaCarry);
-    return this.rel(mixed, space, chs, this.sub(this.mul(2, 'alpha'), 1));
+    const restored = floor === 0.5 ? this.sub(this.mul(2, 'alpha'), 1)
+      : this.clamp(0, this.div(this.sub('alpha', floor), 1 - floor), 1);
+    return this.rel(mixed, space, chs, restored);
   }
 
   mat3(srcRef, M, { space = 'xyz-d65', alpha = 1, minSf = 6 } = {}) {

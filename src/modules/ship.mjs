@@ -2,14 +2,15 @@
 // prefixing, same-element dominance leak resets, @layer animation shielding, AST optimization,
 // register linking, Huffman-locality private-name compaction, and @layer gamutant wrapping.
 import { createRequire } from 'node:module';
-import { optimizeAstAndHops } from '../vendor/v01-ast-hop-opt.mjs';
-import { superoptimizeColors } from '../vendor/v03-twin-superopt.mjs';
+import { optimizeAstAndHops } from '../vendor/v03-ast-hop-opt.mjs';
+import { superoptimizeColors } from '../vendor/v07-twin-superopt.mjs';
 import { layerImportantAnim } from '../lib/layer-anim.mjs';
 import { linkSheet } from './css-linker.mjs';
 import {
   colocateFitGradient, inlineSingleUse, inlineSingleUseFn, colocateShared,
   mergeReadbackContainers, coalesceSupports, mergeSameSelectorRules, pruneDeadPrivates, pruneDeadFunctions,
-  hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, wrapInLayer, canonicalizeAtRules,
+  hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, startNamesAt, wrapInLayer, canonicalizeAtRules,
+  channelKeywordFirst,
 } from './build-passes.mjs';
 
 const req = createRequire(import.meta.url);
@@ -136,12 +137,16 @@ export function shipFunctions(fnCss, { plain = false, hintMap = null, classProps
     pruneDeadFunctions(root);
     inlineSingleUseFn(root);
     minifyAst(root);
-    const optCss = superoptimizeColors(optimizeAstAndHops(root.toString(), { registered: bodyRegs }).css).css;
+    // Disable cross-function Brotli CSE here: zero-arg helpers capture `--_u*` as free variables and block `functions.mjs` inlining/factoring.
+    const optCss = superoptimizeColors(optimizeAstAndHops(root.toString(), { registered: bodyRegs }).css, { brotliCse: false }).css;
     const optRoot = postcss.parse(optCss);
     pruneDeadFunctions(optRoot);
     inlineSingleUseFn(optRoot);
     compactFnLocals(optRoot, { localPrefix: '--', samePrefix: classProps ? '--gamut---_' : null, hintMap, classProps });
     minifyAst(optRoot);
+    // the class sheet's last pass too: it reorders sums, so without it a function rounds its sums in another order than
+    // its class (cam16-fit's 4.9e-3 apart in Chrome)
+    channelKeywordFirst(optRoot);
     // Safe opaque /1 omission on absolute colors inside @function bodies only (smaller raw & br11 on fn.css).
     optRoot.walkDecls((d) => {
       if (d.value.includes('/1)')) {
@@ -157,7 +162,25 @@ export function shipFunctions(fnCss, { plain = false, hintMap = null, classProps
   return root.toString().replace(/\n\s*\n/g, '\n').trim();
 }
 
-export function shipSheet(css, { plain = false, classPrefix, final = {}, defaultLink, fnCss = '', outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', banner = ALL_BANNER, alphabet = null, exclusiveGroupsFor }) {
+// Where if() is missing (Firefox 162), .palette-step's step is var(--gamut-step, <sibling-index() position>). A set
+// --gamut-tone makes that step unused, but the engine still evaluates sibling-index() for it, and an element whose
+// style reads its position shares its style with no sibling (lab/sharing/carriers.mjs: 125 µs a sibling against 5).
+// The tone stands in for the unused step, so the position is only read when neither is set. Done on the final text:
+// the pooled names are numbered from the text before it, and the two-endpoint range rule keeps its own step.
+const SIBLING_STEP = /var\(--gamut-step,\s*(calc\(\(sibling-index\(\) - 1\)\s*\/\s*max\(1,\s*sibling-count\(\) - 1\)\))\)/;
+export function gateSiblingIndexOnTone(css) {
+  if (!SIBLING_STEP.test(css)) return css;
+  const root = postcss.parse(css);
+  root.walkDecls((decl) => {
+    if (!SIBLING_STEP.test(decl.value)) return;
+    for (let p = decl.parent; p; p = p.parent) if (p.type === 'atrule' && p.name === 'container' && /^\s*style\(--gamut-palette-from\)/.test(p.params)) return;
+    // the space is worth 82 B of Brotli on dist/all.css (40,669 against 40,751; without calc() 40,699)
+    decl.value = decl.value.replace(SIBLING_STEP, 'var(--gamut-step,var(--gamut-tone, $1))');
+  });
+  return root.toString();
+}
+
+export function shipSheet(css, { plain = false, classPrefix, final = {}, defaultLink, fnCss = '', outPrefix = '--gamut--', pin = null, poolPrefix = '--gamut--g', banner = ALL_BANNER, alphabet = null, firstName = 0, prioritySelector, exclusiveGroupsFor }) {
   let root = postcss.parse(css);
   root.walkRules((rule) => {
     if (rule.selector !== '.palette-step' || !rule.nodes.some((d) => d.prop?.startsWith('--gamut--mt-') || d.prop === '--gamut--rel')) return;
@@ -188,6 +211,7 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
     minifyAst(root);
     coalesceSupports(root);
     mergeSameSelectorRules(root);
+    channelKeywordFirst(root);
   }
   root.prepend(postcss.atRule({ name: 'layer', params: 'gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4' }));
   if (!plain) {
@@ -212,7 +236,10 @@ export function shipSheet(css, { plain = false, classPrefix, final = {}, default
       if (fin.startsWith('--gamut--')) hintMap.set(orig, fin.slice('--gamut--'.length));
     }
   }
-  const layeredCss = wrapInLayer(classCss, 'gamutant', postcss, { exclusiveGroups: exclusiveGroupsFor(classCss) });
+  classCss = gateSiblingIndexOnTone(classCss);
+  // Last: the layer sorts a rule's declarations by name.
+  let layeredCss = wrapInLayer(classCss, 'gamutant', postcss, { exclusiveGroups: exclusiveGroupsFor(classCss) });
+  if (firstName || prioritySelector) layeredCss = startNamesAt(layeredCss, firstName, { prefix: outPrefix, alphabet, pin, prioritySelector });
   const classProps = new Set([...classCss.matchAll(/@property\s+(--[\w-]+)/g)].map((m) => m[1]));
   const bodyRegs = new Set([...bodyCss.matchAll(/@property\s+(--[\w-]+)/g)].map((m) => m[1]));
   const bodyFns = new Set([...bodyCss.matchAll(/@function\s+(--gamut--[\w-]+)\s*\(/g)].map((m) => m[1]));

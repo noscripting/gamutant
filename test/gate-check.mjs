@@ -17,6 +17,7 @@
 // Usage: node test/gate-check.mjs <candidate.css> [--quick] [--engine chrome|webkit|firefox|all] [--no-time] [--oracle edge|css|chroma|raytrace|seeker] [--tol n] [--class modifier]
 //   exit 0 and a last line PASS when every element in every engine run is within 1/255; else FAIL and the worst cases.
 // Optional precision-only batching: GATE_BATCH=1 GATE_RSS_MIB=512 GATE_REPORT=memory.json (RSS requires Chrome).
+import { checkScores } from './vendor/v01-oracle.mjs';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,7 @@ const engineArg = args.includes('--engine') ? args[args.indexOf('--engine') + 1]
 const oracle = args.includes('--oracle') ? args[args.indexOf('--oracle') + 1] : 'edge';
 // the tolerance in 8-bit steps: 1 by default, 2 against Color.js's css method (its own search stops at 0.0001 and lands
 // up to 1 off the exact spec point, so two answers each within 1 of it can be 2 apart)
+const scores = checkScores(import.meta.url, 'Gamut fit-screen vs ' + oracle);
 const tol = args.includes('--tol') ? +args[args.indexOf('--tol') + 1] : oracle === 'css' ? 2 : 1;
 if (!(tol > 0)) { console.log(`FAIL --tol ${args[args.indexOf('--tol') + 1]}: not a number above 0`); process.exit(1); }
 const { edgeSeeker } = oracle === 'seeker' ? await import('./ref/edge-seeker.mjs') : {};
@@ -142,6 +144,7 @@ for (const e of engines) {
       : f255(c.g, toLch(sp(c.g), boundary(sp(c.g), c.lch))), o = toOklch(got[i]);
     const have = o ? raw255(c.g, o) : null, off = have ? Math.max(...have.map((v, k) => Math.abs(v - want[k]))) : 255;
     if (off > tol) bad.push({ off, c, got: got[i], have, want }); });
+  scores.add(name, b.version(), cases.length - bad.length, cases.length);
   bad.sort((a, b) => b.off - a.off);
   console.log(`${name} precision (${oracle}): ${cases.length - bad.length} of ${cases.length} within ${tol}/255 of the answer${bad.length ? ` (${bad.filter((x) => x.c.g === 'srgb').length} sRGB, ${bad.filter((x) => x.c.g !== 'srgb').length} P3 off)` : ''}`);
   for (const x of bad.slice(0, 6)) console.log(`  ${x.c.g} ${x.c.input}: got ${x.got} = [${x.have.map((v) => v.toFixed(2))}], want [${x.want.map((v) => v.toFixed(2))}] (off ${x.off.toFixed(2)}/255)`);
@@ -173,5 +176,6 @@ for (const e of engines) {
   }
   } finally { await b.close(); }
 }
+scores.print();
 console.log(ok ? 'PASS' : 'FAIL');
 process.exit(ok ? 0 : 1);

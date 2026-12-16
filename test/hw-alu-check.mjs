@@ -379,8 +379,12 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
       });
       return (ms * 1000) / 64;
     };
-    const tM3Hw = await benchM3(hwM3Css, 'minde-3d');
-    const tM3Base = await benchM3(baseM3, 'gamut-minde-3d');
+    // The median of three runs of each, taken in turn: one sample apiece failed the parity line once in a whole-suite
+    // run on a pause (Firefox 703 vs 281 us/el; 297 vs 266 alone). The 2x bar is unchanged.
+    const m3Hw = [], m3Base = [];
+    for (let run = 0; run < 3; run++) { m3Hw.push(await benchM3(hwM3Css, 'minde-3d')); m3Base.push(await benchM3(baseM3, 'gamut-minde-3d')); }
+    const median3 = (v) => [...v].sort((a, b) => a - b)[1];
+    const tM3Hw = median3(m3Hw), tM3Base = median3(m3Base);
     const baseM3IsHw = baseM3.length < 45000 && (baseM3.match(/exp\(/g) || []).length < 80;
     if (!baseM3IsHw && tM3Base / tM3Hw < 1.8) bad.push(`hwMinde3d speedup ${(tM3Base / tM3Hw).toFixed(2)}x < 1.8x`);
     if (baseM3IsHw && tM3Hw > tM3Base * 2.0) bad.push(`hwMinde3d parity ${tM3Hw.toFixed(1)} vs ${tM3Base.toFixed(1)} us/el`);

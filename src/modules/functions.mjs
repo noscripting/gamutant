@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 import { brotliCompressSync, constants as zlibConst } from 'node:zlib';
 import { evalPool as makeEvalPool } from '../lib/fold.mjs';
-import { optimizeAstAndHops } from '../vendor/v01-ast-hop-opt.mjs';
+import { optimizeAstAndHops } from '../vendor/v03-ast-hop-opt.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
 
@@ -1593,13 +1593,13 @@ export function fitFunctionSheet(css, limit) {
   let rules = functions.map(n => n.toString());
   const render = list => banner.toString() + '\n' + list.join('\n') + '\n';
   if (render(rules) !== css) return css;
-  for (const width of [8, 4]) {
+  for (const width of [8, 4, 8, 3]) {
     const pairs = [];
     for (let i = 0; i + 2 * width <= rules.length; i += width) {
       const bytes = rules.slice(i, i + 2 * width).reduce((sum, rule) => sum + rule.length, 0);
       pairs.push({ i, bytes });
     }
-    for (const { i } of pairs.sort((a, b) => b.bytes - a.bytes).slice(0, 8)) {
+    for (const { i } of pairs.sort((a, b) => b.bytes - a.bytes).slice(0, 12)) {
       const trial = rules.toSpliced(i, 2 * width, ...rules.slice(i + width, i + 2 * width), ...rules.slice(i, i + width));
       const sheet = render(trial);
       const bytes = size(sheet);
@@ -2131,7 +2131,10 @@ function factorSharedKernels(root, { maxHelpers = 30, minSave = 300 } = {}) {
       const hazard = sheetHasBlinkHazard(root);
       const nextB = hazard ? Infinity : quickBrotliProxy(root, 7);
       const delta = nextB - curB;
-      if (!hazard && (delta <= -3 || (delta <= 25 && cand.netSave >= 1500))) {
+      // Text a helper saves is parsed on every call, so a large one may cost a few compressed bytes: one for each 50
+      // characters it saves (hdr-tone's PQ pair is 3,676 characters for 26 B; written out, its function cost 1.40 of the
+      // class in Chrome, 0.93 shared).
+      if (!hazard && (delta <= -3 || (cand.netSave >= 1500 && delta <= Math.max(25, cand.netSave / 50)))) {
         curB = nextB;
         fkIdx++;
         picked = true;
@@ -2146,6 +2149,36 @@ function factorSharedKernels(root, { maxHelpers = 30, minSave = 300 } = {}) {
 }
 
 // ---- Main Entry Point (called from compactFnLocals in build-passes.mjs) ----
+
+// `if(a: X; b: X; else: color(from X srgb ...))` writes X three times, and Chrome reads the whole choice before it takes
+// one. The same choice of the channels alone, `color(from X if(a: srgb-linear r g b; ...; else: srgb ...))`, writes X
+// once, as the class does.
+function chooseChannelsNotColors(root) {
+  root.walkDecls((d) => {
+    for (let at = d.value.indexOf('if('); at >= 0; at = d.value.indexOf('if(', at + 1)) {
+      if (/[\w-]/.test(d.value[at - 1] ?? '')) continue;
+      const close = findClose(d.value, at + 2);
+      if (close < 0) continue;
+      const arms = splitTopLevel(d.value.slice(at + 3, close), ';').map((arm) => /^\s*(style\([^()]*\)|else):\s*([^]*?)\s*$/.exec(arm));
+      if (arms.length < 3 || arms.some((m) => !m) || arms.at(-1)[1] !== 'else') continue;
+      const same = arms[0][2], last = arms.at(-1)[2], head = `color(from ${same} `;
+      if (arms.slice(0, -1).some((m) => m[2] !== same) || !last.startsWith(head) || !/^srgb clamp\(/.test(last.slice(head.length))
+        || findClose(last, 5) !== last.length - 1) continue;
+      const picks = arms.map((m) => `${m[1]}:${m[1] === 'else' ? last.slice(head.length, -1) : 'srgb-linear r g b'}`);
+      d.value = `${d.value.slice(0, at)}${head}if(${picks.join(';')}))${d.value.slice(close + 1)}`;
+    }
+  });
+}
+
+// `--k: calc(if(style(a): .229; else: .2126))` puts a calc() around a plain number at every read of it. A choice between
+// numbers is a number wherever a calc() is.
+function unwrapNumberChoices(root) {
+  const choice = /^calc\((if\((?:(?:style|media)\([^()]*\):\s*[-+.\de]+;\s*)+else:\s*[-+.\de]+\))\)$/;
+  root.walkDecls(/^--/, (d) => {
+    const m = choice.exec(d.value.trim());
+    if (m) d.value = m[1];
+  });
+}
 
 export const FN_PASSES = [
   ['pow-pq', eliminatePowAndSharePq],
@@ -2162,6 +2195,8 @@ export const FN_PASSES = [
   ['init-dead-2', propagateInitialAndPruneDead],
   ['compact-pub-params', compactBoundPublicParams],
   ['inline-fn-locals', inlineFnLocals],
+  ['bare-choices', unwrapNumberChoices],
+  ['choose-channels', chooseChannelsNotColors],
 ];
 
 export function optimizeFnSheet(root, { skip = null } = {}) {

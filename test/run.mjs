@@ -4,6 +4,7 @@
 // Usage: npm test   (or node test/run.mjs [--node | --fast | name ...])
 //   --node: zero-browser static & Node checks (~15 s)
 //   --fast: high-signal static + 3-engine checks (plumb-gate, docs, build, arithmetic, constants, functions, syntax; ~35 s)
+import { combinedScores } from './vendor/v01-oracle.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,7 @@ const CHECKS = [
   ['fit-screen()', 'function-check.mjs', [], '--gamut-fit-screen(): .gamut-fit-screen as one CSS function, where @function parses'],
   ['functions', 'functions-check.mjs', [], 'every other part\'s function form against its class, where @function parses'],
   ['currentColor', 'current-color-check.mjs', [], '.gamut-fit-screen and --gamut-fit-screen() on inputs built from currentColor, against Color.js, and their load time'],
+  ['current-bare', 'current-bare-check.mjs', [], 'every part that takes --gamut-in on a bare currentColor: no page goes down, and all but the parts that need .gamut-current give the color written out'],
   ['targets', 'targets-check.mjs', [], '.gamut-fit-screen and .gamut-screen-edge to rec2020, a98-rgb and prophoto-rgb (CSS Color 4 §14), against Color.js and the edge in doubles'],
   ['mappers', 'mappers-check.mjs', [], '.gamut-fit-screen, .gamut-screen-edge and .gamut-palette-step to rec2020, a98-rgb and prophoto-rgb, plus nesting and P3 screen emulation'],
   ['fit-gradient', 'fit-gradient-check.mjs', [], '.gamut-fit-gradient and --gamut-fit-gradient(): 9 OkLCh gradient stops, each mapped, against Color.js'],
@@ -38,6 +40,9 @@ const CHECKS = [
   ['share', 'share-check.mjs', [], 'two parts on one element: each part\'s outputs as alone, under every target and method; a text part reading --gamut-out on its own element'],
   ['small-parts', 'small-parts-check.mjs', [], '.gamut-light-dark: the element\'s own light-dark(); .gamut-color-equal: CSS Color 4 §12 (#13157) on Color.js; #11533\'s recipe on .gamut-color-extract'],
   ['extract', 'extract-check.mjs', [], '.gamut-color-extract: the engine\'s own x y z, and CSS Color 4\'s conversions'],
+  ['live-lut-filter', 'live-lut-filter-check.mjs', [], 'compileLiveLut(): a 16-point table applied by an SVG filter to one live color or two, within 2/255 of the table in the pixels', {}],
+  ['font-solver', 'font-solver-check.mjs', [], 'compileFontSolver(): a .cube and the soft-proof preset in one variable font each, read back by layout in the frame of a change; the 4- and 5-number presets in two fonts with no container', { TIME: '0' }],
+  ['image-diff', 'image-diff-check.mjs', [], 'compileImageDiff(): one SVG filter diffs two images into a false-color heatmap, every pixel the byte arithmetic in all three engines, and after B changes', {}],
   ['hdr-tone', 'hdr-tone-check.mjs', [], '.gamut-hdr-tone: live 3-channel HDR tone mapping (agx, bt2390, pbr-neutral, aces, ictcp, inv-pbr) across sRGB, Display P3 and Rec. 2020'],
   ['soft-proof', 'soft-proof-check.mjs', [], '.gamut-soft-proof: direct-<color> inverse FOGRA39/uncoated/newsprint CMYK separation, press soft-proofing, OOG alarm and 5th-ink ECG'],
   ['stage-mux', 'stage-mux-check.mjs', [], '.gamut-pipe 2-stage 64-combo runtime mux, same-element --gamut-target keyword dispatcher and zero-child ::before 24-bit readback'],
@@ -46,6 +51,14 @@ const CHECKS = [
   ['live-pixel-shaders', 'live-pixel-shaders-check.mjs', [], 'zero-SVG live-backdrop .gamut-adaptive-glass, .gamut-chromatic-glass and live <img>/<video> shaders'],
   ['spectral-31', 'spectral-31-check.mjs', [], '.gamut-spectral-31 31-band CIE 1931 relighting, metamerism, Kubelka-Munk mixing, hyperbolic glazing, thin-film and fluorescence'],
   ['palette-solve', 'palette-solve-check.mjs', [], '.gamut-palette-solve simultaneous 6-color 4-observer CVD + APCA solver, 60-way audit and .gamut-palette-lock'],
+  ['native-color', 'native-color-check.mjs', [], 'preparsed live currentColor expressions against the register graph'],
+  ['live-range', 'live-range-check.mjs', [], 'live hue and RGB ranges against Color.js and the 31-band integral'],
+  ['linear-chain', 'linear-chain-check.mjs', [], 'live color chains, signed clipping, gamut proofs and text decisions'],
+  ['frontier', 'frontier-check.mjs', [], 'overrides, live metamers and severity, linear mixtures and selector sharing'],
+  ['branches', 'branches-check.mjs', [], '448 light combinations, mix trees, metamer boundaries and cascade reuse'],
+  ['specialize', 'specialize-check.mjs', [], 'fixed class controls and function arguments against the original graphs'],
+  ['specialize-sheet', 'specialize-sheet-check.mjs', [], 'trimmed seven-class sheet, inherited inputs and local overrides'],
+  ['path-fold', 'path-fold-check.mjs', [], 'one live numeric input, sampled chains, fallback and plugin parity'],
   ['build', 'build-check.mjs', [], 'the build: dist/all.css, the six sheets cut from it, parts/, filters/ and functions.json written again in memory, byte for byte as committed'],
   ['lut-crush', 'lut-crush-check.mjs', [], '.gamut-lut-filmic, -cine, -cine-65 and -kodak with no font: live inputs against tetrahedral interpolation of each .cube text'],
   ['constants', 'constants-check.mjs', [], 'the sheet\'s matrices: each row of three products a row of a published matrix (Color.js 0.7.1\'s conversions, OkLab, Jzazbz, ICtCp, Compositing 1) to its digits'],
@@ -96,6 +109,8 @@ await Promise.all(Array.from({ length: jobs }, async () => { while (queue.length
   // need not name an engine)
   const lines = r.out.trim().split('\n'), shown = r.code === 0 ? lines.filter((l) => /Chrome|WebKit|Firefox|PASS|FAIL|Error/.test(l)).slice(0, 40) : lines.slice(-60);
   console.log(`${r.code === 0 ? 'PASS' : 'FAIL'} ${r.name} (${r.s.toFixed(0)} s${r.retried ? `, run again: ${r.retried}` : ''}): ${r.what}\n${shown.map((l) => `  ${l}`).join('\n')}`); } }));
+const gate = results.find((r) => r.name === 'gate');
+if (gate?.code === 0) console.log(combinedScores([gate.out]));
 const failed = results.filter((r) => r.code !== 0);
 console.log(`\n${results.length - failed.length} of ${results.length} checks pass in ${((Date.now() - tAll) / 1000).toFixed(1)} s${failed.length ? `; failing: ${failed.map((r) => r.name).join(', ')}` : ''}`);
 process.exit(failed.length ? 1 : 0);

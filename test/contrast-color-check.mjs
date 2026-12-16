@@ -59,6 +59,12 @@ while (cases.length < N) {
   if (n > 2 && rnd() < 0.2) tries[n - 1] = tries[0]; // a tie: the first wins
   const t = rnd(); cases.push({ bg: color(), tries, target: t < 0.35 ? undefined : t < 0.5 ? 4.5 : t < 0.6 ? 3 : t < 0.7 ? 7 : f(1 + 20 * rnd()) });
 }
+// Exercise all byte opacities through the first and both optional pairs.
+for (let a = 0; a <= 255; a++) {
+  for (const skip of [0, 2, 4]) {
+    cases.push({ bg: 'white', tries: [...Array(skip).fill('white'), `rgb(17 29 45 / ${a / 255})`] });
+  }
+}
 for (const c of cases) { const w = winner(c.bg, c.tries, c.target); if (c.want && w !== c.want) throw new Error(`oracle: ${JSON.stringify(c)} gave ${w}`); c.want = w; }
 
 // --- the browsers -------------------------------------------------------------------------------------------------
@@ -71,9 +77,30 @@ for (const e of pick()) {
   await p.setContent(page(scheme));
   const got = await p.evaluate(() => [...document.querySelectorAll('i')].map((e) => getComputedStyle(e).getPropertyValue('--gamut-text')));
   const canvas = rgba(await p.evaluate(() => getComputedStyle(document.getElementById('canvas')).backgroundColor));
+  // Toggle all 64 slot combinations on the same nested pair. Odd slots
+  // inherit. Removing a local value must not revive the parent's pair.
+  const slots = ['#683', 'rgb(30 80 90 / .6)', '#624', 'color(display-p3 .6 .1 .2)', '#624', '#eef'];
+  const changes = [undefined, 0, 3, 4.5, 7, 21].flatMap(target =>
+    Array.from({ length: 64 }, (_, i) => {
+      const mask = (i * 37) & 63;
+      return { bg: i % 3 ? '#f6e6' : '#345', target, mask, tries: slots.filter((_, k) => mask & (1 << k)) };
+    }));
+  got.push(...await p.evaluate(({ changes, slots }) => {
+    const outer = document.createElement('b'), inner = document.createElement('b');
+    outer.className = inner.className = 'gamut-contrast-color';
+    document.body.append(outer);
+    outer.append(inner);
+    return changes.map(({ bg, target, mask }) => {
+      outer.style.setProperty('--gamut-bg', bg);
+      outer.style.setProperty('--gamut-ratio', target ?? '');
+      slots.forEach((v, k) => (k % 2 ? inner : outer).style.setProperty('--gamut-try-' + (k + 1), mask & (1 << k) ? v : ''));
+      return getComputedStyle(inner).getPropertyValue('--gamut-text');
+    });
+  }, { changes, slots }));
+  const all = [...cases, ...changes];
   const bad = [];
-  cases.forEach((c, i) => {
-    const want = scheme === 'light' ? c.want : winner(c.bg, c.tries, c.target, canvas);
+  all.forEach((c, i) => {
+    const want = scheme === 'light' && c.want ? c.want : winner(c.bg, c.tries, c.target, canvas);
     let g; try { g = rgba(got[i]); } catch { bad.push(`${i}: unreadable ${got[i]}`); return; }
     const w = rgba(want), off = Math.max(...[0, 1, 2].map((k) => Math.abs(g[k] - w[k]))) * 255, offA = Math.abs(g[3] - w[3]) * 255;
     if (!(off <= 1 && offA <= 2)) bad.push(`${i}: ${c.bg} [${c.tries.join(', ')}] ${c.target ?? 'max'} -> ${got[i]}, want ${want}`);
@@ -83,8 +110,8 @@ for (const e of pick()) {
       if (reach(w) >= c.target && !(reach(g) >= c.target)) bad.push(`${i}: ${c.bg} -> ${got[i]}, ${reach(g).toFixed(4)} under ${c.target} (want ${want})`); }
   });
   failed ||= bad.length > 0;
-  const differ = scheme === 'dark' ? cases.filter((c) => winner(c.bg, c.tries, c.target, canvas) !== c.want).length : 0;
-  console.log(`${name}, ${scheme} (Canvas ${canvas.slice(0, 3).map((x) => Math.round(x * 255)).join(' ')}): ${cases.length - bad.length} of ${cases.length} pick CSS Color 6's winner${scheme === 'dark' ? ` (${differ} of them win differently than on white Canvas)` : ''}${bad.length ? `\n  ${bad.slice(0, 8).join('\n  ')}` : ''}`);
+  const differ = scheme === 'dark' ? all.filter((c) => winner(c.bg, c.tries, c.target, canvas) !== (c.want ?? winner(c.bg, c.tries, c.target))).length : 0;
+  console.log(`${name}, ${scheme} (Canvas ${canvas.slice(0, 3).map((x) => Math.round(x * 255)).join(' ')}): ${all.length - bad.length} of ${all.length} pick CSS Color 6's winner${scheme === 'dark' ? ` (${differ} of them win differently than on white Canvas)` : ''}${bad.length ? `\n  ${bad.slice(0, 8).join('\n  ')}` : ''}`);
   }
   await b.close();
 }

@@ -449,7 +449,7 @@ export function evalShadowLiftJs(rgb255, mode = 'shadow') {
 }
 function compileShadowLift() {
   const defs =
-    filterTag('gamut-shadow-lift-f', transfer('SourceGraphic', tableAttrs(shadowCurve, 65, 4), 'out'), 'sRGB') +
+    filterTag('gamut-shadow-lift-f', transfer('SourceGraphic', tableAttrs(shadowCurve, 256, 4), 'out'), 'sRGB') +
     filterTag('gamut-highlight-recover-f', transfer('SourceGraphic', tableAttrs(highlightCurve, 33, 4), 'out'), 'sRGB');
   const svg = svgWrap('gamut-shadow-lift-svg', defs);
   const css = `.shadow-lift{filter:url(#gamut-shadow-lift-f);transform:translateZ(0)}` +

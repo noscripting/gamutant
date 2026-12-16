@@ -115,6 +115,15 @@ const varReads = (value) => groups(value).filter((g) => g.fn === 'var').map((g) 
 function queries(inner) {
   const out = [], walk = (ts) => {
     const lv = level(ts);
+    // Literal closed ranges start with a number, not the name. Keep the
+    // bounds separate from equality and presence gates, including in held
+    // value diagnostics.
+    const range = /^(-?\d+)\s*<=\s*(--[\w-]+)\s*<=\s*(-?\d+)$/.exec(text(ts));
+    if (range) {
+      const t = lv.find(dashed);
+      if (t) out.push({ name: range[2], value: null, range: [range[1], range[3]], t });
+      return;
+    }
     if (dashed(lv[0])) { const colon = ts.findIndex((t) => t[0] === T.Colon); out.push({ name: lv[0][4].value, value: colon < 0 ? null : text(ts.slice(colon + 1)), t: lv[0] }); return; }
     let d = 0, s = -1; for (let i = 0; i < ts.length; i++) { if (opens.has(ts[i][0])) { if (d++ === 0) s = i; } else if (closes.has(ts[i][0]) && --d === 0) walk(ts.slice(s + 1, i)); } };
   walk(inner); return out;
@@ -125,7 +134,7 @@ function conditionUses(at) {
   const ts = tokens(at.params), out = [];
   for (const part of args(ts)) { const h = part[0]; if (isIdent(h) && !['not', 'and', 'or'].includes(lc(h))) out.push({ key: `container:${h[4].value}`, via: '@container', value: null }); }
   for (const g of groups(at.params, ts)) if (g.fn === 'style') for (const q of queries(g.inner)) {
-    out.push({ key: q.name, via: 'style()', value: q.value });
+    out.push({ key: q.name, via: 'style()', value: q.value, ...(q.range && { range: q.range }) });
     // a test's value may read other names: style(--uuid-1: var(--uuid-pick-1))
     if (q.value) for (const v of varReads(q.value)) out.push({ key: v, via: 'var()', value: null });
   }
@@ -185,7 +194,7 @@ function bound(n) {
 
 // ---- the graph
 
-const occOf = (d, p, conds) => { const u = valueUses(p, d.value); for (const c of conds) u.push({ key: c.key, role: 'read', via: c.via, value: c.value, start: -1, end: -1, cond: true }); return u; };
+const occOf = (d, p, conds) => { const u = valueUses(p, d.value); for (const c of conds) u.push({ key: c.key, role: 'read', via: c.via, value: c.value, ...(c.range && { range: c.range }), start: -1, end: -1, cond: true }); return u; };
 const declOf = (d, conds) => { const p = ident(d.prop), uses = occOf(d, p, conds);
   return { decl: d, prop: p, value: d.value, important: !!d.important, uses, sets: p.startsWith('--') ? [p] : [], reads: [...new Set(uses.filter((o) => o.role === 'read').map((o) => o.key))] }; };
 const condsOf = (from, stop) => { const out = []; for (let p = from.parent; p && p !== stop && p.type !== 'root'; p = p.parent) if (p.type === 'atrule') out.push(...conditionUses(p)); return out; };
@@ -248,8 +257,8 @@ function sheetGraph(src, from = 'sheet.css', { line0 = 1, sheet = from } = {}) {
     x.observes = [...new Set(all.filter((o) => o.role === 'observe').map((o) => o.key))];
     // its gates: each style() test it waits on, from the @container rules around it (and nested in it) and from if()
     x.gates = []; const seen = new Set();
-    for (const e of x.decls) for (const o of e.uses) if (o.via === 'style()') { const g = { name: o.key, value: o.value ?? (o.cond ? null : undefined), where: o.cond ? '@container' : `if() in ${e.prop}` }; const k = JSON.stringify(g); if (!seen.has(k)) { seen.add(k); x.gates.push(g); } }
-    for (const c of condsOf(x.n, null)) if (c.via === 'style()') { const g = { name: c.key, value: c.value, where: '@container' }, k = JSON.stringify(g); if (!seen.has(k)) { seen.add(k); x.gates.push(g); } }
+    for (const e of x.decls) for (const o of e.uses) if (o.via === 'style()') { const g = { name: o.key, ...(o.range && { range: o.range }), value: o.value ?? (o.cond ? null : undefined), where: o.cond ? '@container' : `if() in ${e.prop}` }; const k = JSON.stringify(g); if (!seen.has(k)) { seen.add(k); x.gates.push(g); } }
+    for (const c of condsOf(x.n, null)) if (c.via === 'style()') { const g = { name: c.key, ...(c.range && { range: c.range }), value: c.value, where: '@container' }, k = JSON.stringify(g); if (!seen.has(k)) { seen.add(k); x.gates.push(g); } }
     for (const g of x.gates) if (g.value === undefined) g.value = null;
     x.layer = layerOf(x.n); x.features = featuresOf(x.n, x.decls, x.n.selector);
     // nesting: the rule it sits in, and the rules in it

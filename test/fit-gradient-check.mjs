@@ -13,7 +13,17 @@ import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8'));
 const N = +(process.argv[2] ?? 60), only = process.env.ONLY;
-const PAIRS = gradientPairs(N);
+// At exactly 180 degrees, increasing and decreasing can disagree with
+// shorter. An explicit zero chroma can still have a hue. A missing hue
+// borrows the other endpoint before choosing the arc.
+const PAIRS = gradientPairs(N).concat([
+  ['oklch(.5 .1 180)', 'oklch(.4 .1 0)', 'increasing'],
+  ['oklch(.5 .1 0)', 'oklch(.4 .1 180)', 'decreasing'],
+  ['oklch(.4 0 100)', '#f00', 'increasing'],
+  ['oklch(.4 .12 none)', '#f00', 'longer'],
+  ['oklch(.4 .12 none)', '#f00', 'decreasing'],
+  ['oklch(.5 .1 0)', 'oklch(.4 .1 0)', 'longer'],
+]);
 const row = (style) => `<i style="display:block;height:2px;${style}"></i>`;
 const html = (fn) => TARGETS.map((t) => `<div style="--gamut-target: ${t}">${PAIRS.map(([a, b, h]) => (fn
   ? row(`background-image: linear-gradient(to right, --gamut-fit-gradient(${a}, ${b}, ${h}))`)
@@ -28,9 +38,31 @@ for (const e of pick()) {
     const r = await page.evaluate(() => ({
       fn: [...document.styleSheets[0].cssRules].some(function has(x) { return x.constructor.name === 'CSSFunctionRule' || [...(x.cssRules ?? [])].some(has); }),
       v: [...document.querySelectorAll('i')].map((x) => getComputedStyle(x).backgroundImage),
+      defaults: (() => {
+        const rows = [...document.querySelectorAll('i.gamut-fit-gradient')];
+        const key = '--gamut-gradient-hue';
+        const image = el => getComputedStyle(el).backgroundImage;
+        const set = value => {
+          for (const el of rows) el.style.setProperty(key, value);
+          return rows.map(image);
+        };
+        const single = rows.map(image);
+        for (const el of rows) el.style.setProperty(key, el.style.getPropertyValue(key) + ' hue');
+        const spelling = rows.filter((el, i) => image(el) !== single[i]).length;
+        const explicit = set('shorter');
+        const longer = set('longer hue');
+        const implicit = set('');
+        return { total: rows.length, spelling, changed: longer.some((x, i) => x !== explicit[i]),
+          bad: implicit.filter((x, i) => x === 'none' || x !== explicit[i]).length };
+      })(),
       fallback: getComputedStyle(document.getElementById('fallback')).backgroundImage }));
     await browser.close();
     const what = `${e[0]} ${fn ? '--gamut-fit-gradient()' : '.gamut-fit-gradient'}`;
+    if (!fn) {
+      const { total, spelling, changed, bad } = r.defaults;
+      if (!changed || spelling || bad || total !== PAIRS.length * TARGETS.length) fail++;
+      console.log(`${what}: removing longer hue matches shorter in ${total - bad}/${total} gradients, ${spelling} spelling differences, live change ${changed}`);
+    }
     if (fn && !r.fn) {
       const ok = /^linear-gradient\(rgb\(255, 0, 0\), rgb\(0, 0, 255\)\)$/.test(r.fallback);
       if (!ok) fail++;

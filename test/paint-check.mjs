@@ -83,6 +83,38 @@ for (const e of pick()) {
     console.log(`${e[0]} ${form}: ${cases.length - bad.length} of ${cases.length} paint mixes within 1e-4 of spectral.js 3.0.0's mix() (worst ${worst.toExponential(2)} a channel in linear sRGB; ${bytes} with an sRGB byte off by more than 1)${bad.length ? `\n  ${bad.slice(0, 6).join('\n  ')}` : ''}`);
   }
   if (!fn) console.log(`${e[0]} function: no @function; not run`);
+  // Toggle all 16 subsets of the optional tail on one live element. When a
+  // slot within --gamut-count is absent it must still contribute like black.
+  // Inherit even slots and set odd ones locally, then remove the count too.
+  const masks = [0, 15, ...Array.from({ length: 14 }, (_, i) => i + 1), 0];
+  const transitions = await p.evaluate(masks => {
+    const parent = document.createElement('div');
+    const chip = document.createElement('i');
+    chip.className = 'gamut-color-mix gamut-mix-paint';
+    document.body.append(parent);
+    parent.append(chip);
+    const values = ['red', 'lime', 'cyan', 'white'];
+    return masks.map((mask, i) => {
+      parent.style.cssText = '--gamut-1:blue;--gamut-2:yellow';
+      chip.style.cssText = i === masks.length - 1 ? '' : '--gamut-count:6';
+      for (let j = 0; j < 4; j++) {
+        if (mask & (1 << j)) (j % 2 ? parent : chip).style.setProperty('--gamut-' + (3 + j), values[j]);
+      }
+      const actual = getComputedStyle(chip).getPropertyValue('--gamut-out');
+      for (let j = 0; j < 4; j++) {
+        if (!(mask & (1 << j))) chip.style.setProperty('--gamut-' + (3 + j), 'black');
+      }
+      return [actual, getComputedStyle(chip).getPropertyValue('--gamut-out')];
+    });
+  }, masks);
+  const mismatches = transitions.flatMap(([actual, explicit], i) => {
+    const channels = v => v.match(/^color\(srgb-linear ([-\d.e+]+) ([-\d.e+]+) ([-\d.e+]+)\)$/)?.slice(1).map(Number);
+    const a = channels(actual), b = channels(explicit);
+    return a && b && a.every((x, j) => Math.abs(x - b[j]) <= 1e-4)
+      ? [] : [`mask ${masks[i]}: ${actual} vs ${explicit}`];
+  });
+  failed ||= mismatches.length > 0;
+  console.log(`${e[0]} live paint: ${masks.length - mismatches.length}/${masks.length} sparse inputs match explicit black`, ...mismatches);
   await close();
 }
 const blue = spectral.mix([new spectral.Color('#002185'), 0.5], [new spectral.Color('#fcd200'), 0.5]);

@@ -277,6 +277,27 @@ ${shippedFunctions}
 #fn-np { --gamut-out: --gamut-soft-proof(#fff, 0.5, 2.2, 0, 1, newsprint); }
 </style><body><i id="fn-in"></i><i id="fn-p3"></i><i id="fn-np"></i></body>`;
 
+// Keep the 1,800 ink-limit cases from the two-black-anchor comparison.
+// Drive one real element per profile, including changes of black generation.
+const inkCases = [];
+let inkSeed = 99;
+const inkRandom = () => ((inkSeed = (1664525 * inkSeed + 1013904223) >>> 0) / 4294967296);
+for (const [press, profile] of Object.entries(PRESS_PROFILES)) {
+  for (let i = 0; i < 600; i++) {
+    const tac = i < 400 ? profile.tac : 2.2;
+    let lin;
+    if (i < 400) {
+      let q;
+      do {
+        q = [inkRandom(), inkRandom(), inkRandom(), .92 * inkRandom()];
+      } while (q.reduce((sum, v) => sum + v) > tac - .02);
+      lin = evalPressCmykJs(...q, { press }).lin;
+    } else {
+      lin = i % 2 ? [inkRandom(), 0, inkRandom()] : [0, .03 * inkRandom(), .01 * inkRandom()];
+    }
+    inkCases.push({ press, tac, css: `--gamut-in:color(srgb-linear ${lin.join(' ')});--gamut-gcr:${[0, .5, 1][i % 3]};--gamut-tac:${tac}` });
+  }
+}
 const engines = pick();
 const results = await runEngines(engines, async (eng) => {
   const [name] = eng;
@@ -337,6 +358,25 @@ const results = await runEngines(engines, async (eng) => {
 
     const bad = [];
     if (data.anims !== 0) bad.push(`anims=${data.anims}`);
+    const totals = await page.evaluate((cases) => {
+      const holder = document.createElement('div');
+      const swatch = document.createElement('i');
+      swatch.className = 'gamut-soft-proof';
+      holder.append(swatch);
+      document.body.append(holder);
+      const style = getComputedStyle(swatch);
+      return cases.map(({ press, css }) => {
+        holder.style.setProperty('--gamut-press', press);
+        swatch.style.cssText = css;
+        return style.getPropertyValue('--gamut-cmyk-k');
+      });
+    }, inkCases);
+    const excess = totals.map((v, i) => parseColor(v).lin[1] - inkCases[i].tac);
+    const over = excess.filter(x => x > .001).length;
+    const peak = Math.max(...excess);
+    if (!Number.isFinite(peak) || over || (name !== 'Firefox' && Math.abs(peak) > .00005))
+      bad.push(`ink limit: ${over}/${excess.length} over by >.001, maximum signed difference ${peak}`);
+    console.log(`${name} ink limit: ${over}/${excess.length} over by >.001, maximum signed difference ${peak.toFixed(6)}`);
 
     // 1. 100 in-gamut FOGRA39 colors
     let igWorst = 0, igOver05 = 0, igReconWorst = 0, igMaxTacViol = 0;

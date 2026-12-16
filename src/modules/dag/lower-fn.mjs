@@ -91,6 +91,8 @@ export function lowerFn(dag, sched, pool, opts = {}) {
   //   2. Resolve non-parameter private class-only modifier hooks (`--gamut--*`) directly to their fallback/default
   //      so standalone `@function` definitions have ZERO unbound free private variables!
   const CHROME_SUPPORTS = new Set(['alpha', 'if', 'not-firefox', 'alpha-not-firefox']);
+  const isWebkitSplitSelect = (n) => opts.normalizeHue && n.op === 'select'
+    && n.branches.length === 1 && n.branches[0].cond.kind === 'supports' && n.branches[0].cond.feature === 'alpha-not-firefox';
   const paramNames = new Set(args.map((a) => /^(--[\w-]+)/.exec(a.trim())?.[1]).filter(Boolean));
   const resolveSupportsBase = (id) => {
     const n = dag.nodes[id];
@@ -100,6 +102,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       return resolveSupportsBase(branch ? branch.value : n.fallback);
     }
     if (n.op === 'select' && n.branches.every((b) => b.cond.kind === 'supports')) {
+      if (isWebkitSplitSelect(n)) return id;
       for (const b of n.branches) if (CHROME_SUPPORTS.has(b.cond.feature)) return resolveSupportsBase(b.value);
       return resolveSupportsBase(n.fallback);
     }
@@ -207,7 +210,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (!fnReach.has(id)) continue;
     const n = dag.nodes[id];
     if (localName.has(id) || id === outId) continue;
-    const isNonSupportsSelect = n.op === 'select' && !n.branches.every((b) => b.cond.kind === 'supports');
+    const isNonSupportsSelect = n.op === 'select' && (!n.branches.every((b) => b.cond.kind === 'supports') || isWebkitSplitSelect(n));
     const fo = resolvedFanOut.get(id) ?? 0;
     if (isNonSupportsSelect || (opts.normalizeHue && n.op === 'guardNoneHue')) {
       localName.set(id, `--_u${uIdx++}`);
@@ -318,8 +321,21 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (n.type.kind === 'num' && expr.startsWith('if(')) expr = `calc(${expr})`;
     for (const [rk, rv] of rootMap) expr = expr.replaceAll(`var(${rk})`, rv);
     expr = rewriteNoneSentinels(expr);
+    if (isWebkitSplitSelect(n)) {
+      let chExpr = emitColorOrAny(dag, resolveSupports(n.branches[0].value), mkRef(id), emitOpts);
+      let wkExpr = emitColorOrAny(dag, resolveSupports(n.fallback), mkRef(id), emitOpts);
+      for (const [rk, rv] of rootMap) {
+        chExpr = chExpr.replaceAll(`var(${rk})`, rv);
+        wkExpr = wkExpr.replaceAll(`var(${rk})`, rv);
+      }
+      chExpr = rewriteNoneSentinels(chExpr);
+      wkExpr = rewriteNoneSentinels(wkExpr);
+      bodyLines.push(`    ${nm}: ${chExpr};`, `    @supports ${opts.normalizeHue} { ${nm}: ${wkExpr}; }`);
+      continue;
+    }
     if (opts.normalizeHue && n.op === 'guardNoneHue') {
-      bodyLines.push(`    ${nm}: ${expr};`, `    @supports ${opts.normalizeHue} { ${nm}: --gamut--missing-hue(${expr}); }`);
+      const wk = opts.normalizeLab ? `oklab(from --gamut--missing-hue(${expr}) l a b / 1)` : `--gamut--missing-hue(${expr})`;
+      bodyLines.push(`    ${nm}: ${expr};`, `    @supports ${opts.normalizeHue} { ${nm}: ${wk}; }`);
       continue;
     }
     const untypedWhen = dag.meta.untypedColorWhen?.get(id);
@@ -346,6 +362,27 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     const tExpr = emitColorOrAny(dag, outNode.onTrue, mkRef(outId), emitOpts);
     const fExpr = emitColorOrAny(dag, outNode.onFalse, mkRef(outId), emitOpts);
     resultExpr = `if(style(${colRef}: ${outNode.matchColor}): ${tExpr}; else: ${fExpr})`;
+  } else if (dag.meta.projection) {
+    // Keep the same identity as the class before the common alpha restore.
+    // Compare directly. Passing the right side through a second typed local
+    // lost equality on dark P3 colors in WebKit.
+    const { first, input, solution } = dag.meta.projection;
+    const fId = resolveSupports(first.id);
+    let point = localName.get(fId);
+    if (!point) {
+      const fNode = dag.nodes[fId];
+      const fSrc = resolveSupports(fNode.op === 'pin' ? fNode.src : fId);
+      let fExpr = emitColorOrAny(dag, fSrc, mkRef(-1), emitOpts);
+      for (const [rk, rv] of rootMap) fExpr = fExpr.replaceAll(`var(${rk})`, rv);
+      fExpr = rewriteNoneSentinels(fExpr);
+      point = '--_clip';
+      bodyLines.push(`    ${point}: ${pool.colorEval(0, fExpr)};`);
+    }
+    const ref = mkRef(-1);
+    const target = emitColorOrAny(dag, input.id, ref, emitOpts);
+    const search = emitColorOrAny(dag, solution.id, ref, emitOpts);
+    const pick = `if(style(${point}: ${target}): var(${point}); else: ${search})`;
+    resultExpr = emitColorOrAny(dag, resolveSupports(outId), id => id === solution.id ? pick : ref(id), emitOpts);
   } else {
     resultExpr = emitColorOrAny(dag, resolveSupports(outId), mkRef(-1), emitOpts);
   }

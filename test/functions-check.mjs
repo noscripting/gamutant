@@ -134,6 +134,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const unknown = only.filter((k) => !FUNCTIONS.some((f) => f.cls === k));
   if (unknown.length) { console.log(`FAIL no function for ${unknown.join(' ')}`); process.exit(1); }
   const cases = Object.fromEntries(fns.map((f) => [f.cls, Array.from({ length: 200 }, CASES[f.cls])]));
+  // Keep the random stream identical. A shortcut on just one side moved
+  // these colors past 1e-4. A comparison through a second local also missed
+  // the dark P3 input even though its two colors serialized identically.
+  cases['cam16-fit']?.push({ target: 'display-p3', args: ['oklch(0.0394 0.0007 321.85)'] },
+    // Sharing the XYZ fill in a function local moved the red channel
+    // of these colors by .00013 and .00018 in Chrome.
+    { target: 'srgb', args: ['oklch(0.4188 0.1765 84.75)'] },
+    { target: 'srgb', args: ['oklch(0.4841 0.1836 59.35)'] });
+  cases['ciede2000-fit']?.push({ target: 'srgb', args: ['rgb(24 88 222)'] },
+    { target: 'srgb', args: ['oklch(0.7258 0.1267 257.23)'] });
+  cases['minde-3d']?.push({ target: 'srgb', args: ['oklch(0.7926 0.2685 309.68)', '1.18'] });
   // each argument the type its input takes, so a fixture in the wrong order can't pass as both forms' fallback
   const COLOR = /^--gamut-(in|bg|fg|peer|brand|hk-ref|de-[ab]|p\d|pigment-\d|readable-(from|to)|try-\d|\d|equal-[ab]|from|to|cvd)$/, NUM = /^(none|-?[\d.]+(e[-+]?\d+)?(%|deg|rad|grad|turn)?|calc\(.*\)|var\(--gamut-surround-(average|dim|dark)\))$/;
   const KEYWORD = new Set(['--gamut', '--gamut-space', '--gamut-illuminant', '--gamut-metric', '--gamut-method', '--gamut-target', '--gamut-white', '--gamut-to-white', '--gamut-zcam-mode', '--gamut-press']);
@@ -149,6 +160,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       await page.setContent(`<style>${sheet}\ni{display:block;width:2px;height:2px}p{margin:0}</style>${fallbacks}<div id=cases></div>`, { timeout: 120000 });
       const has = await page.evaluate(() => [...document.styleSheets[0].cssRules].some(function has(x) { return x.constructor.name === 'CSSFunctionRule' || [...(x.cssRules ?? [])].some(has); }));
+      if (!has && e[0] !== 'Firefox') {
+        // Chrome 159 and WebKit 27.2 parse @function: an engine of the two that stops is a failure, not a skipped run
+        fail++; console.log(`${e[0]}: FAIL: @function doesn't parse here, and it did (Chrome 159, WebKit 27.2)`);
+        continue;
+      }
       if (!has) {
         const kept = await page.evaluate(() => [...document.querySelectorAll('b')].filter((x) => getComputedStyle(x).backgroundColor !== 'rgb(1, 2, 3)').map((x) => x.dataset.f));
         if (kept.length) fail++;

@@ -9,7 +9,7 @@ import {
   lutTag,
   parseCube,
   evalCube,
-} from '../vendor/v02-icc.mjs';
+} from '../vendor/v04-icc.mjs';
 import { compileLiveCubeLut } from './lut.mjs';
 
 const keep = (name, expr) => {
@@ -151,23 +151,136 @@ function mabDecls(tag, P, input) {
   return { decls, props, o: (k) => cur[k] };
 }
 
+// For a matrix/TRC, consume the three unrounded curves once, as the
+// coordinates of a relative color. Linear runs in a table need one ramp.
+// The fallback is additive. A supported range test evaluates one segment.
+function rangeTree(lo, hi, key, threshold, leaf) {
+  if (hi - lo === 1) return leaf(lo);
+  const mid = (lo + hi) >> 1;
+  const branch = (a, b) => rangeTree(a, b, key, threshold, leaf);
+  return 'if(style(' + key + ' < ' + threshold(mid) + '):' + branch(lo, mid) + ';else:' + branch(mid, hi) + ')';
+}
+
+const rangeSupport = '@supports (color:if(style(--x < 1):red;else:blue))';
+function coordinates(P) {
+  const keys = [0, 1, 2].map(i => P + '-x' + i);
+  const rules = keys.map(k => '@property ' + k + '{syntax:"<number>";inherits:false;initial-value:0}');
+  const inputs = keys.map((k, i) => k + ':clamp(0,var(--gamut-profile-' + (i + 1) + ',0),1)');
+  return { keys, rules, inputs };
+}
+
+function matrixSheet(t, P, cls) {
+  const { keys, inputs, rules } = coordinates(P);
+  const table = t.curves.some(c => c.kind === 'table');
+  const lanes = t.curves.map((c, j) => {
+    const x = table ? 'var(' + keys[j] + ')' : 'clamp(0,var(--gamut-profile-' + (j + 1) + ',0),1)';
+    if (c.kind !== 'table') {
+      const y = curveAt(c, x);
+      return [y, y];
+    }
+    const v = c.v, n = v.length - 1;
+    const knots = v.map((_, i) => i).filter(i => !i || i === n || Math.abs(2 * v[i] - v[i - 1] - v[i + 1]) > 1e-12);
+    const run = i => {
+      const a = knots[i], b = knots[i + 1], delta = v[b] - v[a];
+      return { a, b, delta };
+    };
+    const ramp = knots.slice(1).flatMap((_, i) => {
+      const { a, b, delta } = run(i);
+      return delta ? [delta + '*progress(' + x + '*' + n + ',' + a + ',' + b + ')'] : [];
+    });
+    const piece = rangeTree(0, knots.length - 1, keys[j], i => knots[i] / n, i => {
+      const { a, b, delta } = run(i);
+      return '(' + v[a] + ' + (' + x + '*' + n + ' - ' + a + ')*' + (delta / (b - a)) + ')';
+    });
+    return ['calc(' + [v[0], ...ramp].join(' + ') + ')', 'calc(' + piece + ')'];
+  });
+  const rows = [0, 1, 2].map(i => 'calc(' + t.columns.map((col, j) => col[i] + '*' + 'xyz'[j]).join(' + ') + ')');
+  const value = i => '--gamut-out:color(from color(xyz-d50 ' + lanes.map(l => l[i]).join(' ') + ') xyz-d50 ' + rows.join(' ') + ')';
+  if (!table) return cls + '{' + value(0) + '}\n';
+  return rules.join('') + cls + '{' + inputs.join(';') + ';' + value(0) + '}\n' +
+    rangeSupport + '{' + cls + '{' + value(1) + '}}\n';
+}
+
+// A linear grid has one even and one odd neighbor per axis. The nearest
+// index of each parity is selected by a range tree. The triangular wave
+// is the odd neighbor's weight, including both ends. This uses each grid
+// sample once in the sheet and visits eight leaves to evaluate one color.
+function gridSheet(t, P, cls) {
+  const { G, grid, bits } = t, last = G - 1, scale = bits === 8 ? 255 : 65535;
+  const { keys, rules, inputs } = coordinates(P);
+  const x = keys.map(k => 'var(' + k + ')');
+  const code = i => Math.round(grid[i] * scale);
+  const divisor = bits === 8 ? 1 : 256;
+  function branch(d, base) {
+    if (d === 3) {
+      const i = base * 3;
+      return 'lab(' + [grid[i] * 100, code(i + 1) / divisor - 128, code(i + 2) / divisor - 128].join(' ') + ')';
+    }
+    const side = parity => rangeTree(0, Math.ceil((G - parity) / 2), keys[d],
+      i => (2 * i + parity - 1) / last, i => branch(d + 1, base * G + 2 * i + parity));
+    const a = side(0), b = side(1);
+    if (a === b) return a;
+    const odd = 'calc(100%*(1 - abs(mod(' + x[d] + '*' + last + ',2) - 1)))';
+    return 'color-mix(in lab,' + a + ',' + b + ' ' + odd + ')';
+  }
+  // The v2 16-bit L endpoint is 65280. Scale after interpolation so a
+  // code above that endpoint is not prematurely clamped at the vertex.
+  const tree = branch(0, 0);
+  const value = bits === 8 ? tree : 'lab(from ' + tree + ' calc(l*65535/65280) a b)';
+
+  // On engines without range dispatch, only the innermost tents have
+  // high reuse. Reduce constant subtrees and omit all-zero contributions.
+  const tents = [], fallback = [];
+  const tent = (d, i) => 'max(0,1 - abs(' + x[d] + '*' + last + ' - ' + i + '))';
+  const slot = (k, expr) => {
+    const name = P + '-' + k;
+    fallback.push('@property ' + name + '{syntax:"<number>";inherits:false;initial-value:0}');
+    tents.push(name + ':' + expr);
+    return 'var(' + name + ')';
+  };
+  const inner = Array.from({ length: G }, (_, i) => slot('t' + i, tent(2, i)));
+  function sum(d, base, c) {
+    if (d === 3) return String(code(base * 3 + c));
+    const row = Array.from({ length: G }, (_, i) => sum(d + 1, base * G + i, c));
+    if (row.every(y => y === row[0])) return row[0];
+    return '(' + row.flatMap((y, i) => y === '0' ? [] : [(d === 2 ? inner[i] : tent(d, i)) + '*' + y]).join(' + ') + ')';
+  }
+  const [l, a, b] = [0, 1, 2].map(i => slot('c' + i, 'calc(' + sum(0, 0, i) + ')'));
+  const flat = 'lab(calc(' + l + '/' + (bits === 8 ? 2.55 : 652.8) + ') calc(' + a + '/' +
+    divisor + ' - 128) calc(' + b + '/' + divisor + ' - 128))';
+  return rules.join('') + cls + '{' + inputs.join(';') + '}\n' +
+    rangeSupport + '{' + cls + '{--gamut-out:' + value + '}}\n' +
+    rangeSupport.replace('@supports ', '@supports not ') + '{' + fallback.join('') +
+    cls + '{' + tents.join(';') + ';--gamut-out:' + flat + '}}\n';
+}
+
+function plainLabGrid(t, pcs) {
+  if (pcs !== 'Lab' || t.I !== 3 || t.O !== 3 || t.dims.some(n => n !== t.dims[0] || n < 2 || n > 17)) return;
+  if (t.kind === 'mab') {
+    if (t.matrix || !t.clut || t.bits !== 8 ||
+        [...t.aCurves, ...t.mCurves, ...t.bCurves].some(c => c.kind !== 'identity')) return;
+    return { grid: t.clut.grid, bits: 8, G: t.dims[0] };
+  }
+  if (t.kind === 'lut' && [...t.inT, ...t.outT].every(v => v.every((y, i) => y === i / (v.length - 1)))) return t;
+}
+
 export function compileIccProfile(bytes, name, opts = 1) {
   const intent = typeof opts === 'number' ? opts : (opts?.intent ?? 1);
   const pr = readIccProfile(bytes), t = iccTransform(pr, intent), P = `--_cp-${name}`, cls = `.color-profile-${name}`;
   const head = `/* ${cls}: ICC profile (v${pr.version}, ${pr.cls}, ${pr.space} to ${pr.pcs}) from ${t.tag}, intent ${intent}. In: --gamut-profile-1 to -${t.kind === 'lut' || t.kind === 'mab' ? t.I : 3}. Out: --gamut-out. */`;
-  if (t.kind === 'matrix') {
-    const lin = [0, 1, 2].map((j) => `${P}-l${j + 1}: ${curveAt(t.curves[j], `var(--gamut-profile-${j + 1}, 0)`)};`);
-    const xyz = [0, 1, 2].map((r) => `calc(${[0, 1, 2].map((j) => `${N(t.columns[j][r])} * var(${P}-l${j + 1})`).join(' + ')})`);
-    const k = keepAll(lin, new Set([1, 2, 3].map((j) => `${P}-l${j}`)));
-    return `${head}\n${k.props.join('\n')}\n${cls} {\n  ${k.decls.join('\n  ')}\n  --gamut-out: color(xyz-d50 ${xyz.join(' ')});\n}\n`;
-  }
+  if (t.kind === 'matrix') return head + '\n' + matrixSheet(t, P, cls);
+  const grid = plainLabGrid(t, pr.pcs);
+  let sheet = head + '\n';
+  if (grid) sheet += gridSheet(grid, P, cls);
   if (t.kind === 'mab') {
-    const L = mabDecls(t, P, (d) => `var(--gamut-profile-${d + 1}, 0)`), o = L.o;
-    const out = pr.pcs === 'Lab'
-      ? `lab(calc(${o(0)} * 100) calc(${o(1)} * 255 - 128) calc(${o(2)} * 255 - 128))`
-      : `color(xyz-d50 ${[0, 1, 2].map((k) => `calc(${o(k)} * ${N(65535 / 32768)})`).join(' ')})`;
-    const LK = keepAll(L.decls, new Set(L.props.map((n) => `${P}-${n}`)));
-    let sheet = `${head}\n${LK.props.join('\n')}\n${cls} {\n  ${LK.decls.join('\n  ')}\n  --gamut-out: ${out};\n}\n`;
+    if (!grid) {
+      const L = mabDecls(t, P, (d) => `var(--gamut-profile-${d + 1}, 0)`), o = L.o;
+      const out = pr.pcs === 'Lab'
+        ? `lab(calc(${o(0)} * 100) calc(${o(1)} * 255 - 128) calc(${o(2)} * 255 - 128))`
+        : `color(xyz-d50 ${[0, 1, 2].map((k) => `calc(${o(k)} * ${N(65535 / 32768)})`).join(' ')})`;
+      const LK = keepAll(L.decls, new Set(L.props.map((n) => `${P}-${n}`)));
+      sheet += `${LK.props.join('\n')}\n${cls} {\n  ${LK.decls.join('\n  ')}\n  --gamut-out: ${out};\n}\n`;
+    }
     let b2a = null;
     try { b2a = iccTransform(pr, intent, 'B2A'); } catch {}
     if (b2a && b2a.kind === 'mab' && pr.pcs === 'Lab') {
@@ -179,19 +292,21 @@ export function compileIccProfile(bytes, name, opts = 1) {
   }
   if (t.kind !== 'lut') throw new Error(`${t.tag}: ${t.kind} is not compiled`);
   if (pr.space === 'XYZ') throw new Error('an XYZ-input LUT (its matrix stage) is not compiled');
-  const L = lutDecls(t, P, (d) => `var(--gamut-profile-${d + 1}, 0)`), o = L.o, bits = t.bits;
-  let out;
-  if (pr.pcs === 'Lab') {
-    out = bits === 8
-      ? `lab(calc(${o(0)} * 100) calc(${o(1)} * 255 - 128) calc(${o(2)} * 255 - 128))`
-      : `lab(calc(${o(0)} * ${N(65535 / 65280 * 100)}) calc(${o(1)} * ${N(65535 / 256)} - 128) calc(${o(2)} * ${N(65535 / 256)} - 128))`;
-  } else if (bits === 16) {
-    out = `color(xyz-d50 ${[0, 1, 2].map((k) => `calc(${o(k)} * ${N(65535 / 32768)})`).join(' ')})`;
-  } else {
-    throw new Error('a lut8 with an XYZ PCS: ICC.1 allows none');
+  if (!grid) {
+    const L = lutDecls(t, P, (d) => `var(--gamut-profile-${d + 1}, 0)`), o = L.o, bits = t.bits;
+    let out;
+    if (pr.pcs === 'Lab') {
+      out = bits === 8
+        ? `lab(calc(${o(0)} * 100) calc(${o(1)} * 255 - 128) calc(${o(2)} * 255 - 128))`
+        : `lab(calc(${o(0)} * ${N(65535 / 65280 * 100)}) calc(${o(1)} * ${N(65535 / 256)} - 128) calc(${o(2)} * ${N(65535 / 256)} - 128))`;
+    } else if (bits === 16) {
+      out = `color(xyz-d50 ${[0, 1, 2].map((k) => `calc(${o(k)} * ${N(65535 / 32768)})`).join(' ')})`;
+    } else {
+      throw new Error('a lut8 with an XYZ PCS: ICC.1 allows none');
+    }
+    const LK = keepAll(L.decls, new Set(L.props.map((n) => `${P}-${n}`)));
+    sheet += `${LK.props.join('\n')}\n${cls} {\n  ${LK.decls.join('\n  ')}\n  --gamut-out: ${out};\n}\n`;
   }
-  const LK = keepAll(L.decls, new Set(L.props.map((n) => `${P}-${n}`)));
-  let sheet = `${head}\n${LK.props.join('\n')}\n${cls} {\n  ${LK.decls.join('\n  ')}\n  --gamut-out: ${out};\n}\n`;
   let b2a = null;
   try { b2a = iccTransform(pr, intent, 'B2A'); } catch {}
   if (b2a && pr.pcs === 'Lab') {
@@ -246,16 +361,22 @@ export function proofIccProfile(bytes, name, tokens, opts = 1) {
   const x2 = ['(l / 100)', 'a', 'b'], x3 = ['(l / 100)', 'a', 'b', 'alpha'];
   const ink = (k) => table(B.outT[k], gridAt(B, k, x2));
   const out = (k) => table(A.outT[k], gridAt(A, k, x3));
+  const identityInk = A.inT.every(v => v.every((y, i) => y === i / (v.length - 1)));
+  // A fourth ink in alpha loses precision at a registered color boundary.
+  // If there is no transfer between grids, nest the two relative colors.
+  const inks = q => `lab(from var(${q}1) calc(${ink(0)} * 100) calc(${ink(1)}) calc(${ink(2)}) / calc(${ink(3)}))`;
   const stages = (src, q) => [
     `${q}1: lab(from ${src} calc(${table(B.inT[0], enc[0])} * 100) calc(${table(B.inT[1], enc[1])}) calc(${table(B.inT[2], enc[2])}));`,
-    `${q}2: lab(from var(${q}1) calc(${ink(0)} * 100) calc(${ink(1)}) calc(${ink(2)}) / calc(${ink(3)}));`,
-    `${q}3: lab(from var(${q}2) calc(${table(A.inT[0], x3[0])} * 100) calc(${table(A.inT[1], x3[1])}) calc(${table(A.inT[2], x3[2])}) / calc(${table(A.inT[3], x3[3])}));`,
-    `${q}4: lab(from var(${q}3) calc(${out(0)} * 100) calc(${out(1)} * 255 - 128) calc(${out(2)} * 255 - 128) / 1);`,
+    ...(identityInk ? [] : [
+      `${q}2: ${inks(q)};`,
+      `${q}3: lab(from var(${q}2) calc(${table(A.inT[0], x3[0])} * 100) calc(${table(A.inT[1], x3[1])}) calc(${table(A.inT[2], x3[2])}) / calc(${table(A.inT[3], x3[3])}));`,
+    ]),
+    `${q}4: lab(from ${identityInk ? inks(q) : `var(${q}3)`} calc(${out(0)} * 100) calc(${out(1)} * 255 - 128) calc(${out(2)} * 255 - 128) / 1);`,
   ];
   const reg = (n, inh) => `@property ${n} { syntax: '<color>'; inherits: ${inh}; initial-value: transparent; }`;
   const on = `:root.color-proof-${name} body, :root:has(.color-proof-${name}-toggle:checked) body`;
   return `/* Print preview of ${tokens.map((t) => `--${t}`).join(', ')} through ICC profile (v${pr.version}, ${pr.cls}, ${B.tag} then ${A.tag}). */
-${tokens.map((t) => [reg(`--_cps-${t}`, true), ...[1, 2, 3, 4].map((k) => reg(`--_cp${k}-${t}`, false))].join('\n')).join('\n')}
+${tokens.map((t) => [reg(`--_cps-${t}`, true), ...(identityInk ? [1, 4] : [1, 2, 3, 4]).map((k) => reg(`--_cp${k}-${t}`, false))].join('\n')).join('\n')}
 :root { ${tokens.map((t) => `--_cps-${t}: var(--${t});`).join(' ')} }
 ${tokens.map((t) => `${on} {\n  ${stages(`var(--_cps-${t})`, `--_cp-${t}-`).map((d) => d.replace(/--_cp-([\w-]+?)-(\d):/, '--_cp$2-$1:').replace(/var\(--_cp-([\w-]+?)-(\d)\)/g, 'var(--_cp$2-$1)')).join('\n  ')}\n  --${t}: var(--_cp4-${t});\n}`).join('\n')}
 `;

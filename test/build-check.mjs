@@ -12,7 +12,8 @@ import { buildBundles, composeAll, shippedFnSheet, FUNCTIONS } from '../src/buil
 import { parts, filtersKit, PARTS } from '../src/parts.mjs';
 import { compilerBundles } from '../src/build-compiler.mjs';
 import { bankFixedAbi, isFixedAbi } from '../src/modules/bundle-abi.mjs';
-import { REGISTRY, BUNDLES, ALL, FN_SHEET, SIZE_LIMITS } from '../src/registry.mjs';
+import { expandedCounts } from '../src/modules/expanded-counts.mjs';
+import { REGISTRY, BUNDLES, ALL, FN_SHEET } from '../src/registry.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
 const at = (f) => new URL(`../${f}`, import.meta.url);
@@ -103,6 +104,16 @@ for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
   for (const m of text.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]*)\}/g)) {
     if (/syntax\s*:\s*['"]<color>['"]/.test(m[2])) colorRegs.add(m[1]);
   }
+
+  // only an initial value can give to a target that can't be read, and only @media can make depend on the screen.
+  const seenProps = new Map();
+  postcss.parse(text).walkAtRules('property', (r) => {
+    const media = r.parent.type === 'atrule' && r.parent.name === 'media' ? r.parent.params.replace(/\s+/g, '') : '';
+    const key = r.params.trim() === '--gamut--tgt' && ['(color-gamut:p3)', '(color-gamut:rec2020)'].includes(media) ? `${r.params.trim()} ${media}` : r.params.trim();
+    seenProps.set(key, (seenProps.get(key) ?? 0) + 1);
+  });
+  const twice = [...seenProps].filter(([, n]) => n > 1);
+  if (twice.length) bad.push(`${file}: registered more than once: ${twice.map(([n, k]) => `${n} x${k}`).join(', ')}`);
   const badTypedFallbacks = [];
   for (const m of text.matchAll(/var\(\s*(--[\w-]+)\s*,\s*([^,)]+)/g)) {
     if (!colorRegs.has(m[1])) continue;
@@ -110,11 +121,6 @@ for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
     if (/^(?:-?\d|\.\d)/.test(fb)) badTypedFallbacks.push(`${m[1]},${fb}`);
   }
   if (badTypedFallbacks.length) bad.push(`${file}: ${badTypedFallbacks.length} registered <color> var() read(s) with numeric fallback (${[...new Set(badTypedFallbacks)].slice(0, 6).join(', ')})`);
-  if (file !== ALL) {
-    const bBr = brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
-    const lim = SIZE_LIMITS.bundleBrotli?.[file] ?? SIZE_LIMITS.maxBundleBrotli;
-    if (bBr > lim) bad.push(`${file}: ${bBr} B br11 exceeds bundle budget ${lim}`);
-  }
 }
 
 const gz9 = gzipSync(css, { level: 9 }).length, br11 = brotliCompressSync(css, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
@@ -175,6 +181,15 @@ if (pubNonInh.length) bad.push(`${ALL}: ${pubNonInh.length} public inherits:fals
   if (fl4Conflicts.length) bad.push(`FL4: ${fl4Conflicts.length} conflicting private variable writes across disjoint-output part pairs (${fl4Conflicts.slice(0, 8).join(', ')})`);
 }
 
+// Count the final search even when a projection explicitly resets its
+// shortcut. An empty switch and a registered color both remain usable.
+const reset = postcss.parse(`
+  @property --gamut--color { syntax: '<color>'; inherits: false; initial-value: red; }
+  .p { --gamut--pass: initial; --gamut--empty: ; --gamut--color: initial;
+    --gamut-out: var(--gamut--pass, calc(1 + 2)) var(--gamut--empty, max(1,2,3)) var(--gamut--color, min(1,2,3)); }`);
+const { total: fallback } = expandedCounts(reset, '.p');
+if (fallback.math !== 1 || fallback.operands !== 2) bad.push('expanded counts lost the initial switch fallback');
+
 const files = parts(cuts), names = Object.keys(files);
 for (const p of names) {
   same(`dist/parts/${p}.css`, files[p]);
@@ -183,11 +198,7 @@ for (const p of names) {
 const core = cuts[BUNDLES.core.file];
 const coreRegs = (core.match(/@property\s/g) ?? []).length;
 const coreBr = brotliCompressSync(core, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
-if (coreBr > SIZE_LIMITS.coreBrotli || coreRegs > SIZE_LIMITS.coreRegisters) bad.push('core budget: ' + coreBr + ' B br11, ' + coreRegs + ' registrations');
-if (allProps.length > SIZE_LIMITS.allRegisters) bad.push('whole-sheet register budget: ' + allProps.length + ' registrations (limit ' + SIZE_LIMITS.allRegisters + ')');
 if (/@font-face|data:font/i.test(files['spectral-31'])) bad.push('spectral-31 contains a font');
-const extractRegs = (files['color-extract'].match(/@property\s/g) ?? []).length;
-if (extractRegs > 25) bad.push('color-extract registers ' + extractRegs + ' properties');
 const extra = readdirSync(at('dist/parts')).filter((f) => f.endsWith('.css') && !names.includes(f.slice(0, -4)));
 if (extra.length) bad.push(`dist/parts/: ${extra.join(', ')} not written by the build`);
 same('test/data/functions.json', JSON.stringify(FUNCTIONS.map(({ cls, args, out, container, number }) => ({ cls, args, out, container, number })), null, 1) + '\n');

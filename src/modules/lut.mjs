@@ -7,35 +7,17 @@
 // with zero fonts, zero animations, and 1 element.
 // test/lut-crush-check.mjs holds every 3D cube to exact tetrahedral interpolation of its .cube text.
 // Also exports `compileLiveCubeLut`, `makeCubeText`, and `LUT_FORMULAS` (zero font dependencies).
+import { filmCurves } from './film-curves.mjs';
+import { filmic } from './filmic.mjs';
 import { noneHueGuardCss } from './common.mjs';
 import { compileFamilyClass, compilePartFunction } from './part-ir.mjs';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
-const oetfJs = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.max(0, v) ** (1 / 2.4) - 0.055);
-const acesNarkowicz = (x) => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+
 
 export const LUT_FORMULAS = {
-  filmic: ([r, g, b]) => [r, g, b].map((x) => oetfJs(clamp01(acesNarkowicz(x)))),
-  cine: ([r, g, b]) => {
-    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const sh = (1 - l) * (1 - l);
-    const hi = l * l;
-    return [
-      clamp01(r * (1.08 + 0.14 * hi - 0.16 * sh) + 0.05 * hi),
-      clamp01(g * (1.02 + 0.04 * sh) + 0.03 * sh),
-      clamp01(b * (0.94 + 0.22 * sh - 0.12 * hi) + 0.08 * sh),
-    ];
-  },
-  kodak: ([r, g, b]) => {
-    const s = (x) => 0.15 * x + 0.85 * x * x * (3 - 2 * x);
-    const l = 0.299 * r + 0.587 * g + 0.114 * b;
-    const lr = s(r), lg = s(g), lb = s(b);
-    return [
-      clamp01(0.94 * lr + 0.08 * lg - 0.02 * lb + 0.04 * l * (1 - l)),
-      clamp01(0.03 * lr + 0.96 * lg + 0.01 * lb),
-      clamp01(-0.04 * lr + 0.08 * lg + 0.92 * lb + 0.05 * (1 - l) * (1 - l)),
-    ];
-  },
+  filmic: ([r, g, b]) => [r, g, b].map(filmic),
+  ...filmCurves,
 };
 
 export function makeCubeText(kind, size = 17) {
@@ -160,12 +142,37 @@ export function lutDirectFunctions(pool) {
 // evaluated at the 4 Kasson/Sakamoto tetrahedral vertices). Accepts a parsed cube object ({ size, grid }) or .cube text.
 export function compileLiveCubeLut(cubeOrText, { name, cls = name ? `.gamut-lut-${name}` : '.gamut-lut-custom', input = '--gamut-in', output = '--gamut-out', prefix = '--gamut--lc-' } = {}) {
   const cube = typeof cubeOrText === 'string' ? parseCubeInline(cubeOrText) : cubeOrText;
-  const N = cube.size, N1 = N - 1, step = 1 / N1;
-  const fmt = (x, p = 4) => String(+x.toPrecision(p)).replace(/^(-?)0\./, '$1.');
+  const N = cube.size, N1 = N - 1;
+  const fmt = (x, p = 7) => String(+x.toPrecision(p)).replace(/^(-?)0\./, '$1.');
   const at = (r, g, b) => {
     const i = ((r * N + g) * N + b) * 3;
     return [cube.grid[i], cube.grid[i + 1], cube.grid[i + 2]];
   };
+  const emit = evaluation => {
+    // Use one integer coordinate system for all four vertices, including
+    // non-power-of-two grids. Every mix sees opaque evaluated colors.
+    const scale = ['r', 'g', 'b'].map(c => 'clamp(0,' + c + '*' + N1 + ',' + (N1 - .0001) + ')');
+    const rename = s => s.replaceAll('var(--gamut--lt-n)', String(N1))
+      .replaceAll('--gamut--lt-', () => prefix);
+    const declarations = [...evaluation, ...LIVE_TETRA_SHARED].map(({ name, expr }) =>
+      (name === '--gamut-out' ? output : rename(name)) + ':' + rename(expr).replaceAll(', ', ','));
+    const base = prefix + 'c0:color(from var(' + input + ') srgb ' + scale.join(' ') + '/1)';
+    return { css: cls + '{' + [base, ...declarations].join(';') + '}', size: N, registers: 0 };
+  };
+  // makeCubeText writes six decimals. Match the entire grid, never a
+  // title, before using the original function instead of a fitted one.
+  for (const [kind, evaluation] of [
+    ['filmic', [{ name: '--gamut--lt-ev', expr: FILMIC_EV }]], ['cine', CINE_EV], ['kodak', KODAK_EV],
+  ]) {
+    const matches = () => {
+      for (let i = 0; i < N ** 3; i++) {
+        const rgb = [Math.floor(i / (N * N)), Math.floor(i / N) % N, i % N].map(c => c / N1);
+        if (!LUT_FORMULAS[kind](rgb).every((v, j) => +v.toFixed(6) === cube.grid[i * 3 + j])) return false;
+      }
+      return true;
+    };
+    if (matches()) return emit(evaluation);
+  }
   const solveLin = (M, b) => {
     const n = M.length, a = M.map((r, i) => [...r, b[i]]);
     for (let i = 0; i < n; i++) {
@@ -237,42 +244,27 @@ export function compileLiveCubeLut(cubeOrText, { name, cls = name ? `.gamut-lut-
     }
     return w;
   });
-  const P = (n) => `${prefix}${n}`, V = (n) => `var(${P(n)})`;
-  const horner = (a0, a1, a2, a3, a4) =>
-    `(${fmt(a0)} + ${V('l')} * (${fmt(a1)} + ${V('l')} * (${fmt(a2)} + ${V('l')} * (${fmt(a3)} + ${V('l')} * ${fmt(a4)}))))`;
-  const chExpr = (w) => {
-    const p0 = horner(w[0], w[4], w[5], w[6], w[7]);
-    const pu = horner(w[1], w[8], w[11], w[14], w[17]);
-    const pv = horner(w[2], w[9], w[12], w[15], w[18]);
-    const pw = horner(w[3], w[10], w[13], w[16], w[19]);
-    return `calc(alpha * clamp(0, ${p0} + ${V('u')} * ${pu} + ${V('v')} * ${pv} + ${V('w')} * ${pw}, 1))`;
+  const local = key => '--gamut--lt-' + key;
+  const shCss = c => ['1', c, ...[best.p1, best.p2].map(p => '1/(' + c + ' + ' + fmt(p) + ')')]
+    .flatMap((term, i) => Math.abs(best.c1[i]) < 1e-6 ? [] : [fmt(best.c1[i]) + '*' + term]).join(' + ') || '0';
+  const variables = ['u', 'v', 'w'];
+  const channel = w => {
+    const terms = [0, 1, 2, 3].flatMap(i => {
+      const a = [w[i], ...[4, 5, 6, 7].map((k, j) => w[i ? 8 + 3 * j + i - 1 : k])];
+      let sum = '';
+      for (const x of a.reverse()) {
+        const tail = sum && 'var(' + local('l') + ')*' + sum;
+        sum = Math.abs(x) < 1e-6 ? tail : tail ? '(' + fmt(x) + ' + ' + tail + ')' : fmt(x);
+      }
+      return sum ? [(i ? 'var(' + local(variables[i - 1]) + ')*' : '') + sum] : [];
+    });
+    return 'calc(alpha*clamp(0,' + (terms.join(' + ') || '0') + ',1))';
   };
-  const shCss = (c) => `(${fmt(best.c1[0])} + ${fmt(best.c1[1])} * ${c} + ${fmt(best.c1[2])} / (${c} + ${fmt(best.p1, 3)}) + ${fmt(best.c1[3])} / (${c} + ${fmt(best.p2, 3)}))`;
-  const sStr = fmt(step, 6), mStr = fmt(1 - step, 6);
-  const css = `${cls} {
-  ${P('c0')}: color(from var(${input}) srgb clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1);
-  ${P('r0')}: min(${mStr}, round(down, r, ${sStr}));
-  ${P('g0')}: min(${mStr}, round(down, g, ${sStr}));
-  ${P('b0')}: min(${mStr}, round(down, b, ${sStr}));
-  ${P('fr')}: ((r - ${V('r0')}) * ${N1});
-  ${P('fg')}: ((g - ${V('g0')}) * ${N1});
-  ${P('fb')}: ((b - ${V('b0')}) * ${N1});
-  ${P('hi')}: max(${V('fr')}, ${V('fg')}, ${V('fb')});
-  ${P('lo')}: min(${V('fr')}, ${V('fg')}, ${V('fb')});
-  ${P('md')}: (${V('fr')} + ${V('fg')} + ${V('fb')} - ${V('hi')} - ${V('lo')});
-  ${P('v0')}: color(from ${V('c0')} srgb calc(${V('r0')}) calc(${V('g0')}) calc(${V('b0')}) / calc(1 - ${V('hi')}));
-  ${P('v1')}: color(from ${V('c0')} srgb calc(${V('r0')} + ${sStr} * (1 - sign(${V('hi')} - ${V('fr')}))) calc(${V('g0')} + ${sStr} * (1 - sign(${V('hi')} - ${V('fg')}))) calc(${V('b0')} + ${sStr} * (1 - sign(${V('hi')} - ${V('fb')}))) / calc(${V('hi')} - ${V('md')}));
-  ${P('v2')}: color(from ${V('c0')} srgb calc(${V('r0')} + ${sStr} * sign(${V('fr')} - ${V('lo')})) calc(${V('g0')} + ${sStr} * sign(${V('fg')} - ${V('lo')})) calc(${V('b0')} + ${sStr} * sign(${V('fb')} - ${V('lo')})) / calc(${V('md')} - ${V('lo')}));
-  ${P('v3')}: color(from ${V('c0')} srgb calc(${V('r0')} + ${sStr}) calc(${V('g0')} + ${sStr}) calc(${V('b0')} + ${sStr}) / calc(${V('lo')}));
-  ${P('l')}: (.2126 * r + .7152 * g + .0722 * b);
-  ${P('u')}: ${shCss('r')};
-  ${P('v')}: ${shCss('g')};
-  ${P('w')}: ${shCss('b')};
-  ${P('ev')}: srgb ${chExpr(coeffs[0])} ${chExpr(coeffs[1])} ${chExpr(coeffs[2])} / 1;
-  ${P('sum')}: color-mix(in srgb, color-mix(in srgb, color(from ${V('v0')} ${V('ev')}), color(from ${V('v1')} ${V('ev')})), color-mix(in srgb, color(from ${V('v2')} ${V('ev')}), color(from ${V('v3')} ${V('ev')})));
-  ${output}: color(from ${V('sum')} srgb calc(4 * r) calc(4 * g) calc(4 * b) / 1);
-}`;
-  return { css, size: N, registers: 0 };
+  const expr = 'srgb ' + coeffs.map(channel).join(' ') + '/1';
+  return emit([
+    { name: local('l'), expr: '(.2126*r + .7152*g + .0722*b)' },
+    ...variables.map((v, j) => ({ name: local(v), expr: '(' + shCss('rgb'[j]) + ')' })),
+  ].filter(d => expr.includes('var(' + d.name + ')')).concat({ name: local('ev'), expr }));
 }
 
 function parseCubeInline(text) {

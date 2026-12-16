@@ -107,8 +107,55 @@ export function spectralPart() {
   ].join('\n');
 }
 
+// Fix the incident light after any filter. Use exactly the preset's rounded
+// 5 nm knots and observer coefficients, then interpolate the lamp (not the
+// weighted CMF) for a 1 nm sheet. Reflectances and their fallbacks stay live.
+function fixedLight(classPrefix, illuminant, fine) {
+  const lamp = LIGHTS.find(l => l.id === illuminant);
+  if (!lamp) throw new RangeError('Unknown spectral illuminant ' + illuminant);
+  const spd = lamp.spd.map(x => +sig(x));
+  const rows = OBSERVER_1NM.filter(([nm]) => fine || nm % 5 === 0);
+  const weights = rows.map(([nm, ...cmf]) => {
+    const k = (nm - 380) / 5, p = k % 1;
+    const light = spd[Math.floor(k)] * (1 - p) + spd[Math.ceil(k)] * p;
+    return cmf.map(c => +coeff(c) * light);
+  });
+  const white = weights.reduce((sum, row) => sum + row[1], 0);
+  const rules = [], decls = [], sums = [[], [], []];
+  if (fine) decls.push(...NM.map((_, i) => '--gamut--sr' + i + ':var(--gamut-spec-r' + i + ',1)'));
+  // Share the interpolated fallback across the three channels. Limit the
+  // expanded value per color for engines that count substituted tokens.
+  const values = rows.map(([nm], i) => {
+    if (!fine) return 'clamp(0,var(--gamut-spec-r' + i + ',1),1)';
+    const key = '--gamut--r' + i.toString(36);
+    const value = sample('r', nm);
+    decls.push(key + ':clamp(0,' + value + ',1)');
+    return 'var(' + key + ')';
+  });
+  const chunk = fine ? CHUNK : 32;
+  for (let start = 0; start < rows.length; start += chunk) {
+    const channels = sums.map((_, c) => {
+      const terms = weights.slice(start, start + chunk).flatMap((row, j) =>
+        row[c] ? [sig(row[c] / white, 7) + '*' + values[start + j]] : []);
+      return terms.length ? 'calc(' + terms.join(' + ') + ')' : '0';
+    });
+    channels.forEach((v, c) => {
+      if (v === '0') return;
+      const key = '--gamut--w' + c + start;
+      rules.push('@property ' + key + '{syntax:"<number>";inherits:false;initial-value:0}');
+      decls.push(key + ':' + v);
+      sums[c].push('var(' + key + ')');
+    });
+  }
+  const xyz = sums.map(s => s.length === 1 ? s[0] : 'calc(' + s.join(' + ') + ')');
+  rules.push('@property --gamut-out{syntax:"<color>";inherits:true;initial-value:transparent}');
+  decls.push('--gamut-out:color(xyz-d65 ' + xyz.join(' ') + ')');
+  return rules.join('') + '.' + classPrefix + (fine ? 'spectral-1nm' : 'spectral') + '{' + decls.join(';') + '}';
+}
+
 // Standalone 81-band 5 nm CIE 1931 spectral integrator compiler (exported from gamutant.css/compiler/spectral).
-export function compileSpectral({ classPrefix = 'gamut-' } = {}) {
+export function compileSpectral({ classPrefix = 'gamut-', illuminant } = {}) {
+  if (illuminant !== undefined) return fixedLight(classPrefix, illuminant, false);
   const p = `.${classPrefix}`;
   return [
     `@property --gamut-out { syntax: '<color>'; inherits: true; initial-value: transparent; }`,
@@ -117,7 +164,8 @@ export function compileSpectral({ classPrefix = 'gamut-' } = {}) {
 }
 
 // Standalone 401-band 1 nm CIE 1931 spectral integrator compiler (exported from gamutant.css/compiler/spectral).
-export function compileSpectral1nm({ classPrefix = 'gamut-' } = {}) {
+export function compileSpectral1nm({ classPrefix = 'gamut-', illuminant } = {}) {
+  if (illuminant !== undefined) return fixedLight(classPrefix, illuminant, true);
   const knots = OBSERVER_1NM.filter(([nm]) => nm % 5 === 0);
   const nonKnots = OBSERVER_1NM.filter(([nm]) => nm % 5 !== 0);
   const a = partials(knots, 'k');
@@ -141,3 +189,5 @@ export function compileSpectral1nm({ classPrefix = 'gamut-' } = {}) {
 
 export const spectral1nmMarkup = (inner = '') => `<div class="gamut-spectral-1nm">${inner}</div>`;
 export { NM as SPECTRAL_NM, CMF as SPECTRAL_CMF, LIGHTS as SPECTRAL_LIGHTS };
+
+export { compileSpectralPresets } from './spectral-presets.mjs';

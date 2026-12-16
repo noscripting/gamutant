@@ -6,7 +6,7 @@
 //     theme-solve, daltonize, crisp, ramp) and any direct .gamut-* class usage across all 58 parts are tree-shaken
 //     cleanly from bundleCss against HTML markup via trimSheet() with all @function blocks stripped.
 import { REGISTRY } from '../registry.mjs';
-import { compile as compileSyntax, hasGamutFnCall } from '../syntax.mjs';
+import { bindBundle, compile as compileSyntax, hasGamutFnCall } from '../syntax.mjs';
 import { trim as trimSheet } from '../lib/css-trim.mjs';
 
 const CUSTOM_FN_PARTS = new Set(['fit-screen', 'fit-gradient']);
@@ -87,8 +87,11 @@ function extractHtmlCssSources(html) {
   return chunks.join('\n');
 }
 
-export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '', staticFold = true, trim = true } = {}) {
-  const syntax = compileSyntax(css, { from, all, staticFold });
+export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '', staticFold = true, paths, branchPaths, contrastPaths, guardPaths, trim = true, specialize, prefix } = {}) {
+  const syntax = compileSyntax(css, { from, all, staticFold, paths, branchPaths, contrastPaths, guardPaths });
+  const bytesIn = css.length + (bundleCss?.length ?? 0);
+  if (specialize) bundleCss = bindBundle(bundleCss, specialize, staticFold ? paths : undefined);
+  if (prefix && bundleCss) bundleCss = bundleCss.replace(/\.gamut-/g, `.${prefix}`);
   let trimmed = null;
   let out = syntax.css;
   if (bundleCss) {
@@ -110,7 +113,7 @@ export function compileSheet(css, { html = '', bundleCss = '', from, all = false
     css: out,
     syntax,
     trimmed,
-    bytes: { in: css.length + (bundleCss?.length ?? 0), out: out.length },
+    bytes: { in: bytesIn, out: out.length },
   };
 }
 

@@ -25,8 +25,8 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 
 .gamut-color-mix's paint (.gamut-mix-paint) follows spectral.js 3.0.0's Kubelka-Munk mix
 (https://github.com/rvanwijnen/spectral.js) and carries its base reflectances, and its colour matching functions times
-its XYZ to linear sRGB matrix, cut to 30 samples: build/paint.json holds them, and color-mix.css and gamutant.css carry
-them. lab/paint.html's three-paint sheet carries them too, and lab/relight.html's sheet its base reflectances and colour
+its XYZ to linear sRGB matrix, cut to 18 samples in src/paint.json. The tables appear in dist/parts/color-mix.css,
+dist/mix.css and dist/all.css. lab/paint.html's three-paint sheet carries them too, and lab/relight.html's sheet its base reflectances and colour
 matching functions at 38 samples; test/vendor/spectral.mjs loads spectral.js for the checks. Under this notice:
 
 MIT License
