@@ -33,25 +33,63 @@ function unwrap(value, before, after) {
   return value.slice(before.length, -after.length);
 }
 
+function operandsList(expr, head = RGB) {
+  if (!expr.startsWith(head) || !expr.endsWith(')')) throw Error('Unexpected selector mix');
+  const out = [];
+  let depth = 0, start = head.length;
+  for (let i = head.length; i < expr.length - 1; ++i) {
+    if (expr[i] === '(') depth++;
+    if (expr[i] === ')') depth--;
+    if (!depth && expr[i] === ',') { out.push(expr.slice(start, i)); start = i + 1; }
+  }
+  out.push(expr.slice(start, -1));
+  return out;
+}
+
 function leaves(value, count) {
-  const [a, b] = operands(value);
+  const items = operandsList(value);
   if (count === 1) {
-    if (!a.endsWith('/none)') || !b.includes(' srgb-linear none none none/')) throw Error('Missing selector mask');
+    const [a, b] = items;
+    if (items.length !== 2 || !a.endsWith('/none)') || !b.includes(' srgb-linear none none none/')) throw Error('Missing selector mask');
     return [a];
   }
+  if (items.length === count) return items.flatMap((it) => leaves(it, 1));
+  const [a, b] = items;
   const left = Math.ceil(count / 2);
   return [...leaves(a, left), ...leaves(b, count - left)];
+}
+
+function toBinaryMix(items) {
+  let cur = items;
+  while (cur.length > 1) {
+    const next = [];
+    for (let i = 0; i < cur.length; i += 2) next.push(i + 1 < cur.length ? RGB + cur[i] + ',' + cur[i + 1] + ')' : cur[i]);
+    cur = next;
+  }
+  return cur[0];
 }
 
 function pipe(decls, ops) {
   const tokens = new Map(decls);
   return replace(decls, (p, v) => {
-    const op = ops[p === slot(0) ? 0 : p === OUT ? 1 : -1];
-    if (op == null) return;
+    const stage = p === slot(0) ? 0 : p === OUT ? 1 : -1;
+    if (stage < 0) return;
+    const op = ops[stage];
+    const [color, opacity] = operands(v);
+    if (op == null) {
+      const binarize = (expr) => {
+        if (!expr.startsWith(RGB)) return expr;
+        const parts = operandsList(expr).map(binarize);
+        return parts.length > 2 ? toBinaryMix(parts) : RGB + parts.join(',') + ')';
+      };
+      const inner = unwrap(color, 'color(from ', ' srgb-linear r g b/none)');
+      const binary = binarize(inner);
+      if (binary === inner) return;
+      return RGB + 'color(from ' + binary + ' srgb-linear r g b/none),' + opacity + ')';
+    }
     const bits = /^color\(srgb-linear ([01]) ([01]) ([01])\/\.1\)$/.exec(tokens.get('--gamut-op-' + op));
     if (!bits) throw Error('Unknown pipe operation ' + op);
     const i = +bits[1] + 2 * bits[2] + 4 * bits[3];
-    const [color, opacity] = operands(v);
     let rgb = leaves(unwrap(color, 'color(from ', ' srgb-linear r g b/none)'), 8)[i];
     // Even a passthrough went through arithmetic in the selection tree.
     if (!i) rgb = rgb.replace(' r g b/', ' calc(r + 0) calc(g + 0) calc(b + 0)/');
@@ -155,12 +193,18 @@ function adaptMatrix(whites) {
 
 function adapt(decls, whites, matrix=adaptMatrix(whites)) {
   const map = new Map(decls);
-  const srcDecl = map.get(slot(1)) ?? decls.find(([p, v]) => /^--gamut--v\d+$/.test(p) && /^color\(from var\(--gamut--\w+\) xyz /.test(v))?.[1];
-  const input = srcDecl?.match(/^color\(from (var\(--gamut--\w+\)) xyz /)?.[1];
+  const deref = (v) => {
+    const m = v && /^var\((--gamut--[\w-]+)\)$/.exec(v);
+    return m ? (map.get(m[1]) ?? v) : v;
+  };
+  const srcDecl = deref(map.get(slot(1))) ?? decls.find(([p, v]) => /^--gamut--v\d+$/.test(p) && /^(?:var\(--gamut--[\w-]+\)\s+)?color\(from var\(--gamut--\w+\) xyz /.test(deref(v)))?.[1];
+  const input = srcDecl?.match(/^(?:var\(--gamut--[\w-]+\)\s+)?color\(from (var\(--gamut--\w+\)) xyz /)?.[1];
   if (!input || !matrix.flat().every(Number.isFinite)) throw Error('Unexpected adaptation matrix');
   return replace(decls, (p, v) => {
     if (p !== OUT) return;
-    const carry = v.slice(v.lastIndexOf(',color(from '));
+    const raw0 = deref(v);
+    const raw = /^var\(--gamut--[\w-]+,/.test(raw0) && raw0.endsWith(')') ? raw0.slice(raw0.indexOf(',') + 1, -1) : raw0;
+    const carry = raw.slice(raw.lastIndexOf(',color(from '));
     return 'color(from color-mix(in xyz,color(from ' + input + ' xyz ' + xyzMatrixRows(matrix, { prec: 10 }) + '/none)' + carry;
   });
 }

@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.0, hdr-tone.css: the hdr-tone part alone
+/*! gamutant.css 0.5.3, hdr-tone.css: the hdr-tone part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--rb-o{syntax:'<color>';inherits:false;initial-value:transparent}

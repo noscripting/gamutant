@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.0, delta-e.css: the delta-e part alone
+/*! gamutant.css 0.5.3, delta-e.css: the delta-e part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--rb-d{syntax:'<color>';inherits:false;initial-value:transparent}

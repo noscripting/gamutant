@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.0, ciede2000-fit.css: the ciede2000-fit part alone
+/*! gamutant.css 0.5.3, ciede2000-fit.css: the ciede2000-fit part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--res{syntax:'<color>';inherits:false;initial-value:transparent}

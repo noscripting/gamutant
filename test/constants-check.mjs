@@ -156,6 +156,9 @@ for (const [id, prof] of Object.entries(PRESS_PROFILES)) {
 for (const [kind, mat] of Object.entries(DALTONIZE_DELTA)) {
   mat.forEach((r, i) => REF.push([`Daltonize ${kind} delta, row ${i + 1}`, r]));
 }
+// Illuminant A relight eye matrix conjugated into srgb-linear: inv(LINEAR_TO_XYZ.srgb) * RELIGHT_MATRICES.a.eye * LINEAR_TO_XYZ.srgb (.gamut-pipe)
+camMmul(inv(LINEAR_TO_XYZ.srgb), camMmul(RELIGHT_MATRICES.a.eye, LINEAR_TO_XYZ.srgb))
+  .forEach((r, i) => REF.push([`Relight A eye srgb-linear, row ${i + 1}`, r]));
 const cieRows = [];
 const networkRows = [];
 // The seed fit stores two affine forms and two slopes per row. Only
