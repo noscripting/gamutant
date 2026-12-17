@@ -868,14 +868,16 @@ export function compilePaths(context) {
             // in the guarded rule. Count the latter on supporting engines.
             if (grad || plan.direct && ['--gamut-fit-screen','--gamut-palette-step'].includes(plan.names[0]))
               ruleTree.walkAtRules('supports', r => r.replaceWith(...r.nodes.slice()));
-            const { operands } = expandedCounts(ruleTree, '.p').total;
+            const counts = expandedCounts(ruleTree, '.p');
+            const { operands } = counts.total;
+            const regCost = counts.rows.filter((r) => r.reg).length * 24;
             if (!plan.direct && budget.some(([weight, limit]) => operands * weight < 4 * limit)) skip('cost');
             const fitted = grad ? fitStops(plan) : plan.direct ? fitDirect(plan,expr,context) : fit(plan);
             const id = hashKey(JSON.stringify([expr, plan.lo, plan.hi])).slice(1);
             const code = plan.direct ? fitted : emit(fitted, id);
             if(grad)code.value=grad[1]+code.value+')';
             // Direct expressions pay for their emitted arithmetic, with no animation tracks.
-            if (plan.direct && 4*tally(code.value).operands>operands) skip('direct-cost');
+            if (plan.direct && 4*tally(code.value).operands>operands+regCost) skip('direct-cost');
             if (!plan.direct && !code.animations.length) skip('constant');
             if (css.includes('gp' + id)) skip('collision');
             const cost = plan.direct ? bytes('.p{color:'+code.value+'}') : bytes(code.prelude + '.p{animation:' + code.animations.join(',') +

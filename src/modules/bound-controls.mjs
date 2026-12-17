@@ -78,7 +78,22 @@ function collapseBrandObs(v, wide, idMachado) {
 function normal(part, decls) {
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m = new Map(decls.map(([p,v])=>[p,noMachado(v, sevProp)]));
-  if (part==='palette-solve') return [...m];
+  if (part==='apca-text') {
+    const rawT5 = m.get(P+'t5');
+    const mt5 = /^var\((--gamut--k\w+)\)$/.exec(rawT5 ?? '');
+    if (mt5 && m.has(mt5[1])) m.set(P+'t5', m.get(mt5[1]));
+  }
+  if (part==='palette-solve') {
+    // At severity 0, the severity-aware gap formula has no var(--gamut-severity) left and never goes IACVT,
+    // so its severity=1 fallback inside var(--sev, var(--fallback, 0)) is dead.
+    const sevEntry = decls.find(([,v]) => v.includes('clamp(0,var(--gamut-severity),1)'));
+    if (sevEntry) {
+      const sevKey = sevEntry[0];
+      const re = new RegExp(`var\\(${sevKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},\\s*var\\(--gamut--[\\w-]+,0\\)\\)`, 'g');
+      for (const [p, v] of m) if (v.includes(sevKey)) m.set(p, v.replace(re, `var(${sevKey})`));
+    }
+    return [...m];
+  }
   const lumProp = [...m].find(([,v])=>/^calc\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)$/.test(v))?.[0] ?? P+'k23';
   const apcaLumProp = [...m].find(([,v])=>/^calc\(\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)\*6\.30957e-8\)$/.test(v))?.[0];
   const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
@@ -104,7 +119,8 @@ function normal(part, decls) {
     put(i+1,value('t'+i));
   }
   const bgSrc = [...m].find(([,v])=>/^color\(from var\(--gamut-bg,/.test(v))?.[0] ?? P+(ap?'k67':'t7');
-  const fgSrc = [...m].find(([,v])=>/^color\(from var\(--gamut-fg,/.test(v))?.[0] ?? P+'k26';
+  const fgRaw = [...m].find(([,v])=>/^color\(from var\(--gamut-fg,/.test(v))?.[0] ?? P+'k26';
+  const fgSrc = m.get(P+'t1') === 'var('+fgRaw+')' ? P+'t1' : fgRaw;
   y(ap?7:8,bgSrc);
   if (part==='theme-solve') y(9,fgSrc);
   else {
@@ -197,11 +213,16 @@ function view(part,decls,o) {
   }).map(([p,v])=>[G+p,String(v)]));
   const m=new Map(decls);
   for (const k of table.keys()) m.delete(k);
+  if (z) {
+    for (const [p, v] of m) {
+      if (v.includes('0*var(--gamut--sp) + ')) m.set(p, v.replaceAll('0*var(--gamut--sp) + ', ''));
+    }
+  }
   let changed=true;
   while (changed) {
     changed=false;
     for (const [p,v] of m) {
-      if ((!p.startsWith(P+'s') && !p.startsWith(P+'vm') && !p.startsWith(P+'zn') && !(part==='hct-vc' && p.startsWith(P+'v'))) || table.has(p) || (z && v.includes('42891/320'))) continue;
+      if ((!p.startsWith(P+'s') && !p.startsWith(P+'vm') && !p.startsWith(P+'vn') && !p.startsWith(P+'zn') && !(part==='hct-vc' && p.startsWith(P+'v'))) || table.has(p) || (z && v.includes('42891/320'))) continue;
       const n=scalar(bind(v,table));
       if (n!==undefined) { table.set(p,n); changed=true; }
     }
@@ -216,10 +237,25 @@ function view(part,decls,o) {
       }
     }
   }
-  return [...m].map(([p,v])=>[p,bind(v,table)
-    .replace(/calc\(0\*(?:\d*\.)?\d+ \+ /g,'calc(')
-    .replace(/var\((--gamut--[\w-]+),color\(from var\(--gamut--[\w-]+\) xyz [^;{}]+\/1\)\)/g,(all,k)=>m.has(k)?'var('+k+')':all)
-    .replace(/clamp\(\.5,([\d.]+),1\.2\)/g,'$1')]);
+  return [...m].map(([p,v])=>{
+    let next = bind(v,table)
+      .replace(/calc\(0\*(?:\d*\.)?\d+ \+ /g,'calc(')
+      .replace(/var\((--gamut--[\w-]+),color\(from var\(--gamut--[\w-]+\) xyz [^;{}]+\/1\)\)/g,(all,k)=>m.has(k)?'var('+k+')':all)
+      .replace(/clamp\(\.5,([\d.]+),1\.2\)/g,'$1');
+    if (z) {
+      next = next
+        .replace(/\(1 - [\d.e+-]+ \+ [\d.e+-]+\*[\d.]+\/max\(1e-9,[^)]+\)\)/g, (expr) => scalar(expr) ?? expr)
+        .replace(/color-mix\(in xyz,color\(xyz calc\(0\*[\d.]+\) 0 0\) 0%,(var\(--gamut--[\w-]+\)) 100%\)/g, '$1');
+      const cmPref = /^color-mix\(in xyz,color\(xyz calc\(0\*[\d.]+\) 0 0\) 0%,/;
+      if (cmPref.test(next) && next.endsWith(' 100%)')) next = next.replace(cmPref, '').slice(0, -6);
+    }
+    if (z && p === out && next.startsWith('var(--gamut--') && next.endsWith(')')) {
+      const comma = next.indexOf(',');
+      const key = comma > 0 ? next.slice(4, comma).trim() : '';
+      if (key && m.has(key) && m.get(key) !== 'initial') next = `var(${key})`;
+    }
+    return [p, next];
+  });
 }
 
 
@@ -239,10 +275,18 @@ function wideRows(part,decls,rows) {
   return wide;
 }
 
+const isFastIfParams = (p) => /^\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)/.test((p ?? '').trim());
+const isNotFastIfParams = (p) => /^not\s*\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)$/.test((p ?? '').trim());
+const isNaryMixParams = (p) => /\(color:\s*color-mix\(in\s+[\w-]+,\s*red[^,]*,\s*red[^,]*,\s*red/.test((p ?? '').trim());
+
 export function controlCall(part,got,decls,rules,reachable) {
   const input=new Map(got.set);
   const num=(k,d)=>input.has(G+k)?number(input.get(G+k)):d;
   let rows, profile;
+  if (part==='zcam') {
+    const notIf = rules.find((r) => r.chain.some(([n, p]) => n === 'supports' && isNotFastIfParams(p)));
+    if (notIf) decls = [...decls, ...notIf.decls];
+  }
   if (contrast.includes(part) && num('severity',1)===0) {
     profile={severity:0};
     rows=normal(part,decls);
@@ -259,8 +303,11 @@ export function controlCall(part,got,decls,rules,reachable) {
     if (validPress(profile)) rows=press(decls,profile);
   }
   if (!rows) return;
+  const keepRules = rules.filter((r) => !r.chain.some(([n, p]) =>
+    n === 'supports' && (isFastIfParams(p) || (part === 'zcam' && isNotFastIfParams(p))
+      || ((contrast.includes(part) || part === 'soft-proof' || part === 'cmyk-from') && isNaryMixParams(p)))));
   const wide=wideRows(part,decls,rows);
-  const atRules=wide.length ? [...rules,{chain:[['container','style(--gamut-target:display-p3) or style(--gamut-target:rec2020)']],decls:wide}] : rules;
+  const atRules=wide.length ? [...keepRules,{chain:[['container','style(--gamut-target:display-p3) or style(--gamut-target:rec2020)']],decls:wide}] : keepRules;
   return {key:JSON.stringify(profile),decls:reachable(rows,atRules.flatMap(r=>r.decls)),atRules};
 }
 
@@ -323,19 +370,40 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   const owns = s=>s===selector || pressPart && s==='.gamut-cmyk-from';
   const base=[], extra=[], overrides=[], remove=[];
   canonical.walkRules(r=>{
-    if (r.parent.name==='layer' && r.selectors.some(owns)) base.push(...entries(r));
+    if ((r.parent.name==='layer' || (part==='zcam' && r.parent.name==='supports' && isNotFastIfParams(r.parent.params))) && r.selectors.some(owns)) base.push(...entries(r));
     if (pressPart && r.selectors.includes(selector+'.gamut-press-'+o.press)) overrides.push(...entries(r));
     if (part==='zcam' && r.parent.params==='style(--gamut-zcam-mode:'+o.mode+')') overrides.push(...entries(r));
   });
   const { sevProp, idMachado } = contrast.includes(part) ? findMachadoMeta(base) : { sevProp: null, idMachado: new Set() };
   const baseMap = new Map(base);
   let layer, found=[], hasWideContainer = false;
-  let unionRule = null;
+  let unionRule = null, wcagIfRule = null;
   const p3Rules = [], recRules = [];
   sheet.walkRules(r=>{
     if (part==='palette-solve' && r.selector.startsWith(selector) && r.selector!==selector) {
-      extra.push(...entries(r));
+      if (r.parent?.type==='atrule' && r.parent.name==='supports' && (isFastIfParams(r.parent.params) || isNaryMixParams(r.parent.params))) {
+        remove.push(r);
+        return;
+      }
       r.walkDecls(d=>{d.value=noMachado(d.value, sevProp);});
+      if (r.selector === selector + ':not(.gamut-palette-audit)') {
+        const spExpr = 'max(1.875,3.75*var(--gamut--k011))';
+        const f0Expr = 'progress(alpha/max(1e-6,alpha*125.4 - 14850*(l + a + b)),1/99,100/99)';
+        let spHits = 0, f0Hits = 0;
+        r.walkDecls(d => {
+          spHits += d.value.split(spExpr).length - 1;
+          f0Hits += d.value.split(f0Expr).length - 1;
+        });
+        if (spHits >= 4) {
+          r.walkDecls(d => { d.value = d.value.replaceAll(spExpr, 'var(--gamut--sp)'); });
+          r.prepend({ prop: '--gamut--sp', value: spExpr });
+        }
+        if (f0Hits >= 3) {
+          r.walkDecls(d => { d.value = d.value.replaceAll(f0Expr, 'var(--gamut--f0)'); });
+          r.prepend({ prop: '--gamut--f0', value: f0Expr });
+        }
+      }
+      extra.push(...entries(r));
     }
     if (pressPart && r.selectors.some(s=>s.startsWith(selector+'.gamut-press-'))) { remove.push(r); return; }
     if (patch && !o.bpc && r.selectors.every(s=>s===selector+'-alarm' || s===selector+'-heatmap'))
@@ -345,10 +413,10 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     if (pressPart && o.input && r.selectors.some(s=>s.startsWith(selector+'-') || s.startsWith('.gamut-cmyk-plate-')))
       extra.push(...entries(r));
     if (!r.selectors.some(owns)) return;
-    if (r.parent.name==='layer') {
+    if (r.parent.name==='layer' || (part==='zcam' && r.parent.name==='supports' && isNotFastIfParams(r.parent.params))) {
       found.push(...entries(r));
-      layer ??= r.parent;
-    } else if (part==='fit-screen' && r.parent.name==='supports' && r.parent.params.trim()==='(-moz-orient:inline)') {
+      if (r.parent.name==='layer') layer ??= r.parent;
+    } else if (part==='fit-screen' && r.parent.name==='supports' && (r.parent.params.trim()==='(-moz-orient:inline)' || r.parent.params.includes('font:-apple-system-body'))) {
       r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
       extra.push(...entries(r));
       return;
@@ -358,6 +426,12 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
         r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
         extra.push(...entries(r));
       }
+      return;
+    } else if (part==='wcag-cvd' && r.parent.name==='supports' && isFastIfParams(r.parent.params)) {
+      wcagIfRule = r;
+      return;
+    } else if (r.parent.name==='supports' && (isFastIfParams(r.parent.params) || ((contrast.includes(part) || pressPart) && isNaryMixParams(r.parent.params)))) {
+      remove.push(r);
       return;
     } else if (pressPart && o.input && r.parent.name==='supports' && entries(r).every(([p,v])=>p.startsWith(P+'e') && v.includes('var(--gamut-in,'))) {
       // Only an opaque hex swatch may take this path. The missing-hue
@@ -390,7 +464,15 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
           const kept2 = 'color(from '+mix(obs2x, inv2)+' srgb-linear none none calc(min(1,sign(min(r,g) - .5) + 1)*2))';
           r.append({prop:P+'t6', value:'color(from '+mix(minSlope, kept2)+' srgb-linear max(b,r) 0 0)'});
         } else {
-          r.append({prop:P+'t6', value:baseMap.get(P+'t6').replaceAll(value('t2'),value('t1')).replaceAll(value('t3'),value('t1'))});
+          const rawT6 = baseMap.get(P+'t6');
+          const mT6 = /^var\((--gamut--k\w+)\)$/.exec(rawT6 ?? '');
+          let t6Expr = (mT6 && baseMap.get(mT6[1])) || rawT6;
+          // Inline single-use k* helper inside t6 so t2/t3 collapse completely in the wide container rule.
+          t6Expr = t6Expr.replace(/var\((--gamut--k\w+)\)/g, (all, k) => {
+            const v = baseMap.get(k);
+            return v && (v.includes(value('t2')) || v.includes(value('t3'))) ? v : all;
+          });
+          r.append({prop:P+'t6', value:t6Expr.replaceAll(value('t2'),value('t1')).replaceAll(value('t3'),value('t1'))});
         }
       }
       if (isUnion && part==='brand-repair' && baseMap.has(P+'v1')) {
@@ -475,6 +557,37 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   } else if (contrast.includes(part)) rows=normal(part,decls);
   else if (pressPart) rows=press(decls,o,patch);
   else rows=view(part,decls,o);
+  if (wcagIfRule) {
+    const rowsMap = new Map(rows);
+    const k39 = [...baseMap].find(([, v]) => v.startsWith('color(from var(--gamut--t0) var(') && v.endsWith('/1)'))?.[0] ?? P + 'k39';
+    const k31 = [...baseMap].find(([, v]) => v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P + 'k31';
+    const k94 = entries(wcagIfRule).find(([, v]) => v.startsWith('if(style(--gamut--t4:color(srgb-linear 0 0 0)):0;'))?.[0] ?? P + 'k94';
+    const u0 = `color(from color-mix(in srgb-linear,var(${k39},0),color(from var(--gamut--t5) srgb-linear none none r/1)) srgb-linear var(${k31},0) 0 0)`;
+    const hoist = new Map([[P + 't0', P + 't0b'], [P + 't5', P + 't5b'], [P + 't6', P + 't6b'], [G + 'text', P + 'txb']]);
+    for (const [orig, bk] of hoist) {
+      if (rowsMap.has(orig)) {
+        rowsMap.set(bk, rowsMap.get(orig));
+        rowsMap.set(orig, `var(${bk})`);
+      }
+    }
+    rows = [...rowsMap];
+    wcagIfRule.walkDecls((d) => {
+      if (d.prop === P + 't6') {
+        d.value = `if(style(${k94}):${u0};else:var(${P}t6b))`;
+      } else if (hoist.has(d.prop)) {
+        const ei = d.value.indexOf(';else:');
+        if (ei >= 0 && d.value.endsWith(')')) d.value = `${d.value.slice(0, ei)};else:var(${hoist.get(d.prop)}))`;
+        if (d.prop === G + 'text') {
+          const mx = /color-mix\(in srgb-linear,var\(--gamut--k\w+\),color\(from var\(--gamut--t6\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)\)/.exec(d.value)?.[0];
+          if (mx) {
+            d.value = d.value.replaceAll(mx, `var(${P}txm)`);
+            wcagIfRule.prepend({ prop: P + 'txm', value: mx });
+          }
+        }
+      }
+    });
+    extra.push(...entries(wcagIfRule));
+  }
   const wide=hasWideContainer ? [] : wideRows(part,decls,rows);
   if (wide.length) {
     extra.push(...wide);
@@ -497,11 +610,14 @@ function extract(sheet,canonical,{space,bytes},postcss) {
   const original=roots(canonical), actual=roots(sheet);
   if (original.length!==actual.length || original.some((r,i)=>r.toString().replaceAll('\n','')!==actual[i].clone({selector:r.selector}).toString().replaceAll('\n','')))
     throw Error('Missing or modified gamutant rule '+host);
-  const layer=actual[0].parent;
+  const layer=actual.find(r=>r.parent?.name==='layer').parent;
   const property=G+space+'-', xyz=space==='xyz-d65';
   const picked=r=>new RegExp('\\.gamut-extract-'+space+'(?![\\w-])').test(r.selector);
-  const derived=original.find(r=>r.selector.startsWith(':is('));
+  const derived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is('));
   const math=new Map(entries(derived));
+  for (const r of original) {
+    if (r.parent?.name==='layer' && r.selector===host+','+reader) for (const [k,v] of entries(r)) math.set(k,v);
+  }
   derived.each(r=>{
     if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
       for (const [k,v] of entries(r)) math.set(k,v);
@@ -524,32 +640,48 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     for (const r of original) r.walkDecls(d => {
       if (!p2Prop && d.value.includes('mod(round(alpha*524287),1024)')) p2Prop = d.prop;
     });
+    const alphaBitRe = p2Prop && new RegExp('style\\(' + p2Prop + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
+    const notBytePrefix = p2Prop && '(not style(' + p2Prop + ':color(xyz 0 1023 511))) and ';
     const droppedAlphaBits = new Set();
     for (const r of actual) {
-      if (r.selector===derived.selector) {
+      const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
+      if (r.parent?.name==='layer' && r.selector===derived.selector) {
         r.removeAll().append(postcss.parse('x{'+declarations(prune())+'}').first.nodes);
+      } else if (isIfSupports && r.selector===derived.selector) {
+        // Keep fast-if --gamut-x/y/z overrides intact.
       } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':')) {
-        if (space!=='srgb-linear') r.remove();
+        if (!['srgb-linear', 'hsl', 'hwb'].includes(space)) r.remove();
       } else {
-        const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
+        const groupedNotByte = [];
+        const bitProps = new Set();
         r.walkAtRules('container',a=>{
-          if (p2Prop && a.params.startsWith('style(' + p2Prop + ':') && /\/(?:calc\()?mod\([yz],/.test(a.params)) {
+          const hasAlphaOut = a.nodes?.some(d=>d.type==='decl' && d.prop===G+'alpha');
+          if (hasAlphaOut || (alphaBitRe && alphaBitRe.test(a.params))) {
             a.walkDecls(d=>droppedAlphaBits.add(d.prop));
             a.remove();
+            return;
+          }
+          if (a.nodes?.length === 1 && a.nodes[0].type === 'decl' && /^\d+$/.test(a.nodes[0].value) && +a.nodes[0].value > 0) {
+            bitProps.add(a.nodes[0].prop);
+          }
+          if (notBytePrefix && a.params.startsWith(notBytePrefix)) {
+            a.params = a.params.slice(notBytePrefix.length);
+            a.remove();
+            groupedNotByte.push(a);
           }
         });
-        let fastIfProp = null;
-        if (isIfSupports) {
-          r.walkDecls(d => {
-            const fm = d.value.match(/^if\(style\((--gamut--a\w+):color\(from var\(\1\) xyz x y z\/1\)\):/);
-            if (fm) fastIfProp = fm[1];
-          });
+        if (groupedNotByte.length) {
+          const wrap = postcss.atRule({ name: 'container', params: '(not style(' + p2Prop + ':color(xyz 0 1023 511)))' });
+          for (const g of groupedNotByte) wrap.append(g);
+          r.append(wrap);
         }
         r.walkDecls(d=>{
           if (d.prop===G+'alpha') return d.remove();
           if (droppedAlphaBits.has(d.prop)) return d.remove();
-          if (isIfSupports && (d.prop===fastIfProp || (fastIfProp && d.value.startsWith('if(style('+fastIfProp+':'))))
-            return d.remove();
+          if (bitProps.has(d.prop) && d.value === '0') return d.remove();
+          if (bitProps.size && d.value.includes('var(--gamut--')) {
+            d.value = d.value.replace(/var\((--gamut--[\w-]+)\)/g, (m, k) => bitProps.has(k) ? 'var(' + k + ',0)' : m);
+          }
           if (d.value.includes('mod(round(alpha*524287),1024)')) {
             d.value = d.value
               .replace(/,color\(from var\(--gamut-in,red\) xyz none mod\(round\(alpha\*524287\),1024\) round\(down,round\(alpha\*524287\)\/1024\)\/1\)\)/g,
@@ -571,9 +703,13 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     else if (syn.includes('<color>') && pack === P+'a8' && a.params.startsWith(P+'a')) pack = a.params;
   });
   const xyzOut = ['x','y','z'].map(c => /--gamut--[\w-]+/.exec(math.get(G+c) ?? '')?.[0]);
-  const xyzFast = ['calc((.41239','calc((.21263','calc((.01933'].map(pre => [...math].find(([,v])=>v.startsWith(pre))?.[0]);
-  const linFast = [...(math.get(xyzFast[0]) ?? '').matchAll(/--gamut--[\w-]+/g)].map(m => m[0]);
-  const lanes = linFast.map(p => /--gamut--[\w-]+/.exec(math.get(p) ?? '')?.[0]);
+  const linFast = [...math].filter(([,v])=>v.startsWith('max(0,(min(10.3143002506624,var(')).map(([k])=>k);
+  const lanes = linFast.map(p => /var\((--gamut--[\w-]+),0\)/.exec(math.get(p) ?? '')?.[1]);
+  const xyzExprs = [
+    `calc(.4123907992659595*var(${linFast[0]},0) + 87881/245763*var(${linFast[1]},0) + 12673/70218*var(${linFast[2]},0))`,
+    `calc(.21263900587151036*var(${linFast[0]},0) + 175762/245763*var(${linFast[1]},0) + 12673/175545*var(${linFast[2]},0))`,
+    `calc(.01933081871559185*var(${linFast[0]},0) + 87881/737289*var(${linFast[1]},0) + 1001167/1053270*var(${linFast[2]},0))`,
+  ];
   for (const r of actual) {
     const other=r.selectors.filter(s=>!s.includes(host));
     if (other.length) r.selector=other.join(',');
@@ -583,7 +719,8 @@ function extract(sheet,canonical,{space,bytes},postcss) {
   let css=host+'{'+pack+':color(from var(--gamut-in,red) srgb round(r*255) round(g*255) round(b*255)/1);'+copy+':var('+pack+')}';
   const same=[], child=[], rules=[];
   for (const [i,c] of [...'rgb'].entries()) {
-    const lane=lanes[i];
+    const lane=P+'b'+c;
+    if (lanes[i] && math.has(linFast[i])) math.set(linFast[i], math.get(linFast[i]).replaceAll(lanes[i], lane));
     const terms=[], vars=[];
     for (let b=1; b<256; b*=2) {
       const bit=P+'b'+c+b;
@@ -600,7 +737,8 @@ function extract(sheet,canonical,{space,bytes},postcss) {
       math.set(p,space==='srgb'?'calc(var('+lane+')/255)':'var('+linFast[i]+')');
       if (!publicKeys.includes(p)) publicKeys.push(p);
     }
-    math.set(xyzOut[i],'var('+xyzFast[i]+')');
+    math.set(G+'xyz'[i],xyzExprs[i]);
+    if (xyzOut[i]) math.set(xyzOut[i],xyzExprs[i]);
   }
   const supports='(color:if(style(--a:b):red))';
   css+='@supports '+supports+'{'+host+'{'+same.join(';')+'}}@supports not '+supports+

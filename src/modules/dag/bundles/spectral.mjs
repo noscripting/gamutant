@@ -23,7 +23,7 @@ import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass, emitColorOrAny } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
-import { FIREFOX_SUPPORTS, NOT_IF_SUPPORTS } from '../../common.mjs';
+import { COLOR_MIX_3_SUPPORTS, FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_IF_SUPPORTS } from '../../common.mjs';
 import {
   SPECTRAL_31_WL,
   SPECTRAL_31_CMF,
@@ -39,10 +39,32 @@ import { PRESS_PROFILES, ECG_INKS } from '../../soft-proof-eval.mjs';
 
 export const SPECTRAL_PARTS = Object.freeze(['spectral-31', 'soft-proof']);
 
+// Replace every `color(from var(<ku>) srgb-linear ...)` call (whether top-level or inside `if(...)`)
+// with direct reads of `--gamut--kel-r` (`u`) and `--gamut--kel-g` (`exp(-u)`).
+function replacePlanckCalls(val, prefix, u, attenuation) {
+  let out = '', i = 0;
+  while (i < val.length) {
+    const idx = val.indexOf(prefix, i);
+    if (idx < 0) { out += val.slice(i); break; }
+    out += val.slice(i, idx) + 'color(srgb-linear ';
+    let j = idx + prefix.length, depth = 1;
+    while (j < val.length && depth > 0) {
+      if (val[j] === '(') depth++;
+      else if (val[j] === ')') depth--;
+      j++;
+    }
+    const inner = val.slice(idx + prefix.length, j);
+    out += inner.replace(/\b[rg]\b/g, c => 'var(' + (c === 'r' ? u : attenuation) + ')');
+    i = j;
+  }
+  return out;
+}
+
 // The Planck spectrum reuses u and exp(-u) across 31 wavelengths
 // plus ultraviolet. Neither number needs a trip through a color.
 // Split the carrier after linking, when both the illuminant modifier
 // and container query have their final register names.
+// Emit `--gamut--kel-r` / `--gamut--kel-g` ONLY on Kelvin rules (never eagerly on base `.spectral-31`).
 function registerPlanck(root, layer) {
   const u = '--gamut--kel-r', attenuation = '--gamut--kel-g';
   let packed;
@@ -53,20 +75,35 @@ function registerPlanck(root, layer) {
   const prefix = 'color(from var(' + packed.prop + ') srgb-linear ';
   const banks = [];
   root.walkDecls(d => {
-    if (d.value.startsWith(prefix)) banks.push(d);
+    if (d.value.includes(prefix)) banks.push(d);
   });
   if (banks.length < 3) throw Error('Expected shared Planck channels');
   const match = packed.value.match(/^color\(srgb-linear (calc\(.+\)) exp\(-(.+)\) 0\)$/);
   if (!match || match[1] !== 'calc(' + match[2] + ')') throw Error('Unexpected Planck carrier');
-  const parents = new Set(banks.map(b => b.parent));
-  for (const parent of parents) {
-    parent.prepend({ prop: attenuation, value: 'exp(-1*var(' + u + '))' });
-    parent.prepend({ prop: u, value: match[1] });
+  const uExpr = match[1];
+  const attExpr = 'exp(-1*var(' + u + '))';
+  const kelvinParents = new Set();
+  const ifParents = new Set();
+  for (const bank of banks) {
+    const rule = bank.parent;
+    const at = rule.parent;
+    const isContainerKelvin = at?.type === 'atrule' && at.name === 'container' && at.params.includes('kelvin');
+    const isClassKelvin = rule.selector === '.gamut-illuminant-kelvin';
+    const isIfBlock = at?.type === 'atrule' && at.name === 'supports' && !at.params.includes('not ') && at.params.includes('if(');
+    if (isContainerKelvin || isClassKelvin) kelvinParents.add(rule);
+    else if (isIfBlock) ifParents.add(rule);
+  }
+  for (const parent of kelvinParents) {
+    parent.prepend({ prop: attenuation, value: attExpr });
+    parent.prepend({ prop: u, value: uExpr });
+  }
+  for (const parent of ifParents) {
+    parent.prepend({ prop: attenuation, value: 'if(style(--gamut-illuminant:kelvin):' + attExpr + ';else:initial)' });
+    parent.prepend({ prop: u, value: 'if(style(--gamut-illuminant:kelvin):' + uExpr + ';else:initial)' });
   }
   packed.remove();
   for (const bank of banks) {
-    const channels = bank.value.slice(prefix.length).replace(/\b[rg]\b/g, c => 'var(' + (c === 'r' ? u : attenuation) + ')');
-    bank.value = 'color(srgb-linear ' + channels;
+    bank.value = replacePlanckCalls(bank.value, prefix, u, attenuation);
   }
   layer.before([u, attenuation].map(key =>
     "@property " + key + "{syntax:'<number>';inherits:false;initial-value:0}").join('\n'));
@@ -78,19 +115,22 @@ function registerPlanck(root, layer) {
 export function proofColors(sheet, postcss) {
   const root = postcss.parse(sheet);
   const paper = '--gamut--es-paper', spot = '--gamut--es-spot';
-  let metric, residual, substrate, fifth;
+  let metric, residual, substrate, fifth, spRule;
   root.walkRules('.gamut-soft-proof,.gamut-cmyk-from', rule => {
+    if (rule.nodes.length > 20) spRule = rule;
     for (const d of rule.nodes) {
       if (d.value?.startsWith('lab(from var(--gamut--v0) var(')) metric = d;
       if (d.value?.startsWith('color-mix(in lab,var(--gamut--v12),lab(from var(--gamut--v10)')) residual = d;
-      if (d.prop === '--gamut--v17' && d.value.startsWith('color(from var(--gamut--v10)')) substrate = d;
+      if (d.value?.startsWith('color(from var(--gamut--v10) var(') && d.prop?.startsWith('--gamut--v')) substrate = d;
     }
   });
   root.walkRules('.gamut-soft-proof-ecg', rule => {
     const base = rule.nodes.find(d => d.value?.startsWith('color(from color(from color(from color-mix(in srgb-linear,'));
     if (base) fifth = base;
   });
-  if (!metric || !residual || !substrate || !fifth) throw Error('Check the repeated proof colors');
+  if (!metric || !residual || !substrate || !fifth || !spRule) {
+    throw Error(`Check the repeated proof colors (metric=${!!metric}, residual=${!!residual}, substrate=${!!substrate}, fifth=${!!fifth}, spRule=${!!spRule})`);
+  }
   for (const d of [metric, residual]) {
     if (sheet.split(d.prop + ':').length !== 2) throw Error('Shared proof name ' + d.prop);
   }
@@ -98,6 +138,7 @@ export function proofColors(sheet, postcss) {
   root.walkDecls('--gamut-press-de', d => {
     d.value = d.value.replaceAll('var(' + metric.prop + ')', metric.value);
   });
+  const subProp = substrate.prop;
   substrate.cloneBefore({ prop: paper });
   substrate.value = 'var(' + paper + ')';
 
@@ -106,13 +147,308 @@ export function proofColors(sheet, postcss) {
   if (fifth.parent.toString().split(ref).length !== 10) throw Error('Check the nine ECG reads');
   fifth.prop = spot;
   fifth.parent.walkDecls(d => {
-    d.value = d.value.replaceAll(ref, 'var(' + spot + ')').replaceAll('var(--gamut--v17)', 'var(' + paper + ')');
+    d.value = d.value.replaceAll(ref, 'var(' + spot + ')').replaceAll('var(' + subProp + ')', 'var(' + paper + ')');
   });
+
+  // 1. Scope soft-proof modifier-only macros (negRgb / mul2Rgb used only by alarm & ecg) off base `.gamut-soft-proof`.
+  let alarmRule = null, ecgRule = null, uncoatedRule = null;
+  root.walkRules(r => {
+    if (r.selector === '.gamut-soft-proof-alarm') alarmRule = r;
+    else if (r.selector === '.gamut-soft-proof-ecg' && r.nodes.length > 2) ecgRule = r;
+    else if (r.selector === '.gamut-soft-proof.gamut-press-uncoated,.gamut-cmyk-from.gamut-press-uncoated') uncoatedRule = r;
+  });
+  const movedSpMod = [];
+  for (const d of [...spRule.nodes]) {
+    if (!d.prop?.startsWith('--gamut--e')) continue;
+    const p1 = `var(${d.prop})`, p2 = `var(${d.prop},`;
+    const inSp = spRule.nodes.some(n => n !== d && n.value && (n.value.includes(p1) || n.value.includes(p2)));
+    if (inSp) continue;
+    const inMod = [alarmRule, ecgRule].filter(Boolean).some(r => r.nodes.some(n => n.value && (n.value.includes(p1) || n.value.includes(p2))));
+    if (inMod) {
+      d.remove();
+      movedSpMod.push(d);
+    }
+  }
+  if (movedSpMod.length) {
+    const body = [...movedSpMod].sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : 0))
+      .map(d => `${d.prop}:${d.value}`).join(';');
+    spRule.after(postcss.parse(`.gamut-soft-proof-alarm,.gamut-soft-proof-ecg{${body}}`));
+  }
+
+  // 2. Bake FOGRA39 default press scalars directly into base `.gamut-soft-proof,.gamut-cmyk-from` across all 3 engines,
+  //    removing 63 var() lookups + 39 arithmetic ops + 7 dead scalar decls from every default soft-proof element!
+  //    Parameterized formulas are restored once on a shared uncoated/newsprint rule + @container.
+  if (uncoatedRule) {
+    const pressMap = {};
+    const ucVals = { '.86': 'ps', '.2': 'pt', '2.2': 'pn', '2.6': 'dt', '.022': 'pb', '-.0886': 'pr', '-.121': 'pg', '-.203': 'po' };
+    for (const d of uncoatedRule.nodes) {
+      const k = ucVals[d.value];
+      if (k) pressMap[k] = d.prop;
+    }
+    if (Object.keys(pressMap).length === 8) {
+      const esc = (s) => s.replace(/-/g, '\\-');
+      const vRe = (k) => new RegExp(`var\\(${esc(pressMap[k])}\\)`, 'g');
+      const scalarProps = new Set(Object.values(pressMap));
+      const nonFograRestore = [];
+      const foldFogra = (val) => {
+        let out = val;
+        // ps = 1: delete `*1` and `/1` (and unwrap redundant calc((...)) left by stripping ps*)
+        out = out.replace(new RegExp(`var\\(${esc(pressMap.ps)}\\)\\*`, 'g'), '');
+        out = out.replace(new RegExp(`/var\\(${esc(pressMap.ps)}\\)`, 'g'), '');
+        out = out.replace(/calc\(\(([^()]*(?:\([^()]*\)[^()]*)*)\)\)/g, 'calc($1)');
+        // pt = .14: fold tvOf & applyEf (preserving exact parentheses)
+        out = out.replace(new RegExp(`1 \\+ var\\(${esc(pressMap.pt)}\\) \\+ sqrt\\(max\\(0,1 \\+ var\\(${esc(pressMap.pt)}\\)\\*\\(2 \\+ var\\(${esc(pressMap.pt)}\\) - 4\\*([rgb])\\)\\)`, 'g'), '1.14 + sqrt(max(0,1.2996 - .56*$1)');
+        out = out.replace(new RegExp(`1 \\+ var\\(${esc(pressMap.pt)}\\) - var\\(${esc(pressMap.pt)}\\)\\*`, 'g'), '1.14 - .14*');
+        out = out.replace(vRe('pt'), '.14');
+        // pn = 1.7: fold 1/pn -> .5882353 and pn -> 1.7
+        out = out.replace(new RegExp(`1/var\\(${esc(pressMap.pn)}\\)`, 'g'), '.5882353');
+        out = out.replace(vRe('pn'), '1.7');
+        // dt, pb, pr, pg, po
+        out = out.replace(vRe('dt'), '3');
+        out = out.replace(vRe('pb'), '.0044');
+        out = out.replace(vRe('pr'), '-.0559');
+        out = out.replace(vRe('pg'), '-.0713');
+        out = out.replace(vRe('po'), '-.121');
+        return out;
+      };
+      for (const d of [...spRule.nodes]) {
+        if (scalarProps.has(d.prop)) {
+          // Provide fallback `3` inside `.gamut-soft-proof-ecg` so all 8 press scalars leave base `spRule`.
+          if (d.prop === pressMap.dt && ecgRule) {
+            ecgRule.walkDecls(ed => {
+              if (ed.value?.includes(`var(${d.prop})`)) ed.value = ed.value.replaceAll(`var(${d.prop})`, `var(${d.prop},3)`);
+            });
+          }
+          d.remove();
+          continue;
+        }
+        const folded = foldFogra(d.value);
+        if (folded !== d.value) {
+          nonFograRestore.push([d.prop, d.value]);
+          d.value = folded;
+        }
+      }
+      if (nonFograRestore.length) {
+        nonFograRestore.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+        const body = nonFograRestore.map(([p, v]) => `${p}:${v}`).join(';');
+        const selCls = '.gamut-soft-proof.gamut-press-uncoated,.gamut-cmyk-from.gamut-press-uncoated,.gamut-soft-proof.gamut-press-newsprint,.gamut-cmyk-from.gamut-press-newsprint';
+        const restoreCss = `@container style(--gamut-press:uncoated) or style(--gamut-press:newsprint){.gamut-soft-proof,.gamut-cmyk-from{${body}}}\n${selCls}{${body}}`;
+        uncoatedRule.before(postcss.parse(restoreCss));
+      }
+    }
+  }
+
+  // 3. Zero-duplication Chrome/WebKit if() fast-paths on soft-proof for default bpc=0 and paper-sim=0.
+  const lTDecl = spRule.nodes.find(d => d.prop === '--gamut--v10' && d.value?.includes('--gamut-bpc'));
+  const outDecl = spRule.nodes.find(d => d.prop === '--gamut-out');
+  const paMacro = spRule.nodes.find(d => d.value?.includes('--gamut-paper-sim'));
+  const spIfDecls = [];
+  if (lTDecl) {
+    const srcM = lTDecl.value.match(/^lab\(from color\(from (var\(--gamut--[\w-]+\)) srgb-linear /);
+    if (srcM) {
+      // Preserve parameterized pb for uncoated/newsprint when bpc != 0 via fallback var(--pb, .0044)
+      const pbProp = uncoatedRule?.nodes.find(d => d.value === '.022')?.prop;
+      const bpcSlow = pbProp ? lTDecl.value.replaceAll('.0044', `var(${pbProp},.0044)`) : lTDecl.value;
+      spIfDecls.push(['--gamut--v10', `if((not style(--gamut-bpc)) or style(--gamut-bpc:0):lab(from ${srcM[1]} l a b/1);else:${bpcSlow})`]);
+    }
+  }
+  if (outDecl && paMacro) {
+    const suffix = ` var(${paMacro.prop}))`;
+    if (outDecl.value.startsWith('color(from ') && outDecl.value.endsWith(suffix)) {
+      const innerLin = outDecl.value.slice('color(from '.length, -suffix.length);
+      spIfDecls.push(['--gamut-out', `if((not style(--gamut-paper-sim)) or style(--gamut-paper-sim:0):${innerLin};else:${outDecl.value})`]);
+    }
+  }
+  if (spIfDecls.length) {
+    spIfDecls.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    spRule.after(postcss.parse(`@supports (color:if(style(--a:b):red)){.gamut-soft-proof,.gamut-cmyk-from{${spIfDecls.map(([p, v]) => `${p}:${v}`).join(';')}}}`));
+  }
+
+  // 4. Rewrite clamp(0,(1 - 1/(1 + max(0,b*r)))/.85,1) -> progress(1 - 1/(1 + max(0,b*r)),0,.85) in k0.
+  for (const d of spRule.nodes) {
+    if (d.prop === '--gamut--v11' && d.value) {
+      d.value = d.value.replace(/clamp\(0,\(1 - 1\/\(1 \+ max\(0,b\*([rg])\)\)\)\/\.85,1\)/g, 'progress(1 - 1/(1 + max(0,b*$1)),0,.85)');
+    }
+  }
+
+  // Keep canonical lexicographic declaration order in spRule
+  const sortedSp = [...spRule.nodes].sort((a, b) => ((a.prop ?? '') < (b.prop ?? '') ? -1 : (a.prop ?? '') > (b.prop ?? '') ? 1 : 0));
+  spRule.removeAll();
+  for (const n of sortedSp) spRule.append(n);
+
   const layer = root.nodes.find(n => n.name === 'layer' && n.params === 'gamutant');
   registerPlanck(root, layer);
+  scopeSpectralRules(root, layer, postcss);
   layer.before([spot, metric.prop, residual.prop].map(key =>
     "@property " + key + "{syntax:'<color>';inherits:false;initial-value:black}").join('\n'));
   return root.toString();
+}
+
+// Scope spectral-31 custom properties to the modifier/illuminant rules that actually read them.
+// Blink's StyleCascade::Apply() and WebKit eagerly substitute every custom property on a matched
+// element even when unread; moving glaze/thin-film/fluoresce/km/non-D65 properties off base
+// `.gamut-spectral-31` and gating `.gamut-spectral-km` overrides on `if()` eliminates ~45 dead
+// custom-property substitutions per element across all three engines.
+function scopeSpectralRules(root, layer, postcss) {
+  let baseRule = null, kmRule = null, glazeRule = null, tfRule = null, flRule = null, camRule = null;
+  let ifKmRule = null;
+  const nonD65Rules = [];
+  const otherRules = [];
+  root.walkRules(r => {
+    const sel = r.selector;
+    if (r.parent?.type === 'atrule' && r.parent.name === 'container' && r.parent.params.includes('--gamut-illuminant:')) {
+      nonD65Rules.push(r);
+      return;
+    }
+    if (r.parent?.type === 'atrule' && r.parent.name === 'supports' && r.parent.params.includes('if(') && !r.parent.params.includes('not ') && sel === '.gamut-spectral-km') {
+      ifKmRule = r;
+      return;
+    }
+    if (r.parent?.type === 'atrule' && r.parent.name === 'supports') {
+      if (sel.includes('spectral-') || sel.includes('illuminant-') || sel.includes('metamer')) otherRules.push(r);
+      return;
+    }
+    if (sel.startsWith('.gamut-spectral-31,') && !sel.includes('.gamut-illuminant-')) baseRule = r;
+    else if (sel === '.gamut-spectral-km') kmRule = r;
+    else if (sel === '.gamut-spectral-glaze') glazeRule = r;
+    else if (sel === '.gamut-spectral-thin-film') tfRule = r;
+    else if (sel === '.gamut-spectral-fluoresce') flRule = r;
+    else if (sel === '.gamut-spectral-camera') camRule = r;
+    else if (/^\.gamut-illuminant-(?!d65$)/.test(sel)) nonD65Rules.push(r);
+    else if (sel.includes('.gamut-spectral-31') || sel.includes('.gamut-illuminant-')) otherRules.push(r);
+  });
+  if (!baseRule || !kmRule || !glazeRule || !tfRule || !flRule || !camRule) return;
+
+  // 1. Demote any registerCopies-promoted basis bank (`--gamut--v*` with `clamp(0,b + ` or `clamp(0,g + `)
+  //    on baseRule back to an unregistered local so `.gamut-spectral-km` skips 2 dead registered <color> evals.
+  const spectralScopeRules = [baseRule, kmRule, glazeRule, tfRule, flRule, camRule, ...nonD65Rules, ...otherRules];
+  if (ifKmRule) spectralScopeRules.push(ifKmRule);
+  let demotedIdx = 0;
+  for (const d of [...baseRule.nodes]) {
+    if (!d.prop?.startsWith('--gamut--v')) continue;
+    if (!/clamp\(0,[gb] \+ /.test(d.value)) continue;
+    const oldProp = d.prop;
+    const newProp = `--gamut--es-b${demotedIdx++}`;
+    d.prop = newProp;
+    for (const r of spectralScopeRules) {
+      r.walkDecls(decl => {
+        if (decl.value.includes(`var(${oldProp}`)) {
+          decl.value = decl.value.replaceAll(`var(${oldProp})`, `var(${newProp})`).replaceAll(`var(${oldProp},`, `var(${newProp},`);
+        }
+      });
+    }
+  }
+
+  // 1b. Find the full 11-bank D65 tree on baseRule (referenced by non-KM D65 and custom-spectrum KM).
+  const d65FullNode = baseRule.nodes.find(d => d.prop?.startsWith('--gamut--e') && d.value?.length > 2000 && d.value.startsWith('color-mix(in srgb-linear,'));
+  if (d65FullNode) {
+    for (const d of baseRule.nodes) {
+      if (!d.prop?.startsWith('--gamut--e') || d === d65FullNode) continue;
+      if (!d.value?.startsWith('srgb-linear calc(')) continue;
+      const needle = `var(${d.prop})`;
+      if (d65FullNode.value.includes(needle)) {
+        d65FullNode.value = d65FullNode.value.replaceAll(needle, d.value);
+      }
+    }
+  }
+
+  // 2. Iteratively move custom properties from baseRule whose ONLY consumers are a single modifier or non-D65/camera/fl.
+  const nonD65IllSel = '.gamut-illuminant-a,.gamut-illuminant-d50,.gamut-illuminant-fl2,.gamut-illuminant-fl11,.gamut-illuminant-led-b1,.gamut-illuminant-sodium-hps,.gamut-illuminant-uv,.gamut-illuminant-kelvin';
+  const nonD65Cond = ['a', 'd50', 'fl2', 'fl11', 'led-b1', 'sodium-hps', 'uv', 'kelvin']
+    .map(id => `style(--gamut-illuminant:${id})`).join(' or ');
+  const movedToNonD65 = [];
+  const movedToNonD65Cam = [];
+  const movedToNonD65Fl = [];
+  const hasRef = (ruleList, prop) => {
+    const p1 = `var(${prop})`, p2 = `var(${prop},`;
+    return ruleList.some(r => r.nodes.some(n => n.value && (n.value.includes(p1) || n.value.includes(p2))));
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const d of [...baseRule.nodes]) {
+      const p = d.prop;
+      if (!p?.startsWith('--gamut--e')) continue;
+      // Check consumers across all rules (excluding d itself)
+      const p1 = `var(${p})`, p2 = `var(${p},`;
+      const inBase = baseRule.nodes.some(n => n !== d && n.value && (n.value.includes(p1) || n.value.includes(p2)));
+      if (inBase) continue;
+      const inKm = hasRef([kmRule, ...(ifKmRule ? [ifKmRule] : [])], p);
+      const inGlz = hasRef([glazeRule], p);
+      const inTf = hasRef([tfRule], p);
+      const inFl = hasRef([flRule], p);
+      const inCam = hasRef([camRule], p);
+      const inNonD65 = hasRef(nonD65Rules, p)
+        || movedToNonD65.some(x => x.value.includes(p1) || x.value.includes(p2))
+        || movedToNonD65Cam.some(x => x.value.includes(p1) || x.value.includes(p2))
+        || movedToNonD65Fl.some(x => x.value.includes(p1) || x.value.includes(p2));
+      const inOther = hasRef(otherRules, p);
+      if (inOther) continue;
+      const flags = [inKm, inGlz, inTf, inFl, inCam, inNonD65];
+      const count = flags.filter(Boolean).length;
+      if (count === 1) {
+        d.remove();
+        if (inKm) kmRule.prepend(d);
+        else if (inGlz) glazeRule.prepend(d);
+        else if (inTf) tfRule.prepend(d);
+        else if (inFl) flRule.prepend(d);
+        else if (inCam) camRule.prepend(d);
+        else if (inNonD65) movedToNonD65.push(d);
+        changed = true;
+      } else if (count === 2 && inNonD65 && inCam) {
+        d.remove();
+        movedToNonD65Cam.push(d);
+        changed = true;
+      } else if (count === 2 && inNonD65 && inFl) {
+        d.remove();
+        movedToNonD65Fl.push(d);
+        changed = true;
+      }
+    }
+  }
+
+  const fmtMoved = (decls) => [...decls].sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : 0))
+    .map(d => `${d.prop}:${d.value}`).join(';');
+  const appendShared = (sel, decls, withContainer) => {
+    if (!decls.length) return;
+    const body = fmtMoved(decls);
+    const parsed = postcss.parse(`${sel}{${body}}${withContainer ? `\n@container ${nonD65Cond}{${baseRule.selector}{${body}}}` : ''}`);
+    baseRule.after(parsed);
+  };
+  appendShared(nonD65IllSel, movedToNonD65, true);
+  appendShared(`${nonD65IllSel},.gamut-spectral-camera`, movedToNonD65Cam, true);
+  appendShared(`${nonD65IllSel},.gamut-spectral-fluoresce`, movedToNonD65Fl, true);
+
+  // 3. On IF_SUPPORTS `.gamut-spectral-km`, gate the 3.8 KB full 11-bank D65 tree, `--gamut--s31-kmf`,
+  //    and the 8 flat-bank KM overrides behind `if()` so Blink/WebKit never substitute them when unset!
+  //    Also neutralize base-only RGB basis banks (`--gamut--es-b0`, `--gamut--es-b1`) that `.gamut-spectral-km`
+  //    never reads, restoring them on `.gamut-spectral-glaze`.
+  for (const d of baseRule.nodes) {
+    if (d.prop === '--gamut--es-b0' || d.prop === '--gamut--es-b1') {
+      kmRule.prepend({ prop: d.prop, value: 'initial' });
+      glazeRule.prepend({ prop: d.prop, value: d.value });
+    }
+  }
+  if (ifKmRule) {
+    const kmaDecl = kmRule.nodes.find(d => d.value?.startsWith('var(--gamut-s0,var(--gamut-p2-s0,'));
+    const kmfDecl = kmaDecl && kmRule.nodes.find(d => d.value?.startsWith(`color-mix(in srgb-linear,var(${kmaDecl.prop}) 0%,`));
+    if (kmaDecl && kmfDecl && d65FullNode) {
+      ifKmRule.prepend({ prop: kmfDecl.prop, value: 'initial' });
+      ifKmRule.prepend({ prop: d65FullNode.prop, value: `if(style(${kmaDecl.prop}):${d65FullNode.value};else:initial)` });
+    }
+    for (const d of kmRule.nodes) {
+      const m = d.value?.match(/^color\(from color-mix\(in srgb-linear,color\(from var\(--gamut-s(\d+),color-mix\(/);
+      if (!m) continue;
+      const k = m[1];
+      ifKmRule.prepend({ prop: d.prop, value: `if(style(--gamut-s${k}) or style(--gamut-p2-s${k}):${d.value};else:initial)` });
+    }
+  }
+  // Keep canonical lexicographic declaration order in every modified rule (0 firefox-custom-prop-order findings).
+  for (const r of [baseRule, kmRule, glazeRule, tfRule, flRule, camRule, ifKmRule].filter(Boolean)) {
+    const sorted = [...r.nodes].sort((a, b) => ((a.prop ?? '') < (b.prop ?? '') ? -1 : (a.prop ?? '') > (b.prop ?? '') ? 1 : 0));
+    r.removeAll();
+    for (const n of sorted) r.append(n);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -517,11 +853,8 @@ function buildSpectral31Part() {
   // Shared 31-band illuminant & block-sparse basis combinators
   const { kBanks, staticData, planck, nonD65Ids } = buildIlluminantCombinator(d);
   const nonD65All = [...nonD65Ids, 'kelvin'];
-  const basis1Raw = buildBasisBanksDag(d, inLin);
-  const bbPin = d.pin(basis1Raw[0], { name: 'bb', reason: 'spectral-basis-b' });
-  const bgPin = d.pin(basis1Raw[4], { name: 'bg', reason: 'spectral-basis-g' });
-  const brPin = d.pin(basis1Raw[7], { name: 'br', reason: 'spectral-basis-r' });
-  const basis1 = basis1Raw.map((b, k) => (k < 2 ? bbPin : (k === 4 || k === 5) ? bgPin : k >= 7 ? brPin : b));
+  // Leave bb/bg/br unpinned so .spectral-km pays 0 registered <color> barrier cost for unused flat basis banks.
+  const basis1 = buildBasisBanksDag(d, inLin);
   const basis2Raw = buildBasisBanksDag(d, in2Ref);
   const v2Name = (k) => (k < 2 ? 'vb' : k === 4 || k === 5 ? 'vg' : k >= 7 ? 'vr' : `v${k}`);
   const basis2 = Array.from({ length: 11 }, (_, k) =>
@@ -552,7 +885,8 @@ function buildSpectral31Part() {
     nonD65All.map((id) => ({ cond: { kind: 'style', prop: '--gamut-illuminant', value: id }, value: lrGen })),
     lrD65,
   );
-  const lr = d.pin(lrSel, { name: 'lr', reason: 'sample-lms-quadrature' });
+  // `lr` has fan-out 1 on every codepath; leave unpinned to save a registered <color> barrier on every element.
+  const lr = lrSel;
 
   // Precomputed 3-channel LMS white point for ALL static illuminants (0 cmfBankDag, 0 sum11, 0 powf!);
   // only continuous `--gamut-kelvin` integrates `kBanks` at runtime.
@@ -621,12 +955,12 @@ function buildSpectral31Part() {
   const kmWRef = d.input('--gamut--s31-w', { kind: 'num', range: [0, 1] });
   const kmKsCh = (c) => {
     const cl = d.clamp(1e-4, d.ch(c), 1);
-    return d.add(d.div(0.5, cl), d.mul(0.5, cl));
+    return d.add(d.div(1, cl), cl);
   };
   const kmRfCh = (c) => {
-    // Mix F = 1 + K/S directly. Recover R using F + sqrt(F^2 - 1).
-    const f = d.max(1, d.ch(c));
-    return d.div(1, d.add(f, d.sqrt(d.max(0, d.sub(d.mul(d.ch(c), d.ch(c)), 1)))));
+    // Mix G = 2*(1 + K/S) = 1/R + R directly (0 multiplies in toKs). Recover R = 2 / (G + sqrt(G^2 - 4)).
+    const g = d.max(2, d.ch(c));
+    return d.div(2, d.add(g, d.sqrt(d.max(0, d.sub(d.mul(d.ch(c), d.ch(c)), 4)))));
   };
   // The flat red, green and blue ranges of the RGB basis use the same
   // reflectance per band. Mix all three flat values once. A measured spectrum
@@ -661,7 +995,8 @@ function buildSpectral31Part() {
     kmDecls.push({ name: '--gamut--s31-r' + k, node });
   }
   // Exact 4-term D65 integral for .spectral-km when no flat bank (0,1,4,5,7..10) has a custom spectrum:
-  // collapses 8 flat banks into 1 3x3 matrix on `rgb` + 3 transition banks (2,3,6) -> 3 color-mix() instead of 10!
+  // pre-multiplies LMS_D65_TO_SRGB directly into all 4 bank matrices so `.spectral-km` outputs sRGB-linear
+  // directly (skipping the outer 3x3 LMS->sRGB color(from) hop AND collapsing 10 mixes -> 3 or 1 4-arg mix!).
   const d65Q = staticData.d65.qSpd;
   const flatWeights = (ks) => [0, 1, 2].map((c) => {
     let s = 0;
@@ -674,19 +1009,36 @@ function buildSpectral31Part() {
   const flatR = flatWeights([7, 8, 9, 10]);
   const flatG = flatWeights([4, 5]);
   const flatB = flatWeights([0, 1]);
-  const kmFlatLms = d.rel(
+  const flatLmsMat = [0, 1, 2].map((c) => [flatR[c], flatG[c], flatB[c]]);
+  const flatSrgbMat = mm(LMS_D65_TO_SRGB, flatLmsMat);
+  const kmFlatSrgb = d.rel(
     rgb,
     'srgb-linear',
-    [0, 1, 2].map((c) => dotChDag(d, [flatR[c], flatG[c], flatB[c]], ['r', 'g', 'b'], 4, true)),
+    [0, 1, 2].map((c) => dotChDag(d, flatSrgbMat[c], ['r', 'g', 'b'], 4, true)),
     1,
   );
   const kmR = (k) => d.input(`--gamut--s31-r${k}`, { kind: 'color', noneSafe: true, symbolic: false });
+  const cmfD65BankSrgb = (src, k) => {
+    const i0 = 3 * k;
+    const lmsMat = [0, 1, 2].map((c) => [0, 1, 2].map((j) => 4 * CMF_B[i0 + j][c] * d65Q[i0 + j]));
+    const srgbMat = mm(LMS_D65_TO_SRGB, lmsMat);
+    return d.rel(src, 'srgb-linear', [0, 1, 2].map((c) => dotChDag(d, srgbMat[c], ['r', 'g', 'b'], 4, true)), 1);
+  };
+  const kmLeaf2 = cmfD65BankSrgb(kmR(2), 2);
+  const kmLeaf3 = cmfD65BankSrgb(kmR(3), 3);
+  const kmLeaf6 = cmfD65BankSrgb(kmR(6), 6);
   const kmFastD65 = d.mix(
     'srgb-linear',
-    d.mix('srgb-linear', kmFlatLms, cmfD65BankDag(d, kmR(2), 2, d65Q, 4)),
-    d.mix('srgb-linear', cmfD65BankDag(d, kmR(3), 3, d65Q, 4), cmfD65BankDag(d, kmR(6), 6, d65Q, 4)),
+    d.mix('srgb-linear', kmFlatSrgb, kmLeaf2),
+    d.mix('srgb-linear', kmLeaf3, kmLeaf6),
   );
-  modifierNodes.push(...kmDecls.map(x => x.node), kmFastD65);
+  const kmFastD65Narg = d.mixN('srgb-linear', [
+    { color: kmFlatSrgb, pct: 0.25 },
+    { color: kmLeaf2, pct: 0.25 },
+    { color: kmLeaf3, pct: 0.25 },
+    { color: kmLeaf6, pct: 0.25 },
+  ]);
+  modifierNodes.push(...kmDecls.map(x => x.node), kmFastD65, kmFastD65Narg);
   d.addModifier('.spectral-km', kmDecls);
 
   // 3. .spectral-glaze: 31-band Kubelka (1948) two-flux translucent glazing
@@ -917,6 +1269,7 @@ function buildSpectral31Part() {
     };
     const d65OutCss = emitColorOrAny(d, d65OutDirect.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet });
     const kmFastD65Css = emitColorOrAny(d, kmFastD65.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet });
+    const kmFastD65NargCss = emitColorOrAny(d, kmFastD65Narg.id, kAndKuRef, { topExpr: true, opaqueBarriers: opaqueSet });
     const lmsoVar = cls.varName.get(lmsEff.id);
     const gnoVar = cls.varName.get(gnEff.id);
     const rules = [];
@@ -944,14 +1297,19 @@ function buildSpectral31Part() {
     planckPairs.push([lrSelVar, `var(${lrGenVar})`]);
     planckPairs.push(['__NON_D65_OUT__', '1']);
     rules.push(`.illuminant-kelvin { ${sortDeclsStr(planckPairs)} }`);
-    // .spectral-km exact 4-term D65 fast path via IACVT short-circuit when all 16 flat-bank overrides are unset.
+    // .spectral-km exact 4-term direct-to-sRGB D65 fast path (emitted BEFORE non-D65 illuminant rules
+    // so `@container style(--gamut-illuminant: ...)` / `.illuminant-*` / `.spectral-camera` / `.spectral-fluoresce`
+    // cleanly override `--gamut-out`!).
     const kmFlatNames = [0, 1, 4, 5, 7, 8, 9, 10].flatMap((k) => [`--gamut-s${k}`, `--gamut-p2-s${k}`]);
     const kmAnyExpr = kmFlatNames.reduceRight((acc, nm) => (acc ? `var(${nm}, ${acc})` : `var(${nm})`), '');
-    rules.push(
-      `.spectral-km { --gamut--s31-kma: ${kmAnyExpr}; --gamut--s31-kmf: color-mix(in srgb-linear, var(--gamut--s31-kma) 0%, var(--gamut--s31-d65-full) 100%); --gamut--s31-d65: var(--gamut--s31-kmf, ${kmFastD65Css}); }`,
-    );
+    const kmEarlyRules = [
+      `.spectral-km { --gamut--s31-kma: ${kmAnyExpr}; --gamut--s31-kmf: color-mix(in srgb-linear, var(--gamut--s31-kma) 0%, ${d65OutCss} 100%); --gamut--s31-km4: ${kmFastD65Css}; --gamut-out: var(--gamut--s31-kmf, var(--gamut--s31-km4)); }`,
+      `${COLOR_MIX_3_SUPPORTS} {\n  .spectral-km { --gamut--s31-km4: ${kmFastD65NargCss}; }\n}`,
+      `${IF_SUPPORTS} {\n  .spectral-km { --gamut-out: if(style(--gamut--s31-kma): ${d65OutCss}; else: var(--gamut--s31-km4)); }\n}`,
+    ];
+    rules.push(`.spectral-fluoresce { --gamut-out: ${d65OutCss}; }`);
     rules.push('.spectral-camera { __NON_D65_OUT__: 1; }');
-    return { rules, lrSelVar, lwVar, lmsoVar, gnoVar, d65OutCss };
+    return { rules, kmEarlyRules, lrSelVar, lwVar, lmsoVar, gnoVar, d65OutCss };
   };
 
   d.meta.modifierNodes = modifierNodes;
@@ -975,6 +1333,7 @@ function buildSpectral31Part() {
     scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 7, fuse: false },
     clsOpts: {
       selector: baseSel,
+      hueRegister: { name: '--gamut--res', source: 'var(--gamut-substrate, var(--gamut-pigment-1, var(--gamut-in, #808080)))' },
       prefix: '--gamut--s31-',
       styleSelectMode: 'container-only',
       publicRegisters: [
@@ -1165,7 +1524,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   // seven times here, against nineteen in the plain form.
   const PI180 = Math.PI / 180;
   // no pow(): 1 / (1 + kc)^2 is written out, the cube is a ratio, and (8 + 7 cos)^2 is a sum of two cosines
-  const inv2 = (k) => d.div(1, d.pow(d.add(1, d.mul(d.num(k, 5), 'c')), 2));
+  const inv2 = (k) => d.pow(d.add(1, d.mul(d.num(k, 5), 'c')), -2);
   const pC2 = inv2(0.02925), pH2 = inv2(0.00975);
   const th = (m) => d.cos(d.mul(d.num(m * PI180, 8), d.sub('h', 95)));
   const hd2 = d.add(88.5, d.mul(112, th(1)), d.mul(24.5, th(2)));
@@ -1259,14 +1618,29 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     const x0 = d.pin(runSolves(uw, flat, false, anchorCount, ...BOX, true), { name: 'xa2', reason: 'sp-anchor-k0' });
     const xB = d.pin(runSolves(d.mix('srgb-linear', d.rel(uw, 'srgb-linear', LANES, null), kBAl), flat, true, anchorCount, ...BOX, true), { name: 'xb2', reason: 'sp-anchor-kb' });
 
-    // K interval: per ink, the K = 0 anchor in blue and the K_B anchor in alpha as (x + 1) / 3; red and green keep the running bounds.
-    let acc = null;
-    for (let i = 0; i < 3; i++) {
-      const pair = d.mix('srgb-linear', d.rel(x0, 'srgb-linear', [null, null, LANES[i]], null), d.rel(xB, 'srgb-linear', [null, null, null], d.div(d.add(d.ch(LANES[i]), 1), 3)));
-      const dx = d.max(SLOPE, d.add(d.sub(d.ch('b'), d.mul(3, d.ch('alpha'))), 1));
-      const up = d.div(d.sub(d.ch('b'), 1), dx), dn = d.div(d.ch('b'), dx);
-      acc = d.rel(acc ? d.mix('srgb-linear', acc, pair) : pair, 'srgb-linear', [acc ? d.max(d.ch('r'), up) : d.max(0, up), acc ? d.min(d.ch('g'), dn) : dn, null], null);
-    }
+    // K interval: pair C and M together in one color-mix (x0.r, x0.g, xB.r / (xB.g + 1)/3) to save 2 color-mix() + 3 rel(),
+    // then fold Y in one final mix. Red and green keep the running bounds.
+    const pair01 = d.mix('srgb-linear',
+      d.rel(x0, 'srgb-linear', ['r', 'g', null], null),
+      d.rel(xB, 'srgb-linear', [null, null, 'r'], d.div(d.add(d.ch('g'), 1), 3)),
+    );
+    const dx0 = d.max(SLOPE, d.sub(d.ch('r'), d.ch('b')));
+    const dx1 = d.max(SLOPE, d.add(d.sub(d.ch('g'), d.mul(3, d.ch('alpha'))), 1));
+    const acc01 = d.rel(pair01, 'srgb-linear', [
+      d.max(0, d.div(d.sub(d.ch('r'), 1), dx0), d.div(d.sub(d.ch('g'), 1), dx1)),
+      d.min(d.div(d.ch('r'), dx0), d.div(d.ch('g'), dx1)),
+      null,
+    ], null);
+    const pair2 = d.mix('srgb-linear',
+      d.rel(x0, 'srgb-linear', [null, null, 'b'], null),
+      d.rel(xB, 'srgb-linear', [null, null, null], d.div(d.add(d.ch('b'), 1), 3)),
+    );
+    const dx2 = d.max(SLOPE, d.add(d.sub(d.ch('b'), d.mul(3, d.ch('alpha'))), 1));
+    const acc = d.rel(d.mix('srgb-linear', acc01, pair2), 'srgb-linear', [
+      d.max(d.ch('r'), d.div(d.sub(d.ch('b'), 1), dx2)),
+      d.min(d.ch('g'), d.div(d.ch('b'), dx2)),
+      null,
+    ], null);
     // blue: .85 K_B / (1 - .85 K_B), from alpha = .5 + .5 K_B
     const sB1 = d.rel(kBAl, 'srgb-linear', [null, null, d.sub(d.div(1, d.sub(1.85, d.mul(1.7, d.ch('alpha')))), 1)], 1);
     const bound = (c) => d.clamp(0, d.div(d.sub(1, d.div(1, d.add(1, d.max(0, d.mul(d.ch('b'), d.ch(c)))))), 0.85), 1);
@@ -1358,18 +1732,20 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   // Four times the half-sum's square less the half-difference's is the product; the lightness lane stays within 50 +- 36.
   const sq4 = (src, k) => d.rel(src, 'lab', [d.add(50, d.mul(k, d.mul(d.sub('l', 50), d.sub('l', 50)))), d.mul(k, d.ch('a'), d.ch('a')), d.mul(k, d.ch('b'), d.ch('b'))], 1);
   const qMulExpr = (delta) => d.mix('lab', d.mix('lab', sq4(d.mix('lab', delta, Q1), 4), sq4(d.mix('lab', delta, nQ1), -4)), mulLabK2(d.rel(delta, 'lab', [50, 'b', 'a'], null), w1Al));
-  // Sum each half's three squares before mixing. Preserve the lightness
-  // clamp of the old +/- Lab result even outside the press gamut.
-  const diagonal = (A) => {
-    const offset = d.min(d.num(7.071068, 7), d.abs(d.sub('l', 50)));
-    const norm = d.pow(d.hypot(offset, 'a', 'b'), 2);
-    const scaled = d.mul(4, norm);
+  // Sum each half's three squares before mixing. For Jacobian steps (|dL| <= 1.3), |l - 50| << 7.07 so no clamp needed,
+  // and using `* 2` + `a * b` shares the exact same `2 * pow(hypot(...), 2)` norm macro as `stepCh`!
+  // Alarm mode (`clampL = true`) keeps the 7.071068 lightness cap and `* 4` scale for exact DeltaE00 readout.
+  const diagonal = (A, clampL = false) => {
+    const norm = clampL
+      ? d.pow(d.hypot(d.min(d.num(7.071068, 7), d.abs(d.sub('l', 50))), 'a', 'b'), 2)
+      : d.add(d.mul(d.sub('l', 50), d.sub('l', 50)), d.mul('a', 'a'), d.mul('b', 'b'));
+    const scaled = d.mul(clampL ? 4 : 2, norm);
     const half = (B, value) => d.rel(d.mix('lab', sqLab(A), B), 'lab', [50, 0, value], 1);
     return d.mix('lab', half(Q1, scaled), half(nQ1, d.neg(scaled)));
   };
-  const denOf = (A) => d.mix('lab',
-    diagonal(A),
-    mulLabK2(d.rel(A, 'lab', [50, 0, d.mul(2, d.ch('a'), d.ch('b'))], null), w1Al, true),
+  const denOf = (A, clampL = false) => d.mix('lab',
+    diagonal(A, clampL),
+    mulLabK2(d.rel(A, 'lab', [50, 0, clampL ? d.mul(2, d.ch('a'), d.ch('b')) : d.mul(d.ch('a'), d.ch('b'))], null), w1Al, true),
   );
   const stepCh = (A, g, nG, denExpr, ch) => {
     // The dot product is the difference of the squared norms of two
@@ -1378,7 +1754,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     const plus = d.rel(d.mix('lab', A, g), 'lab', [50, norm, 0], 1);
     const minus = d.rel(d.mix('lab', A, nG), 'lab', [50, d.neg(norm), 0], 1);
     const nm = d.mix('lab', plus, minus);
-    const al = d.rel(d.mix('lab', nm, denExpr), 'lab', [50, 0, 0], d.clamp(0.15, d.add(0.5, d.div(d.mul(0.17, d.ch('a')), d.max(1e-4, d.ch('b')))), 0.85));
+    const al = d.rel(d.mix('lab', nm, denExpr), 'lab', [50, 0, 0], d.clamp(0.15, d.add(0.5, d.div(d.mul(0.085, d.ch('a')), d.max(5e-5, d.ch('b')))), 0.85));
     if (ch === 0) return d.rel(al, 'srgb-linear', [d.mul(4, d.sub(d.ch('alpha'), 0.5)), 0, 0], 1);
     if (ch === 1) return d.rel(al, 'srgb-linear', [0, d.mul(4, d.sub(d.ch('alpha'), 0.5)), 0], 1);
     if (ch === 2) return d.rel(al, 'srgb-linear', [0, 0, d.mul(2, d.sub(d.ch('alpha'), 0.5))], 1);
@@ -1421,7 +1797,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   // Each ink supplies one lane. Missing neighbors copy that lane through
   // both mixes. Preserve the first lane's old cap of 100 / 4.
   const qDen = d.pin(d.mix('lab',
-    d.mix('lab', d.rel(denOf(d1c), 'lab', [d.min(25, 'b'), null, null], 1), d.rel(denOf(d1m), 'lab', [null, 'b', null], 1)),
+    d.mix('lab', d.rel(denOf(d1c), 'lab', [d.min(12.5, 'b'), null, null], 1), d.rel(denOf(d1m), 'lab', [null, 'b', null], 1)),
     d.rel(denOf(d1y), 'lab', [null, null, 'b'], 1),
   ), { name: 'q1', reason: 'sp-curv-pack' });
   const denC = d.rel(qDen, 'lab', [50, 0, 'l'], 1);
@@ -1479,7 +1855,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   // 1. .soft-proof-alarm & .soft-proof-heatmap (live press DeltaE00 + OOG warning + heatmap)
   const dLabAl = scaleLab(d.mix('lab', d.rel(finalLin, 'lab', ['l', 'a', 'b'], 1), nlT), 0.1);
   const dLabAlRef = d.input('--gamut--sp-ad', { kind: 'color', noneSafe: true, symbolic: false });
-  const deLab = d.rel(denOf(dLabAlRef), 'lab', [50, 0, 0], d.clamp(0, d.div(d.sqrt(d.max(0, d.ch('b'))), 10), 1));
+  const deLab = d.rel(denOf(dLabAlRef, true), 'lab', [50, 0, 0], d.clamp(0, d.div(d.sqrt(d.max(0, d.ch('b'))), 10), 1));
   const deNode = d.rel(deLab, 'srgb-linear', [d.mul(200, d.ch('alpha')), 0, 0], 1);
   const deRef = d.input('--gamut-press-de', { kind: 'color', noneSafe: true, symbolic: false });
 
@@ -1600,6 +1976,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     aliasBarrierToOutput: { barrier: '--gamut--sp-cnm', output: '--gamut-cmyk-cmy' },
     clsOpts: {
       selector: baseSel,
+      hueRegister: { name: '--gamut--res', source: 'var(--gamut-in, #808080)' },
       prefix: '--gamut--sp-',
       styleSelectMode: 'container-only',
       publicRegisters: [
@@ -1650,12 +2027,24 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
         ds.mul(ds.ch('b'), ds.add(1, ds.mul(pSim, Ps.po))),
       ], 1);
       ds.output('--gamut-out', paS);
-      const spFn = lowerFn(ds, scheduleDag(ds, { maxBarriers: 0 }), spPool, {
+      let spFn = lowerFn(ds, scheduleDag(ds, { maxBarriers: 0 }), spPool, {
         fnName: '--gamut-soft-proof',
         args: ['--gamut-in', '--gamut-gcr', '--gamut-tac', '--gamut-bpc', '--gamut-paper-sim none', '--gamut-press: fogra39'],
         fallback: 'var(--gamut-in, transparent)',
         outProp: '--gamut-out',
       }).css;
+      // Fast-path default paper-sim=0 inside --gamut-soft-proof(): inline paper-tint scalars (--_u3..u5) into else:
+      // so Blink skips both the outer color(from) AND 3 press if() checks whenever --gamut-paper-sim is unset/none/0.
+      const uMap = new Map();
+      spFn = spFn.replace(/^\s*(--_u[345]):\s*([^;]+);\n/gm, (_, k, v) => { uMap.set(k, v); return ''; });
+      spFn = spFn.replace(
+        /result:\s*(color\(from (color\(from color\(from color\(from --gamut--sp-core[\s\S]+?\)\)) srgb-linear calc\(r \* \(1 \+ var\(--_p0, 0\)[^;]+);/,
+        (_, fullExpr, innerPn) => {
+          let slow = fullExpr;
+          for (const [k, v] of uMap) slow = slow.replaceAll(`var(${k})`, v);
+          return `result: if((not style(--gamut-paper-sim)) or style(--gamut-paper-sim: none) or style(--gamut-paper-sim: 0): ${innerPn}; else: ${slow});`;
+        },
+      );
       return [spFn, cmykFn];
     })(),
   };
@@ -1758,6 +2147,12 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
             );
           }
         }
+        if (pr.kmEarlyRules?.length) {
+          const cqIdx = baseCss.indexOf('@container style(--gamut-illuminant:');
+          const block = `\n${pr.kmEarlyRules.join('\n')}\n`;
+          if (cqIdx >= 0) baseCss = baseCss.slice(0, cqIdx) + block + baseCss.slice(cqIdx);
+          else baseCss += block;
+        }
         if (pr.lwVar) {
           const kIdx = baseCss.indexOf('@container style(--gamut-illuminant: kelvin)');
           if (kIdx >= 0) {
@@ -1769,7 +2164,23 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
       }
     }
     const clsCss = extraPost ? `${baseCss}\n${extraPost}` : baseCss;
-    const mainFn = lowerFn(dag, sched, pool, fnOpts);
+    // For Chrome @function --gamut--sp-core, typed <color> params cost 0 @property — allow 28 barriers so
+    // nQ1, nD0, g0, nG2, and sqLab(d1c/m/y/Ak) compute ONCE instead of 2-6x!
+    const fnSched = partName === 'soft-proof'
+      ? scheduleDag(dag, { ...scheduleOpts, maxBarriers: 28 })
+      : sched;
+    const mainFn = lowerFn(dag, fnSched, pool, fnOpts);
+    if (partName === 'soft-proof') {
+      // Mirror soft-proof class speedups inside Chrome @function --gamut--sp-core():
+      //   1. Replace k0 clamp/div with progress(..., 0, .85)
+      //   2. Fast-path default bpc=0 on lT (skipping applyBp + pb press if()!)
+      mainFn.css = mainFn.css
+        .replace(/clamp\(0, \(1 - 1 \/ \(1 \+ max\(0, b \* ([rg])\)\)\) \/ \.85, 1\)/g, 'progress(1 - 1 / (1 + max(0, b * $1)), 0, .85)')
+        .replace(
+          /(--_b\d+:\s*--gamut--dc\d+\()(lab\(from color\(from (var\(--gamut-in, #808080\)) srgb-linear calc\(r \+ var\(--_p2, 0\)[^;]+l a b\))(\);)/,
+          (_, head, expr, src, tail) => `${head}if((not style(--gamut-bpc)) or style(--gamut-bpc: none) or style(--gamut-bpc: 0): lab(from ${src} l a b / 1); else: ${expr})${tail}`,
+        );
+    }
     const extras = extraFnOpts.map((opts) => lowerFn(dag, sched, pool, opts));
 
     classChunks.push(clsCss);

@@ -126,6 +126,7 @@ for (const [name, m] of [
   const gD65 = [0, 1, 2].map((i) => 1 - d100 + (d100 * mt[i]) / mw[i]);
   const zcD65 = camMmul(camMmul(ZCAM_CONE, inv(CAM_M16)), CAM_M16.map((r, i) => r.map((x) => x * gD65[i])));
   zcD65.forEach((r, i) => REF.push([`ZCAM D65 default 1-hop cone, row ${i + 1}`, r]));
+  inv(zcD65).forEach((r, i) => REF.push([`ZCAM D65 default 1-hop cone^-1, row ${i + 1}`, r]));
 }
 // JzCzhz oklab(0.99, +-0.002 cos/sin) -> xyz-d65 inverse Jacobian: 1/(3 * 0.99^2 * 0.002) * LMS_TO_OK * XYZ_TO_LMS_OK
 {
@@ -266,8 +267,19 @@ for (let k = 0; k < 10; k++) {
   const lmsD65 = BRAD31.map((r) => r[0] * (0.3127 / 0.3290) + r[1] * 1 + r[2] * ((1 - 0.3127 - 0.3290) / 0.3290));
   const lwD65 = [0, 1, 2].map((c) => CMF31_B.reduce((s, row, i) => s + row[c] * d65Q[i], 0));
   const gnD65 = [0, 1, 2].map((c) => lmsD65[c] / lwD65[c]);
-  for (const [i, r] of combine(X2S_M, inv(BRAD31)).entries()) {
-    REF.push([`Bradford D65-adapted LMS->sRGB-linear, row ${i + 1}`, r.map((v, c) => v * gnD65[c])]);
+  const lmsD65ToSrgb = combine(X2S_M, inv(BRAD31)).map((r) => r.map((v, c) => v * gnD65[c]));
+  for (const [i, r] of lmsD65ToSrgb.entries()) {
+    REF.push([`Bradford D65-adapted LMS->sRGB-linear, row ${i + 1}`, r]);
+  }
+  const flatLmsMat = [0, 1, 2].map((c) => [fR[c], fG[c], fB[c]]);
+  for (const [c, r] of combine(lmsD65ToSrgb, flatLmsMat).entries()) {
+    cieRows.push([`CIE 1931 31-band D65 KM flat banks->sRGB-linear ch ${c}`, r]);
+  }
+  for (const k of [2, 3, 6]) {
+    const bankLmsMat = [0, 1, 2].map((c) => [0, 1, 2].map((j) => CMF31_B[3 * k + j][c] * d65Q[3 * k + j] * 4));
+    for (const [c, r] of combine(lmsD65ToSrgb, bankLmsMat).entries()) {
+      cieRows.push([`CIE 1931 31-band D65 KM bank ${k}->sRGB-linear ch ${c}`, r]);
+    }
   }
 }
 for (let i = 0; i < 31; i++) {

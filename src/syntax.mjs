@@ -1263,6 +1263,13 @@ function selectPartSlice(f, got, name) {
   if (hasExplicitVariant) {
     // Explicit preset (e.g. --gamut-hdr-tone(c, aces), --gamut-zcam(..., dim, ..., d50), --gamut-soft-proof(..., uncoated)):
     // drop ambient @container queries (and Chrome inline if() VC switches when dropIfOnVariant is set, keeping WebKit's Q3 repair).
+    if (f.dropIfOnVariant) {
+      for (const a of atRules) {
+        if (a.chain.some(([n, p]) => n === 'supports' && /^not\s*\(color:\s*if\(/i.test(p.trim()))) {
+          decls = [...decls, ...a.decls];
+        }
+      }
+    }
     atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p) && !p.includes('font:-apple-system-body'))));
   } else if (got.targetVariant) {
     // Explicit target (e.g. --gamut-screen-edge(c, 0.8, display-p3)): drop @media/@container target switches and apply target's rules

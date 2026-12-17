@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.3, alpha.css: the alpha part alone
+/*! gamutant.css 0.5.4, alpha.css: the alpha part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--rb-o{syntax:'<color>';inherits:false;initial-value:transparent}
@@ -9,8 +9,8 @@ from{--gamut--res:var(--gamut-in,oklch(var(--gamut-l,.5) var(--gamut-c,0) var(--
 to{--gamut--res:oklch(0 0 0);--gamut--rb-o:currentcolor}}
 @layer gamutant{
 @supports (color:if(style(--a:b):red)) and (font:-apple-system-body){
-.gamut-alpha{--gamut--cd:if(style(--gamut--rb-o:oklch(from var(--gamut-in) l c none/alpha)):oklch(from var(--gamut-in) l c calc(h)/alpha);style(--gamut--rb-o:lch(from var(--gamut-in) l c none/alpha)):lch(from var(--gamut-in) l c calc(h)/alpha);else:var(--gamut-in));--gamut--rb-o:var(--gamut-in)}}
-.gamut-alpha{--gamut--c5:alpha(from var(--gamut--cd,var(--gamut-in))/var(--gamut-alpha-value,alpha));--gamut--ce:var(--gamut--cf,var(--gamut-in));--gamut--cf:var(--gamut-in);--gamut-out:var(--gamut--c5)}
+.gamut-alpha{--gamut--cb:if(style(--gamut--rb-o:oklch(from var(--gamut-in) l c none/alpha)):oklch(from var(--gamut-in) l c calc(h)/alpha);style(--gamut--rb-o:lch(from var(--gamut-in) l c none/alpha)):lch(from var(--gamut-in) l c calc(h)/alpha);else:var(--gamut-in));--gamut--rb-o:var(--gamut-in)}}
+.gamut-alpha{--gamut--c5:alpha(from var(--gamut--cb,var(--gamut-in))/var(--gamut-alpha-value,alpha));--gamut--ce:var(--gamut--cf,var(--gamut-in));--gamut--cf:var(--gamut-in);--gamut-out:var(--gamut--c5)}
 @supports not (color:alpha(from red/0.5)){
 .gamut-alpha{--gamut--c5:color(from var(--gamut--ce) srgb r g b/var(--gamut-alpha-value,alpha))}}
 :root{--gamut-a:color(xyz 1.0985 1 .35585);--gamut-d50:color(xyz .9643 1 .8251);--gamut-d65:color(xyz .95046 1 1.0891);--gamut-d75:color(xyz .94972 1 1.2264);--gamut-e:color(xyz 1 1 1);--gamut-fl2:color(xyz .99186 1 .67393)}

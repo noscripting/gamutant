@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.3, rec2100-linear.css: the rec2100-linear part alone
+/*! gamutant.css 0.5.4, rec2100-linear.css: the rec2100-linear part alone
    SPDX-License-Identifier: MIT AND W3C-20150513
    Includes material derived from CSS Color HDR Module Level 1 (https://drafts.csswg.org/css-color-hdr-1/). Copyright © 2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
    Their licences are in LICENSE-THIRD-PARTY. */
@@ -7,5 +7,5 @@
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 :root{--gamut-surround-average:1;--gamut-surround-dark:.8;--gamut-surround-dim:.9}
-.gamut-rec2100-linear{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--s0) xyz calc(x*.63696 + .14462*y + .16888*z) calc(x*.2627 + .678*y + .059302*z) calc(y*.028073 + 1.061*z))}
-.gamut-rec2100-linear{--gamut--s0:var(--gamut--v0)}}
+.gamut-rec2100-linear{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--s7) xyz calc(x*.63696 + .14462*y + .16888*z) calc(x*.2627 + .678*y + .059302*z) calc(y*.028073 + 1.061*z))}
+.gamut-rec2100-linear{--gamut--s7:var(--gamut--v0)}}

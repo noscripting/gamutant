@@ -81,9 +81,8 @@ export function buildCiede2000FitDag({
   const sq = d.pow(d.hypot(d.sub('l', 50), 'a', 'b'), 2);
 
   // The weights of DeltaE00 at a mean point in lch: c is ten times the mean chroma
-  const pi = d.raw('pi', { kind: 'num', range: [Math.PI, Math.PI], jsEval: () => Math.PI });
-  const PI180 = d.div(pi, 180), PI90 = d.div(pi, 90), PI60 = d.div(pi, 60), PI45 = d.div(pi, 45);
-  const PI30 = d.div(pi, 30), PI6 = d.div(pi, 6), PI3 = d.div(pi, 3), PI35 = d.mul(0.35, pi);
+  const PI180 = d.num(Math.PI / 180, 6), PI90 = d.num(Math.PI / 90, 6), PI60 = d.num(Math.PI / 60, 6), PI45 = d.num(Math.PI / 45, 6);
+  const PI30 = d.num(Math.PI / 30, 6), PI6 = d.num(Math.PI / 6, 6), PI3 = d.num(Math.PI / 3, 6), PI35 = d.num(0.35 * Math.PI, 6);
   const T = d.add(
     1,
     d.mul(-0.17, d.cos(d.sub(d.mul(PI180, 'h'), PI6))),
@@ -110,26 +109,37 @@ export function buildCiede2000FitDag({
   const p1 = d.pin(lab(sg0Lab, primed('l'), 'alpha'), { name: 'p1', reason: 'c2k-src' });
   const sg0 = lab(p1, empty, 'alpha');
 
-  // The primed point, and its mean with the source by the shorter hue: l carries a quarter of the source's hue
-  const p2Of = (e) => lab(d.mix('lab', lab(e, ['l', 'a', 'b'], null), sg0), primed(null));
-  const srcLch = d.rel(p1, 'lch', [d.mul(0.25, 'h'), 'c', 'h'], 1);
-  const meanOf = (e) => d.mix('lch', p2Of(e), srcLch, { hue: 'shorter' });
+  // The primed point, and its mean with the source by the shorter hue: l carries a quarter of the source's hue.
+  // When `e` is already opaque (j10, j11), mix it directly with `sg0` (G/2 in alpha -> mixed alpha = 0.5*(1 + G/2)),
+  // deleting the extra `lab(e, l a b / none)` hop.
+  const p2Of = (e, opaque = false) => (opaque
+    ? lab(d.mix('lab', e, sg0), [null, d.add(d.mul(d.sub(d.mul(40, 'alpha'), 20), 'a'), 0.005), d.mul(10, 'b')])
+    : lab(d.mix('lab', lab(e, ['l', 'a', 'b'], null), sg0), primed(null)));
+  const srcLch = d.pin(d.rel(p1, 'lch', [d.mul(0.25, 'h'), 'c', 'h'], 1), { name: 'srcLch', reason: 'c2k-srclch' });
+  const c1p = d.pin(lab(p1, on(2, d.mul(0.1, d.hypot('a', 'b'))), null), { name: 'c1p', allowMissingAlpha: true, reason: 'c2k-c1p' });
+  const meanOf = (e, opaque = false) => d.mix('lch', p2Of(e, opaque), srcLch, { hue: 'shorter' });
 
   // A Euclidean residual for DeltaE00. Write the chroma and hue terms as (C - R H, sqrt(1 - R²) H)
   // so their squared norm already includes the rotation term.
-  const residual = (e) => {
-    const pair = d.mix('lab', lab(e, on(0, 'l')), lab(p1, ['l', 'l', null]));
-    const light = lab(pair, on(0, d.add(50, d.div(d.sub('l', 'a'), SL))));
+  // Mixing `light` into `terms` before `ab` allows direct negation on `w0`/`w1` (0 extra lab() hops).
+  const residual = (e, { negate = false, opaque = false } = {}) => {
+    const light = lab(d.mix('lab', lab(e, on(0, 'l')), lab(p1, ['l', 'l', null])), on(0, d.add(50, d.div(d.sub('l', 'a'), SL))), null);
+    const m = meanOf(e, opaque);
     const sine = d.sin(d.mul(PI180, d.sub('h', d.mul(4, 'l'))));
-    const polar = d.rel(meanOf(e), 'lch', [
+    const polar = d.rel(m, 'lch', [
       d.add(50, d.div(d.mul(50, sine), SH)), d.mul(0.1, 'c'), 0,
     ], rtAl);
-    const partial = d.mix('lab', polar, lab(p1, on(2, d.mul(0.1, d.hypot('a', 'b'))), null));
+    const partial = d.mix('lab', polar, c1p);
     const C = d.div(d.sub('a', d.mul(2, 'b')), d.add(1, d.mul(0.045, d.max(0, 'a'))));
     const H = d.mul(0.04, d.sub('l', 50), d.sqrt(d.max(0, d.mul('b', d.sub('a', 'b')))));
     const terms = lab(partial, [null, C, H], 'alpha');
-    const ab = lab(terms, [null, d.sub('a', d.mul(d.sub(1, 'alpha'), 'b')), d.mul('b', d.sqrt(d.mul('alpha', d.sub(2, 'alpha'))))]);
-    return d.mix('lab', light, ab);
+    const rotA = d.sub('a', d.mul(d.sub(1, 'alpha'), 'b'));
+    const rotB = d.mul('b', d.sqrt(d.mul('alpha', d.sub(2, 'alpha'))));
+    return lab(
+      d.mix('lab', terms, light),
+      negate ? [d.sub(100, 'l'), d.sub(d.mul(d.sub(1, 'alpha'), 'b'), 'a'), d.neg(rotB)] : ['l', rotA, rotB],
+      1,
+    );
   };
 
   if (project) {
@@ -138,7 +148,7 @@ export function buildCiede2000FitDag({
   }
 
   // Keep every saved intermediate that does not read rtAl or sq behind the in-gamut shortcut.
-  const saved = [p1];
+  const saved = [p1, srcLch, c1p];
   const pin = (expr, name, needsGuard = true) => {
     const result = d.pin(expr, { name, reason: 'face-' + name });
     if (needsGuard) saved.push(result);
@@ -161,12 +171,11 @@ export function buildCiede2000FitDag({
   let point = seed;
   for (const [n, hn] of h.entries()) {
     const sc = scale[n];
-    // Negating the center instead of each sample reverses both sides
-    // of the least-squares problem. The squared norms are unchanged.
-    const w = pin(lab(residual(point), [d.sub(100, 'l'), d.neg('a'), d.neg('b')]), 'w' + n, false);
+    // Negating the center directly in `ab` reverses both sides of the least-squares problem with 0 extra lab() hops.
+    const w = pin(residual(point, { negate: true }), 'w' + n, false);
     const column = (channels, i) => {
       const p = rgb(point, channels);
-      const r = residual(asFunction ? pin(p, 'p' + n + i, true) : p);
+      const r = residual(asFunction ? pin(p, 'p' + n + i, true) : p, { opaque: true });
       return pin(mix(w, r), 'j' + n + i, false);
     };
     const [A, B] = columns(hn, column);
@@ -175,6 +184,7 @@ export function buildCiede2000FitDag({
     const moves = faceMoves(d, { lab, mix, rgb, on, rows, h: hn, half, coupled: n > 0, bias });
     const pair = rgb(both(...moves), [d.sub(d.mul(2, 'r'), 1), null, d.sub(d.mul(2, 'b'), 1)], null);
     const move = rgb(both(pair, rgb(point, empty, 'alpha')), [d.mul('r', fr), d.add(d.mul(red, 'r'), d.mul(blue, 'b')), d.mul('b', fb)], 'alpha');
+    // Strip point's alpha to `none` so Chrome's registered-color alpha quantization never disagrees with `move`'s alpha.
     point = rgb(both(rgb(point, RGB, null), move), RGB.map((x) => bound(d.mul(2, x))), n ? 1 : 'alpha');
     if (!n) point = pin(point, 'step', true);
   }
@@ -278,8 +288,8 @@ export function buildCam16FitDag({ coeff = FACE_COEFFICIENTS, asFunction = false
   // negative and positive overflow. The corrections vanish inside the cube.
   // Use target J' to limit the green and blue lift on dark red-negative inputs.
   const cap = xyz(target, empty, d.pow(d.max(0, d.div('x', 230.55)), 4));
-  const bounded = d.mix(tgt, rgb(e0, RGB, null), rgb(cap, empty, 'alpha'));
-  const source = rgb(bounded, RGB, d.add('alpha', 1, d.min(0, d.sign('r'))));
+  const bounded = d.mix(tgt, e0, rgb(cap, empty, 'alpha'));
+  const source = rgb(bounded, RGB, d.add(d.mul(2, 'alpha'), d.min(0, d.sign('r'))));
   const seedLane = (x, i) => {
     const terms = [clip(x)];
     let k = 20 * i;
@@ -339,12 +349,12 @@ export function buildCam16FitDag({ coeff = FACE_COEFFICIENTS, asFunction = false
     const input = mix(xy(p), mix(partner, position));
     const base = d.sub(d.mul(2, 'alpha'), 0.5);
     const move = d.add(0.5, 'x', d.mul('y', d.sub(clip(d.add('z', base)), base)));
-    return rgb(xyz(input, empty, move), on(2 * i, 'alpha'));
+    return rgb(xyz(input, empty, move), on(2 * i, d.sub('alpha', 0.5)), null);
   };
-  const delta = rgb(d.mix(tgt, ...rows.map(shift)), [d.sub('r', 0.5), null, d.sub('b', 0.5)], null);
-  const carried = d.mix(tgt, delta, rgb(seed, empty, 'alpha'));
+  const carried = d.mix(tgt, d.mix(tgt, ...rows.map(shift)), rgb(seed, empty, 'alpha'));
+  // Strip seed's alpha to `none` so Chrome's registered-color alpha quantization never disagrees with `moved`'s alpha.
   const moved = rgb(carried, [d.mul('r', freeR), d.add(d.mul(red, 'r'), d.mul(blue, 'b')), d.mul('b', freeB)]);
-  const solution = rgb(d.mix(tgt, rgb(seed, RGB), moved), twice);
+  const solution = rgb(d.mix(tgt, rgb(seed, RGB, null), moved), twice);
   // Build both sides from the input. WebKit misses the equality if
   // the right hand side clips a var() of the register under test.
   guard(e0, inSafe, solution, [lightness, sq, seed]);
@@ -439,14 +449,18 @@ export function buildPaintUnmixDag() {
     { name: '--gamut--rb-o', reason: 'km-weights-readback' },
   );
 
-  const attachW = (v, alpha) => d.mix(sp, v, d.rel(wCont, sp, [null, null, null], alpha));
-  const kAvg = d.mix(
+  const attachW = (v, alpha) => d.mix(sp, d.rel(v, sp, RGB, null), d.rel(wCont, sp, [null, null, null], alpha));
+  const w4Zero = d.rel(wCont, sp, [0, 0, 0], d.sub(1, d.div(d.add('r', 'g', 'b'), 15)));
+  // Reuse already-registered d1..d3 = 0.5*(k_i - k4) and nk4 = -k4 so k1..k4 are never recomputed:
+  // dAvg = sum_{i=1}^3 w_i d_i = 0.5*(kAvg - k4) -> 0.5*kAvg = 0.5*(2*dAvg - nk4).
+  const dAvg = d.mix(
     sp,
-    d.mix(sp, attachW(k1, d.div('r', 15)), attachW(k2, d.div('g', 15))),
-    d.mix(sp, attachW(k3, d.div('b', 15)), attachW(k4, d.sub(1, d.div(d.add('r', 'g', 'b'), 15)))),
+    d.mix(sp, attachW(d1, d.div('r', 15)), attachW(d2, d.div('g', 15))),
+    d.mix(sp, attachW(d3, d.div('b', 15)), w4Zero),
   );
-  const refl = d.rel(kAvg, sp, RGB.map((c) => {
-    const kc = d.mul(16, d.max(0, c));
+  const halfKAvg = d.mix(sp, d.rel(dAvg, sp, [d.mul(2, 'r'), d.mul(2, 'g'), d.mul(2, 'b')], 1), neg(nk4));
+  const refl = d.rel(halfKAvg, sp, RGB.map((c) => {
+    const kc = d.mul(32, d.max(0, c));
     return d.div(1, d.add(1, kc, d.sqrt(d.mul(kc, d.add(kc, 2)))));
   }), 1);
 
@@ -456,28 +470,29 @@ export function buildPaintUnmixDag() {
 
 // ---- Part 5: delta-e (CIEDE2000, OKLab ΔE, CIE76 with Chrome none-component normalization) ----
 
-function buildDeltaECore(d, { resSpace = 'xyz' } = {}) {
+function buildDeltaECore(d, { resSpace = 'xyz', pinG = false } = {}) {
   const rawA = d.input('--gamut-de-a', { kind: 'color', defaultVal: 'black', noneSafe: false, symbolic: true });
   const rawB = d.input('--gamut-de-b', { kind: 'color', defaultVal: 'white', noneSafe: false, symbolic: true });
 
-  const pi = d.raw('pi', { kind: 'num', range: [Math.PI, Math.PI], jsEval: () => Math.PI });
-  const PI180 = d.div(pi, 180);
-  const PI90 = d.div(pi, 90);
-  const PI60 = d.div(pi, 60);
-  const PI45 = d.div(pi, 45);
-  const PI30 = d.div(pi, 30);
-  const PI6 = d.div(pi, 6);
-  const PI3 = d.div(pi, 3);
-  const PI35 = d.mul(0.35, pi);
+  const PI180 = d.num(Math.PI / 180, 6);
+  const PI90 = d.num(Math.PI / 90, 6);
+  const PI60 = d.num(Math.PI / 60, 6);
+  const PI45 = d.num(Math.PI / 45, 6);
+  const PI30 = d.num(Math.PI / 30, 6);
+  const PI6 = d.num(Math.PI / 6, 6);
+  const PI3 = d.num(Math.PI / 3, 6);
+  const PI35 = d.num(0.35 * Math.PI, 6);
 
   // Direct `lab(from A/B ...)` with CSS Color 4 §4.4 `zeroNone` only on bare channels (0 extra `lab()` hops, 0 `max(-1e9, ...)`).
   const cm = d.mix('lab', d.rel(rawA, 'lab', [d.zeroNone('l'), d.hypot('a', 'b'), 0], 1), d.rel(rawB, 'lab', [d.zeroNone('l'), d.hypot('a', 'b'), 0], 1));
   const l50sq = d.pow(d.sub('l', 50), 2);
-  const gNode = d.rel(cm, 'lab', [
+  const gNodeRaw = d.rel(cm, 'lab', [
     d.sub(1.5, d.div(0.5, d.sqrt(d.add(1, d.pow(d.div(25, d.max(0.002, 'a')), 7))))),
     0,
     d.add(1, d.div(d.mul(0.015, l50sq), d.sqrt(d.add(20, l50sq)))),
   ], 1);
+  // Pin gNode once in class mode so its 6 readers (tl, q1 x2, q2 x3) evaluate G and SL once instead of 6 times.
+  const gNode = pinG ? d.pin(gNodeRaw, { name: '--gamut--de-g', reason: 'de-g' }) : gNodeRaw;
 
   const primeOf = (src) => d.rel(
     d.mix('lab', d.rel(src, 'lab', [null, 'a', 'b'], 1), d.rel(gNode, 'lab', ['l', null, null], 1)),
@@ -559,9 +574,9 @@ function buildDeltaECore(d, { resSpace = 'xyz' } = {}) {
 
   // Pack all 3 quantized metrics into resSpace (11b dE2000 in ch0, 8b dEOK in ch1, 8b dE76 in ch2)
   const sp = resSpace;
-  const rLane = d.rel(de00Alpha, sp, [d.round(d.mul('alpha', 2047)), null, 0], 1);
-  const gLane = d.rel(deOkAlpha, sp, [null, d.round(d.mul('alpha', 255)), 0], 1);
-  const bLane = d.rel(de76Alpha, sp, [null, null, d.mul(2, d.round(d.mul('alpha', 255)))], 1);
+  const rLane = d.rel(de00Alpha, sp, [d.round(d.mul('alpha', 2047)), null, null], 1);
+  const gLane = d.rel(deOkAlpha, sp, [null, d.round(d.mul('alpha', 255)), null], 1);
+  const bLane = d.rel(de76Alpha, sp, [null, null, d.round(d.mul('alpha', 255))], 1);
   return d.mix(sp, d.mix(sp, rLane, gLane), bLane);
 }
 
@@ -573,7 +588,7 @@ const DE_SPECS = [
 
 export function buildDeltaEDag() {
   const d = new Dag('delta-e');
-  const rbExpr = buildDeltaECore(d, { resSpace: 'xyz-d65' });
+  const rbExpr = buildDeltaECore(d, { resSpace: 'xyz-d65', pinG: true });
 
   const rb = emitBitReadback({
     cls: '.gamut-delta-e',
@@ -648,38 +663,35 @@ export function buildColorExtractDag() {
   const oobOf = (c) => d.sub(d.abs(d.sub(c, 0.5)), 0.5);
   const s8Flag = d.pos(d.sub(0.0001, d.max(errOf('r'), oobOf('r'), errOf('g'), oobOf('g'), errOf('b'), oobOf('b'))));
   const sNode = d.rel(inSafe, 'srgb', ['r', 'g', 'b'].map((c) => d.mul(d.clamp(0, d.round(d.mul(c, 255)), 255), 0.0001)), s8Flag);
-  const s8x = d.rel(sNode, 'xyz-d65', [
+  const s8xRaw = d.rel(sNode, 'xyz-d65', [
     d.round(d.div(d.mul(129200, d.add(d.mul(25662, 'x'), d.mul(-12173, 'y'), d.mul(-3948, 'z'))), 7918)),
     d.round(d.div(d.mul(129200, d.add(d.mul(-851781, 'x'), d.mul(1648619, 'y'), d.mul(36519, 'z'))), 878810)),
     d.round(d.div(d.mul(129200, d.add(d.mul(705, 'x'), d.mul(-2585, 'y'), d.mul(13395, 'z'))), 12673)),
   ], 'alpha');
+  // Pin s8x into the already-registered --gamut--cx-s8 (exact small integers 0..255 + {0,1} alpha):
+  // Firefox evaluates sNode + s8x ONCE instead of 3 times across p1, p2, and notS8; 0 new @property.
+  const s8x = d.pin(s8xRaw, { name: '--gamut--cx-s8', reason: 'cx-s8-cache' });
 
-  // Shared-exponent RGBE host packing: 1 log() + 1 pow() for E in 1..127 (0 for 8-bit sRGB / black)
+  // Shared-exponent RGBE host packing: 2-hop floor-log2 packer (1 log(), 0 pow()!).
+  // Adding +1e-6 before round(down, ..., 1) prevents exact powers of 2 from undershooting by 1,
+  // while keeping >=17-bit mantissa accuracy across the full HDR range (deletes eHop2, eHop3, and pow(2, -y)).
+  // Pin eNode into --gamut--cx-e so Firefox computes it ONCE (not twice across p1 & p2); Chrome/WebKit skip it on 8-bit sRGB via if().
   const M = d.max(d.abs('x'), d.abs('y'), d.abs('z'));
   const eHop1 = d.rel(inSafe, 'xyz-d65', [
-    M,
-    d.round(d.mul(d.log(d.max(M, 1e-30)), d.num(Math.LOG2E, 8))),
+    d.clamp(1, d.add(d.roundDown(d.add(d.mul(d.log(d.max(M, 1e-30)), d.num(Math.LOG2E, 8)), 1e-6), 1), 64), 127),
     d.add(d.mul(d.pos(d.neg('x')), 128), d.mul(d.pos(d.neg('y')), 256), d.mul(d.pos(d.neg('z')), 512)),
-  ], 1);
-  const eHop2 = d.rel(eHop1, 'xyz-d65', [
-    'x',
-    'y',
-    d.mul('x', d.pow(2, d.neg('y'))),
-  ], d.add(0.5, d.div('z', 2048)));
-  const hi = d.ge0(d.sub('z', 2));
-  const lo = d.pos(d.sub(1, 'z'));
-  const eHop3 = d.rel(eHop2, 'xyz-d65', [
-    d.add(d.clamp(-63, d.sub(d.add('y', hi), lo), 63), 64),
-    d.round(d.mul(d.sub('alpha', 0.5), 2048)),
     0,
   ], 1);
-  const eNode = d.rel(eHop3, 'xyz-d65', [d.add('x', 'y'), 0, 0], d.div(d.add(128, 'x'), 255));
+  const eNode = d.pin(
+    d.rel(eHop1, 'xyz-d65', [d.add('x', 'y'), 0, 0], d.div(d.add(128, 'x'), 255)),
+    { name: '--gamut--cx-e', reason: 'cx-e-cache' },
+  );
 
   const fltMix = d.mix('xyz-d65', d.rel(inSafe, 'xyz-d65', ['x', 'y', 'z'], null), d.rel(eNode, 'xyz-d65', [null, null, null], 'alpha'), { pB: 0 });
   const fltScale = d.pow(2, d.sub(209, d.round(d.mul('alpha', 255))));
   const fltNode = d.rel(fltMix, 'xyz-d65', ['x', 'y', 'z'].map((c) => d.min(262143, d.round(d.mul(d.abs(c), fltScale)))), null);
 
-  const notS8 = d.rel(sNode, 'xyz-d65', [null, null, null], d.sub(1, 'alpha'));
+  const notS8 = d.rel(s8x, 'xyz-d65', [null, null, null], d.sub(1, 'alpha'));
   const p1Expr = d.rel(d.mix('xyz-d65', d.mix('xyz-d65', fltNode, notS8, { pB: 0 }), s8x), 'xyz-d65', ['x', 'y', 'z'], 1);
 
   const eWeighted = d.rel(
@@ -693,7 +705,6 @@ export function buildColorExtractDag() {
   const s8Alpha = d.rel(rawIn, 'xyz-d65', [0, d.mod(aQuant, 1024), d.roundDown(d.div(aQuant, 1024), 1)], 1);
   const p2Expr = d.mix('xyz-d65', eWeighted, aPack);
 
-  d.output('--gamut--cx-s8e', s8x);
   d.output('--gamut--cx-s8a', s8Alpha);
   d.output('--gamut--cx-p1', p1Expr);
   d.output('--gamut--cx-p2', p2Expr);
@@ -708,10 +719,14 @@ function buildColorExtractReadbackRules() {
   const mulDiv = (rows, v) => rows.map(([r, d]) => `((${r.flatMap((m, i) => (m === 0 ? [] : [m === 1 ? v[i] : `${m} * ${v[i]}`])).join(' + ').replace(/\+ -/g, '- ')}) / ${d})`);
 
   // RGBE reserves exponent zero for byte inputs. The two alpha words
-  // are all ones at full opacity. Firefox still reads the alpha bits.
+  // are all ones at full opacity. Keep @container rules FLAT with `(not opaque) and ...`
+  // on the left so Firefox Stylo short-circuits all 59 non-opaque bit queries before
+  // parsing their relative color expressions (nested @container evaluates inner rules first!).
   const opaque = 'style(--gamut--cx-p2: color(xyz 0 1023 511))';
-  const short = 'style(--gamut--cx-byteChannels:1)';
-  const containerRules = [], bitResets = [], readNoIf = [], readIf = [];
+  const s8Cond = 'style(--gamut--cx-p2: color(from var(--gamut--cx-q2) / calc(1 - x)))';
+  const short = 'style(--gamut--cx-is8: 1)';
+  const containerRules = [], lowResets = [], alphaResets = [], hiResets = [];
+  const readNoIfLow = [], readNoIfHi = [], readIf = [];
   // Subtract u - 1 so the first integer with this bit set yields opaque alpha.
   const bitCond = (src, kw, j) => {
     const u = 2 ** j;
@@ -725,31 +740,45 @@ function buildColorExtractReadbackRules() {
       const name = `--gamut--cx-b${prefix}${j}`;
       const val = String(2 ** j);
       const cond = bitCond(src, kw, j);
-      bitResets.push(`${name}: 0;`);
-      const low = prefix[0] === 'a' || (prefix[0] === '1' && j < 8);
-      const test = low ? cond : `(not ${opaque}) and ${cond}`;
-      containerRules.push(`@container ${test} { ${name}: ${val}; }`);
+      if (prefix[0] === '1' && j < 8) {
+        lowResets.push(`${name}: 0;`);
+        containerRules.push(`@container ${cond} { ${name}: ${val}; }`);
+      } else if (prefix[0] === 'a') {
+        alphaResets.push(`${name}: 0;`);
+        containerRules.push(`@container (not ${opaque}) and ${cond} { ${name}: ${val}; }`);
+      } else {
+        hiResets.push(`${name}: 0;`);
+        containerRules.push(`@container (not ${opaque}) and ${cond} { ${name}: ${val}; }`);
+      }
       varTerms.push(`var(${name})`);
       ifTerms.push(`if(${cond}: ${val}; else: 0)`);
     }
-    return { varSum: varTerms.join(' + '), ifSum: ifTerms.join(' + '), low: ifTerms.slice(0, 8).join(' + '), high: ifTerms.slice(8).join(' + ') };
+    return {
+      varSum: varTerms.join(' + '),
+      varLow: varTerms.slice(0, 8).join(' + '),
+      ifSum: ifTerms.join(' + '),
+      low: ifTerms.slice(0, 8).join(' + '),
+      high: ifTerms.slice(8).join(' + '),
+    };
   };
 
   for (const c of XYZ) {
     const bits = bitsRange(`1${c}`, '--gamut--cx-p1', c, 18);
-    readNoIf.push(`--gamut--cx-p1${c}: calc(${bits.varSum});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
+    readNoIfLow.push(`--gamut--cx-p1${c}: calc(${bits.varLow});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
+    readNoIfHi.push(`--gamut--cx-p1${c}: calc(${bits.varSum});`);
     readIf.push(`--gamut--cx-p1${c}: calc(${bits.low} + if(${short}: 0; else: ${bits.high}));`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
   }
   const eBits = bitsRange('2e', '--gamut--cx-p2', 'x', 10);
   const al0Bits = bitsRange('a0', '--gamut--cx-p2', 'y', 10);
   const al1Bits = bitsRange('a1', '--gamut--cx-p2', 'z', 9);
-  readNoIf.push(
+  readNoIfLow.push(
     '--gamut--cx-re: var(--gamut--cx-p2e);',
-    `--gamut--cx-p2e: calc(${eBits.varSum});`,
-    `--gamut-alpha: calc((${al0Bits.varSum} + 1024 * (${al1Bits.varSum})) / ${ALPHA_P});`,
+    '--gamut--cx-p2e: 0;',
+    '--gamut-alpha: 1;',
   );
+  readNoIfHi.push(`--gamut--cx-p2e: calc(${eBits.varSum});`);
+  const alphaNoIfDecl = `--gamut-alpha: calc((${al0Bits.varSum} + 1024 * (${al1Bits.varSum})) / ${ALPHA_P});`;
   readIf.push(
-    '--gamut--cx-byteChannels: if(style(--gamut--cx-p2:color(from var(--gamut--cx-q2) / calc(1 - x))):1;else:0);',
     '--gamut--cx-re: var(--gamut--cx-p2e);',
     `--gamut--cx-p2e: if(${short}: 0; else: calc(${eBits.ifSum}));`,
     `--gamut-alpha: if(${opaque}: 1; else: calc((${al0Bits.ifSum} + 1024 * (${al1Bits.ifSum})) / ${ALPHA_P}));`,
@@ -758,7 +787,7 @@ function buildColorExtractReadbackRules() {
   // Exact sRGB 8-bit decode (continuous join at c = 10.3143002506624)
   const C8 = '10.3143002506624';
   const l8Decls = S8.map((c, i) => {
-    const r = `var(--gamut--cx-r${XYZ[i]},0)`;
+    const r = `var(--gamut--cx-p1${XYZ[i]},0)`;
     return `--gamut--cx-e8${c}: max(0, (min(${r}, ${C8}) - ${C8}) / 3294.6 + pow((clamp(${C8}, ${r}, 255) + 14.025) / 269.025, 2.4));`;
   });
   const SRGB_XYZ = [
@@ -768,26 +797,37 @@ function buildColorExtractReadbackRules() {
   ];
   const xyz8Raw = mul(SRGB_XYZ, S8.map((c) => `var(--gamut--cx-e8${c},0)`));
 
-  const re = 'var(--gamut--cx-re,0)';
+  const reLocal = 'var(--gamut--cx-p2e,0)';
+  const reInh = 'var(--gamut--cx-re,0)';
   const Esh = 'var(--gamut--cx-Ex,0)';
   const isF = `sign(${Esh})`;
   const is8 = 'var(--gamut--cx-i8,0)';
-  const sgExprs = [
-    `mod(round(down, ${re} / 128, 1), 2)`,
-    `mod(round(down, ${re} / 256, 1), 2)`,
-    `round(down, ${re} / 512, 1)`,
+  const sgLocal = [
+    `mod(round(down, ${reLocal} / 128, 1), 2)`,
+    `mod(round(down, ${reLocal} / 256, 1), 2)`,
+    `round(down, ${reLocal} / 512, 1)`,
   ];
-  const partsDecls = [
+  const sgInh = [
+    `mod(round(down, ${reInh} / 128, 1), 2)`,
+    `mod(round(down, ${reInh} / 256, 1), 2)`,
+    `round(down, ${reInh} / 512, 1)`,
+  ];
+  // Split byte-path vs float-path declarations so 8-bit sRGB inputs skip Ex, pow(2, Ex - 81), sg*, u*, and xf*
+  // in all 3 engines, delete redundant alias vars (x0x/y/z, x8*, xf*), and keep Ex/scl/u/i8 scoped only
+  // to srgb/hsl/hwb space blocks (Chrome/WebKit evaluate base XYZ on host and inherit; Firefox only on child).
+  const byteOutDecls = XYZ.map((c, i) => `--gamut-${c}: calc(${xyz8Raw[i]});`);
+  const floatNoIfDecls = [
+    `--gamut--cx-Ex: mod(${reLocal}, 128);`,
+    `--gamut--cx-scl: calc(${isF} * pow(2, ${Esh} - 81));`,
+    ...XYZ.map((c, i) => `--gamut-${c}: calc((1 - 2 * ${sgLocal[i]}) * var(--gamut--cx-p1${c},0) * var(--gamut--cx-scl,0));`),
+  ];
+  const ifPartsDecls = XYZ.map((c, i) =>
+    `--gamut-${c}: if(${short}: calc(${xyz8Raw[i]}); else: calc((1 - 2 * ${sgLocal[i]}) * var(--gamut--cx-p1${c},0) * sign(mod(${reLocal}, 128)) * pow(2, mod(${reLocal}, 128) - 81)));`);
+  const srgbFloatDecls = [
+    `--gamut--cx-Ex: mod(${reInh}, 128);`,
     `--gamut--cx-i8: calc(1 - ${isF});`,
     `--gamut--cx-scl: calc(${isF} * pow(2, ${Esh} - 81));`,
-    `--gamut--cx-Ex: mod(${re}, 128);`,
-    ...XYZ.flatMap((c, i) => [
-      `--gamut--cx-sg${c}: ${sgExprs[i]};`,
-      `--gamut--cx-u${c}: calc((1 - 2 * var(--gamut--cx-sg${c},0)) * var(--gamut--cx-r${c},0));`,
-      `--gamut--cx-xf${c}: calc(var(--gamut--cx-u${c},0) * var(--gamut--cx-scl,0));`,
-      `--gamut--cx-x8${c}: calc(${xyz8Raw[i]});`,
-      `--gamut-${c}: var(--gamut--cx-x0${c},0);`,
-    ]),
+    ...XYZ.map((c, i) => `--gamut--cx-u${c}: calc((1 - 2 * ${sgInh[i]}) * var(--gamut--cx-r${c},0));`),
   ];
 
   const K_SRGB = '0.003130668442500563';
@@ -805,7 +845,7 @@ function buildColorExtractReadbackRules() {
   const gamPro = (v) => `(sign(${v}) * (pow(max(1 / 512, abs(${v})), 5 / 9) + 16 * min(1 / 512, abs(${v})) - 1 / 32))`;
 
   const subSel = (cs) => (cs.length === 1 ? `&.gamut-extract-${cs[0]}` : `&:is(${cs.map((c) => `.gamut-extract-${c}`).join(', ')})`);
-  const X = XYZ.map((c) => `var(--gamut--cx-x0${c},0)`);
+  const X = XYZ.map((c) => `var(--gamut-${c},0)`);
   const U = XYZ.map((c) => `var(--gamut--cx-u${c},0)`);
   const uLinRaw = mulDiv(LIN_SRGB, U);
   const UL = S8.map((c) => `var(--gamut--cx-ul${c},0)`);
@@ -840,7 +880,7 @@ function buildColorExtractReadbackRules() {
     `${subSel(['oklab', 'oklch'])} { ${['l', 'm', 's'].map((c, i) => `--gamut--cx-${c}l: calc(${lmsRaw[i]});`).join(' ')} ${['l', 'm', 's'].map((c, i) => `--gamut--cx-${c}c: calc(${expPow(lmsLin[i], '1 / 3')});`).join(' ')} ${['l', 'a', 'b'].map((c, i) => `--gamut-oklab-${c}: calc(${okRaw[i]});`).join(' ')} }`,
     `${subSel(['a98-rgb'])} { ${S8.map((c, i) => `--gamut--cx-a9${c}: calc(${a98Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-a98-rgb-${c}: calc(${expPow(a98Lin[i], '256 / 563')});`).join(' ')} }`,
     `${subSel(['rec2020'])} { ${S8.map((c, i) => `--gamut--cx-r2${c}: calc(${r20Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-rec2020-${c}: calc(${expPow(r20Lin[i], '5 / 12')});`).join(' ')} }`,
-    `${subSel(['srgb', 'srgb-linear', 'hsl', 'hwb'])} { ${S8.map((c, i) => `--gamut--cx-ul${c}: calc(${uLinRaw[i]});`).join(' ')} ${S8.map((c) => `--gamut--cx-sl${c}: calc(var(--gamut--cx-ul${c},0) * var(--gamut--cx-scl,0));`).join(' ')} ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }`,
+    `${subSel(['srgb', 'srgb-linear', 'hsl', 'hwb'])} { ${srgbFloatDecls.join(' ')} ${S8.map((c, i) => `--gamut--cx-ul${c}: calc(${uLinRaw[i]});`).join(' ')} ${S8.map((c) => `--gamut--cx-sl${c}: calc(var(--gamut--cx-ul${c},0) * var(--gamut--cx-scl,0));`).join(' ')} ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }`,
     `${subSel(['srgb', 'hsl', 'hwb'])} { ${S8.map((c, i) => `--gamut-srgb-${c}: calc(${gamExp(SL[i])} + ${is8} * var(--gamut--cx-r${XYZ[i]},0) / 255);`).join(' ')} }`,
     `${subSel(['display-p3'])} { ${S8.map((c, i) => `--gamut--cx-p3${c}: calc(${p3Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-display-p3-${c}: calc(${gamExp(p3Lin[i])});`).join(' ')} }`,
     `${subSel(['hsl', 'hwb'])} { --gamut--cx-lmx: calc(max(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-lmn: calc(min(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-mx: calc(${gamExp('var(--gamut--cx-lmx,0)')} + ${is8} * max(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-mn: calc(${gamExp('var(--gamut--cx-lmn,0)')} + ${is8} * min(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-dr: max(0, sign(max(${lin[1]}, ${lin[2]}) - ${lin[0]})); --gamut--cx-db: max(0, sign(${lin[2]} - max(${lin[0]}, ${lin[1]}))); --gamut--cx-h6: calc(${h6}); }`,
@@ -855,10 +895,9 @@ function buildColorExtractReadbackRules() {
 
   const hostProbe = `.gamut-color-extract { ${[1, 2].map(i =>
     `--gamut--cx-q${i}: ${readbackSource(`var(--gamut--cx-p${i})`, 'xyz')};`).join(' ')} }`;
-  const sharedRule = `:is(.gamut-color-extract, .gamut-color-extract-read) {\n  ${[...l8Decls, ...partsDecls].join(' ')}\n  ${spaceBlocks.join('\n  ')}\n}`;
-  const ifBlock = `${IF_SUPPORTS} {\n  .gamut-color-extract { ${readIf.join(' ')} ${XYZ.map((c) => `--gamut--cx-x0${c}: if(${short}: var(--gamut--cx-x8${c},0); else: var(--gamut--cx-xf${c},0));`).join(' ')} }\n  :is(.gamut-color-extract, .gamut-color-extract-read):is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: if(${short}: var(--gamut--cx-e8${c},0); else: var(--gamut--cx-sl${c},0));`).join(' ')} }\n}`;
-  const s8Cond = 'style(--gamut--cx-p2:color(from var(--gamut--cx-q2) / calc(1 - x)))';
-  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${bitResets.join(' ')} ${readNoIf.join(' ')} ${XYZ.map((c) => `--gamut--cx-x0${c}: var(--gamut--cx-xf${c},0);`).join(' ')}\n    ${containerRules.join('\n    ')}\n  }\n  @container ${s8Cond} {\n    .gamut-color-extract-read { ${XYZ.map((c) => `--gamut--cx-x0${c}: var(--gamut--cx-x8${c},0);`).join(' ')} }\n    .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  }\n}`;
+  const sharedRule = `:is(.gamut-color-extract, .gamut-color-extract-read) {\n  ${spaceBlocks.join('\n  ')}\n}`;
+  const ifBlock = `${IF_SUPPORTS} {\n  .gamut-color-extract { ${[...readIf, ...l8Decls, ...ifPartsDecls].join(' ')} }\n  :is(.gamut-color-extract, .gamut-color-extract-read):is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: if(${short}: var(--gamut--cx-e8${c},0); else: var(--gamut--cx-sl${c},0));`).join(' ')} }\n}`;
+  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${lowResets.join(' ')} ${readNoIfLow.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) { ${alphaResets.join(' ')} ${alphaNoIfDecl} }\n    @container (not ${opaque}) and (not ${s8Cond}) { ${hiResets.join(' ')} ${readNoIfHi.join(' ')} ${floatNoIfDecls.join(' ')} }\n    ${containerRules.join('\n    ')}\n  }\n  .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  @container (not ${opaque}) and (not ${s8Cond}) {\n    .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }\n  }\n}`;
 
   return [hostProbe, sharedRule, ifBlock, noIfBlock];
 }
@@ -946,7 +985,7 @@ export function buildAnalysisDags() {
   });
   map.set('paint-unmix', {
     dag: buildPaintUnmixDag(),
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 14 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 13 },
     clsOpts: {
       selector: '.gamut-paint-unmix',
       prefix: '--gamut--pu-',
@@ -978,6 +1017,8 @@ export function buildAnalysisDags() {
       prefix: '--gamut--cx-',
       publicRegisters: [],
       extraRegisters: [
+        { name: '--gamut--cx-res', syntax: '<color>', inherits: false, initial: 'transparent' },
+        { name: '--gamut--cx-e', syntax: '<color>', inherits: false, initial: 'transparent' },
         { name: '--gamut--cx-s8', syntax: '<color>', inherits: false, initial: 'transparent' },
         { name: '--gamut--cx-p1', syntax: '<color>', inherits: false, initial: 'transparent' },
         { name: '--gamut--cx-p2', syntax: '<color>', inherits: false, initial: 'transparent' },
@@ -997,7 +1038,7 @@ export function buildAnalysisDags() {
   map.set('delta-e', {
     dag: deDag,
     fnDag: deFnDag,
-    scheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 0 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 0 },
     fnScheduleOpts: { strictIntervals: true, strictSymbolic: true, maxBarriers: 1 },
     clsOpts: {
       selector: '.gamut-delta-e',
@@ -1008,6 +1049,7 @@ export function buildAnalysisDags() {
         { name: '--gamut-de76', syntax: '<number>', inherits: true, initial: '0' },
       ],
       extraRegisters: [
+        { name: '--gamut--de-g', syntax: '<color>', inherits: false, initial: 'lab(0 0 0)' },
         { name: '--gamut--rb-d', syntax: '<color>', inherits: false, initial: 'transparent' },
       ],
       extraRules: formatBitReadbackCss(deDag.meta.rb, { cls: '.gamut-delta-e', emitIf: false }),
@@ -1085,26 +1127,38 @@ function flattenDeltaEIfSelect(css) {
 // sees the rounded register. The solver still reads the original floats.
 const linearParts = ['paint-unmix', 'color-extract'];
 const hueInput = part => GMA_PARTS.has(part) ? '--gamut--fixed-xyz'
-  : linearParts.includes(part) ? '--gamut--fixed-linear' : null;
+  : part === 'paint-unmix' ? '--gamut--fixed-linear'
+  : part === 'color-extract' ? '--gamut--fixed-extract' : null;
 
 function analysisHueRule() {
   const selectors = names => [...names].map(p => '.gamut-' + p).join(', ');
   const src = 'var(--gamut-in)';
-  // In Chrome CAM16 reads XYZ directly, where missing red survives as
-  // missing X. A zero-weight OKLab color fills just the missing channels.
-  // WebKit needs this after the hue repair on all three mappers. Each
-  // mapper reads alpha separately, so a transparent input keeps its RGB.
+  // In Chrome and WebKit CAM16 reads XYZ directly, where missing red survives as missing X.
+  // A zero-weight OKLab mix fills only missing channels; WebKit Q3 grey repair uses its own
+  // `--gamut--cx-res` / `--gamut--fixed-extract` on `.gamut-color-extract` (disjoint output) so FL4 stays clean.
   const fillXYZ = color => `color-mix(in xyz, color(from ${color} xyz x y z / 1), oklab(from ${src} l a b / 1) 0%)`;
+  const greyHop = `color-mix(in oklab, oklch(from ${src} l c calc(h) / sign(c - .000001)), lch(from ${src} l c calc(h) / calc(1 / max(1073741824, l))))`;
+  const linGrey = `color(from color-mix(in srgb-linear, color(from ${greyHop} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear calc(r + 0) calc(g + 0) calc(b + 0) / calc(2 * alpha - 1))`;
+  const isGrey = 'style(--gamut--res: color(srgb-linear 0 0 0))';
+  const isGreyCx = 'style(--gamut--cx-res: color(srgb-linear 0 0 0))';
+  const gmaNoCam = [...GMA_PARTS].filter((p) => p !== 'cam16-fit');
   return `${IF_SUPPORTS} { .gamut-cam16-fit { --gamut--fixed-xyz: ${fillXYZ(src)}; } }
   ${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT} {
-    ${selectors([...GMA_PARTS, ...linearParts])} {
+    ${selectors([...GMA_PARTS, 'paint-unmix'])} {
       --gamut--res: ${hueFlag(SEED)};
     }
-    ${selectors(GMA_PARTS)} {
-      --gamut--fixed-xyz: ${fillXYZ(repairGray(src))};
+    .gamut-color-extract {
+      --gamut--cx-res: ${hueFlag(SEED)};
+      --gamut--fixed-extract: if(${isGreyCx}: ${linGrey}; else: ${src});
     }
-    ${selectors(linearParts)} {
-      --gamut--fixed-linear: color(from ${repairGray(src, true)} srgb-linear calc(r + 0) calc(g + 0) calc(b + 0) / calc(alpha + 0));
+    ${selectors(gmaNoCam)} {
+      --gamut--fixed-xyz: if(${isGrey}: ${fillXYZ(greyHop)}; else: ${src});
+    }
+    .gamut-cam16-fit {
+      --gamut--fixed-xyz: if(${isGrey}: ${fillXYZ(greyHop)}; else: ${fillXYZ(src)});
+    }
+    .gamut-paint-unmix {
+      --gamut--fixed-linear: if(${isGrey}: ${linGrey}; else: ${src});
     }
   }`;
 }
@@ -1123,15 +1177,220 @@ function compactCss(css) {
     .trim();
 }
 
-// Bypass RGBE float packer (log + 2 pow + 7 xyz hops) on exact 8-bit sRGB inputs in Chrome/WebKit.
+// Bypass RGBE float packer on exact 8-bit sRGB inputs in Chrome/WebKit.
+// Inline the cold float branches directly inside if() (no element-local cold vars, avoiding eager
+// substitution on the fast byte path) and keep the unconditional declarations Firefox-only.
 function patchColorExtractFastIf(css) {
-  const m1 = css.match(/(--gamut--cx-p1:\s*)([^;]+)(;)/);
-  const m2 = css.match(/(--gamut--cx-p2:\s*)([^;]+)(;)/);
-  if (!m1 || !m2) return css;
-  const out = css
-    .replace(m1[0], `--gamut--cx-p1f: ${m1[2].trim()}; --gamut--cx-p1: var(--gamut--cx-p1f);`)
-    .replace(m2[0], `--gamut--cx-p2f: ${m2[2].trim()}; --gamut--cx-p2: var(--gamut--cx-p2f);`);
-  return `${out}\n${IF_SUPPORTS} {\n  .gamut-color-extract {\n    --gamut--cx-s8: var(--gamut--cx-s8e);\n    --gamut--cx-p1: if(style(--gamut--cx-s8: color(from var(--gamut--cx-s8) xyz-d65 x y z / 1)): var(--gamut--cx-s8); else: var(--gamut--cx-p1f));\n    --gamut--cx-p2: if(style(--gamut--cx-s8: color(from var(--gamut--cx-s8) xyz-d65 x y z / 1)): var(--gamut--cx-s8a); else: var(--gamut--cx-p2f));\n  }\n}`;
+  const grab = (name) => css.match(new RegExp(`(${escapeRe(name)}:\\s*)([^;]+)(;)`));
+  const me = grab('--gamut--cx-e');
+  const m1 = grab('--gamut--cx-p1');
+  const m2 = grab('--gamut--cx-p2');
+  const m8a = grab('--gamut--cx-s8a');
+  if (!m1 || !m2 || !m8a) return css;
+  let out = css
+    .replace(m1[0], '')
+    .replace(m2[0], '')
+    .replace(m8a[0], '');
+  if (me) out = out.replace(me[0], '');
+  const eVal = me ? me[2].trim() : null;
+  const p1Val = m1[2].trim();
+  const p2Val = m2[2].trim();
+  const s8aVal = m8a[2].trim();
+  const noIfDecls = [
+    ...(eVal ? [`--gamut--cx-e: ${eVal};`] : []),
+    `--gamut--cx-p1: ${p1Val};`,
+    `--gamut--cx-p2: ${p2Val};`,
+  ].join(' ');
+  const ifDecls = [
+    '--gamut--cx-is8: if(style(--gamut--cx-s8: color(from var(--gamut--cx-s8) xyz-d65 x y z / 1)): 1; else: 0);',
+    ...(eVal ? [`--gamut--cx-e: if(style(--gamut--cx-is8: 1): initial; else: ${eVal});`] : []),
+    `--gamut--cx-p1: if(style(--gamut--cx-is8: 1): var(--gamut--cx-s8); else: ${p1Val});`,
+    `--gamut--cx-p2: if(style(--gamut--cx-is8: 1): ${s8aVal}; else: ${p2Val});`,
+  ].join('\n    ');
+  return `${out}\n${NOT_IF_SUPPORTS} {\n  .gamut-color-extract { ${noIfDecls} }\n}\n${IF_SUPPORTS} {\n  .gamut-color-extract {\n    ${ifDecls}\n  }\n}`;
+}
+
+// Chrome and WebKit carry missing RGB red into X when reading XYZ directly in cam16-fit `v1`.
+// Apply the zero-weight OKLab fill on `v1` behind `if()` support so Firefox still skips it.
+function patchCam16ChromeFillXYZ(css) {
+  const m = css.match(/(--gamut--v1:\s*)([^;]+)(;)/);
+  if (!m) return css;
+  const refM = m[2].match(/var\(--gamut--uc-qg0\)|var\(--gamut--fixed-xyz,\s*var\(--gamut-in,\s*transparent\)\)/);
+  if (!refM) return css;
+  const targetRef = refM[0];
+  const filled = `color-mix(in xyz, color(from ${targetRef} xyz x y z / 1), oklab(from var(--gamut-in, transparent) l a b / 1) 0%)`;
+  const v1Filled = m[2].replace(targetRef, filled);
+  return `${css}\n${IF_SUPPORTS} {\n  .gamut-cam16-fit { --gamut--v1: ${v1Filled}; }\n}`;
+}
+
+// Flatten nested 2-argument color-mix() trees into N-argument color-mix() behind
+// `@supports (color: color-mix(in srgb, red, red, red))` (WebKit 27.2 + Firefox 162).
+const COLOR_MIX_3_SUPPORTS = '@supports (color: color-mix(in srgb, red, red, red))';
+
+function splitTopLevel(s, sep) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (depth === 0 && ch === sep) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
+function parseWholeColorMix(expr) {
+  const t = expr.trim();
+  if (!t.startsWith('color-mix(') || !t.endsWith(')')) return null;
+  let depth = 0;
+  for (let i = 9; i < t.length; i++) {
+    if (t[i] === '(') depth++;
+    else if (t[i] === ')') {
+      depth--;
+      if (depth === 0 && i !== t.length - 1) return null;
+    }
+  }
+  const inner = t.slice(10, -1);
+  const args = splitTopLevel(inner, ',').map((a) => a.trim());
+  if (args.length < 3 || !args[0].startsWith('in ') || /\bhue\b/.test(args[0])) return null;
+  const items = args.slice(1);
+  if (items.some((it) => /%\s*$/.test(it))) return null;
+  return { space: args[0], items };
+}
+
+// Return channel occupancy mask [c0, c1, c2, alpha] for a relative color in `space`:
+// 0 = literal `none`, 1 = present channel, 'one' = alpha 1 (or omitted opaque alpha).
+function relChannelMask(expr, space) {
+  const t = expr.trim();
+  const sp = space.replace(/^in\s+/, '').trim();
+  let body = null;
+  if ((sp === 'lab' || sp === 'oklab') && t.startsWith(`${sp}(from `) && t.endsWith(')')) {
+    body = t.slice(sp.length + 6, -1).trim();
+  } else if (t.startsWith('color(from ') && t.endsWith(')')) {
+    body = t.slice(11, -1).trim();
+  } else {
+    return null;
+  }
+  // Skip first token (source color, which may have nested parens)
+  let depth = 0, i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (depth === 0 && /\s/.test(ch)) break;
+    i++;
+  }
+  let rest = body.slice(i).trim();
+  if (t.startsWith('color(from ')) {
+    // Strip space token (may be `var(--gamut--gma-tgt)` or identifier)
+    depth = 0; i = 0;
+    while (i < rest.length) {
+      const ch = rest[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      else if (depth === 0 && /\s/.test(ch)) break;
+      i++;
+    }
+    const colSp = rest.slice(0, i).trim();
+    if (colSp !== sp) return null;
+    rest = rest.slice(i).trim();
+  }
+  const slashParts = splitTopLevel(rest, '/').map((x) => x.trim());
+  if (slashParts.length > 2) return null;
+  // Split channel tokens at top-level whitespace
+  const chs = [];
+  let cur = '';
+  depth = 0;
+  for (const ch of slashParts[0]) {
+    if (ch === '(') { depth++; cur += ch; }
+    else if (ch === ')') { depth--; cur += ch; }
+    else if (depth === 0 && /\s/.test(ch)) { if (cur) { chs.push(cur); cur = ''; } }
+    else cur += ch;
+  }
+  if (cur) chs.push(cur);
+  if (chs.length !== 3) return null;
+  const cMask = chs.map((c) => (c === 'none' ? 0 : 1));
+  const al = slashParts.length === 2 ? slashParts[1] : null;
+  const aMask = al === 'none' ? 0 : (al === null || al === '1' ? 'one' : 1);
+  return [...cMask, aMask];
+}
+
+function isDisjointLeaves(leaves, space) {
+  const masks = leaves.map((l) => relChannelMask(l, space));
+  if (masks.some((m) => !m)) return false;
+  for (let k = 0; k < 3; k++) {
+    if (masks.reduce((acc, m) => acc + m[k], 0) > 1) return false;
+  }
+  const allOneAlpha = masks.every((m) => m[3] === 'one');
+  const nonNoneAlphas = masks.filter((m) => m[3] !== 0).length;
+  return allOneAlpha || nonNoneAlphas <= 1;
+}
+
+function flattenColorMixExpr(expr, allowWeighted) {
+  let out = '';
+  let i = 0;
+  while (i < expr.length) {
+    if (expr.startsWith('color-mix(', i)) {
+      let depth = 0, j = i + 9;
+      for (; j < expr.length; j++) {
+        if (expr[j] === '(') depth++;
+        else if (expr[j] === ')') { depth--; if (depth === 0) break; }
+      }
+      const raw = expr.slice(i, j + 1);
+      const parsed = parseWholeColorMix(raw);
+      if (parsed && parsed.items.length === 2) {
+        const a = flattenColorMixExpr(parsed.items[0], allowWeighted);
+        const b = flattenColorMixExpr(parsed.items[1], allowWeighted);
+        const mA = parseWholeColorMix(a);
+        const mB = parseWholeColorMix(b);
+        const S = parsed.space;
+        const noNone = (xs) => xs.every((x) => !/\bnone\b/.test(x));
+        if (allowWeighted && mA && mB && mA.space === S && mB.space === S && mA.items.length === 2 && mB.items.length === 2 && noNone([...mA.items, ...mB.items])) {
+          out += `color-mix(${S}, ${mA.items[0]}, ${mA.items[1]}, ${mB.items[0]}, ${mB.items[1]})`;
+        } else if (mA && mA.space === S && mA.items.length === 2 && !mB && isDisjointLeaves([...mA.items, b], S)) {
+          out += `color-mix(${S}, ${mA.items[0]}, ${mA.items[1]}, ${b})`;
+        } else if (mB && mB.space === S && mB.items.length === 2 && !mA && isDisjointLeaves([a, ...mB.items], S)) {
+          out += `color-mix(${S}, ${a}, ${mB.items[0]}, ${mB.items[1]})`;
+        } else if (allowWeighted && mA && mA.space === S && mA.items.length === 2 && !mB && noNone([...mA.items, b])) {
+          out += `color-mix(${S}, ${mA.items[0]} 25%, ${mA.items[1]} 25%, ${b} 50%)`;
+        } else {
+          out += `color-mix(${S}, ${a}, ${b})`;
+        }
+      } else {
+        out += raw;
+      }
+      i = j + 1;
+    } else {
+      out += expr[i++];
+    }
+  }
+  return out;
+}
+
+function addMultiArgColorMix(css, part) {
+  const sel = `.gamut-${part}`;
+  const re = new RegExp(`(^|\\n)(${escapeRe(sel)}\\s*\\{)([^}]+)(\\})`, 'm');
+  const m = css.match(re);
+  if (!m) return css;
+  const allowWeighted = part === 'paint-unmix';
+  const overrides = [];
+  for (const decl of splitTopLevel(m[3], ';')) {
+    const trimmed = decl.trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(':');
+    if (colon < 0) continue;
+    const prop = trimmed.slice(0, colon).trim();
+    const val = trimmed.slice(colon + 1).trim();
+    if ((val.match(/color-mix\(/g) ?? []).length < 2) continue;
+    const next = flattenColorMixExpr(val, allowWeighted);
+    if (next !== val) overrides.push(`${prop}: ${next};`);
+  }
+  if (!overrides.length) return css;
+  return `${css}\n${COLOR_MIX_3_SUPPORTS} {\n  ${sel} { ${overrides.join(' ')} }\n}`;
 }
 
 export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
@@ -1155,6 +1414,9 @@ export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {
       partCss = flattenDeltaEIfSelect(partCss);
     } else if (part === 'color-extract') {
       partCss = patchColorExtractFastIf(partCss);
+    }
+    if (part !== 'color-extract' && part !== 'cam16-fit') {
+      partCss = addMultiArgColorMix(partCss, part);
     }
     classChunksByPart.set(part, partCss);
 

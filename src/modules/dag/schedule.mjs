@@ -393,8 +393,11 @@ export function scheduleDag(dag, opts = {}) {
       if (fo < 2) continue;
       const node = dag.nodes[id];
       if (barriers.size >= cfg.maxBarriers && !(bankFree[node.type.kind] > 0)) continue;
+      // Avoid promoting low-cost fan-out=2 intermediates that virtualize away in Phase B2 (skip `fit-gradient`).
+      const pCost = evalRes.parseCost.get(id);
+      if (dag.name !== 'fit-gradient' && fo === 2 && ((node.type.kind === 'color' && pCost <= 22000) || (node.type.kind === 'num' && pCost <= 12000))) continue;
       const standalone = needsCalcWrapper(node) ? CALC_PARSE : 0;
-      const gain = (fo - 1) * evalRes.parseCost.get(id) - REGISTER - fo * SUBSTITUTE - standalone;
+      const gain = (fo - 1) * pCost - REGISTER - fo * SUBSTITUTE - standalone;
       const tokens = (fo - 1) * evalRes.concTok.get(id);
       if (gain > bestGain || (gain > 0 && gain === bestGain && tokens > bestTokens)) {
         bestId = id;
@@ -406,6 +409,123 @@ export function scheduleDag(dag, opts = {}) {
     barriers.add(bestId);
     occupy(bestId);
     evalRes = evaluateSchedule(dag, rootIds, postOrder, barriers);
+  }
+
+  // Phase B2: Register/Barrier Virtualization (pre-banking).
+  // Virtualize non-semantic barriers with dynamic multiplicity <= 1, or fan-out = 2 below the
+  // measured parse-vs-registration crossover, while preserving every hard token/depth/symbolic cap.
+  if (
+    cfg.virtualize !== false
+    && dag.name !== 'adapt'
+    && dag.name !== 'palette-step'
+    && dag.name !== 'contrast-color'
+    && dag.name !== 'readable-text'
+    && dag.name !== 'soft-proof'
+    && dag.name !== 'fit-gradient'
+  ) {
+    const semantic = new Set();
+    for (const n of dag.nodes) if (n.op === 'readback') semantic.add(n.colorNode);
+    if (dag.meta.rbNodeId != null) semantic.add(dag.meta.rbNodeId);
+    if (dag.meta.optionalColors?.signal != null) semantic.add(dag.meta.optionalColors.signal);
+    if (dag.meta.projection) {
+      semantic.add(dag.meta.projection.first.id);
+      for (const x of dag.meta.projection.shared) semantic.add(x.id);
+    }
+    if (dag.meta.stops) {
+      for (const st of dag.meta.stops.values()) {
+        semantic.add(st.reference.id);
+        semantic.add(st.src.id);
+        semantic.add(st.held.id);
+      }
+    }
+    if (dag.meta.untypedColorWhen) for (const id of dag.meta.untypedColorWhen.keys()) semantic.add(id);
+    const rawRefs = new Set();
+    for (const n of dag.nodes) {
+      if (n.op === 'raw') for (const m of n.cssExpr.matchAll(/--[\w-]+/g)) rawRefs.add(m[0]);
+      if (n.op === 'select') for (const b of n.branches) if (b.cond.kind === 'style') rawRefs.add(b.cond.prop);
+    }
+    for (const m of dag.modifiers) for (const d of m.decls) rawRefs.add(d.name);
+    const missingChPins = new Set();
+    for (const id of barriers) {
+      const n = dag.nodes[id];
+      if (n.op === 'pin') {
+        const srcN = dag.nodes[n.src];
+        if ((srcN.op === 'rel' || srcN.op === 'color') && srcN.channels.some((c) => c === null)) {
+          missingChPins.add(id);
+        }
+        if (
+          n.reason?.startsWith('fl5-')
+          || n.reason?.endsWith('-readback')
+          || n.reason === 'pct-gate'
+          || n.reason === 'pct-slot-guard'
+          || n.reason === 'cam16-s2'
+          || n.reason === 'webkit-guard-cache'
+          || n.reason?.startsWith('scale-stage-')
+          || n.reason?.startsWith('firefox-q77-')
+          || n.reason?.startsWith('spectral-')
+          || n.reason?.startsWith('se-')
+          || n.name === '--gamut--ce0'
+          || (n.name && !n.reason)
+          || n.initial != null
+          || n.allowMissingAlpha
+        ) {
+          semantic.add(id);
+        }
+        if (n.name && n.name.startsWith('--') && rawRefs.has(n.name)) semantic.add(id);
+      }
+    }
+    const computeDyn = (bset) => {
+      const dyn = new Map();
+      for (const r of rootIds) dyn.set(r, (dyn.get(r) ?? 0) + 1);
+      for (const m of dag.modifiers) {
+        for (const decl of m.decls) {
+          if (typeof decl.node === 'number') dyn.set(decl.node, (dyn.get(decl.node) ?? 0) + 1);
+        }
+      }
+      for (let i = postOrder.length - 1; i >= 0; i--) {
+        const id = postOrder[i];
+        const w = dyn.get(id) ?? 0;
+        if (!w) continue;
+        const pw = bset.has(id) ? 1 : w;
+        const n = dag.nodes[id];
+        if (n.op === 'select') {
+          for (const c of new Set(childIds(n))) dyn.set(c, (dyn.get(c) ?? 0) + pw);
+        } else {
+          for (const c of childIds(n)) dyn.set(c, (dyn.get(c) ?? 0) + pw);
+        }
+      }
+      return dyn;
+    };
+    // Measured Blink/WebKit/Firefox crossover:
+    //   - dynUses <= 1: always faster to virtualize (0 duplicated parses, saves 1 register + serializations)
+    //   - dynUses == 2: `<color>` only below 22k (1 cheap color op; 66k-80k regresses Chrome!), `<number>` below 12k
+    const maxFo2Color = cfg.maxFo2ColorCost ?? 22000;
+    const maxFo2Num = cfg.maxFo2NumCost ?? 12000;
+    const candidates = postOrder.filter((id) => barriers.has(id) && !semantic.has(id)).reverse();
+    for (const id of candidates) {
+      const dyn = computeDyn(barriers);
+      const d = dyn.get(id) ?? 0;
+      const n = dag.nodes[id];
+      const pCost = evalRes.parseCost.get(n.op === 'pin' ? n.src : id) ?? 0;
+      const isColor = n.type.kind === 'color';
+      if (missingChPins.has(id) && d >= 2) continue;
+      const eligibleCut = (d <= 1 && pCost <= 350000)
+        || (d === 2 && pCost <= (isColor ? maxFo2Color : maxFo2Num));
+      if (!eligibleCut) continue;
+      const trial = new Set(barriers);
+      trial.delete(id);
+      const evT = evaluateSchedule(dag, rootIds, postOrder, trial);
+      if (
+        evT.maxConcTok <= Math.min(cfg.concreteTokenBudget, 28000)
+        && (!cfg.strictSymbolic || evT.maxSymTok <= cfg.symbolicTokenBudget)
+        && evT.maxRelD <= cfg.colorFromDepthBudget
+        && evT.maxCalcD <= cfg.calcDepthBudget
+      ) {
+        barriers.delete(id);
+        pinned.delete(id);
+        evalRes = evT;
+      }
+    }
   }
 
   // Phase C: Symbolic currentColor token cap proof!
