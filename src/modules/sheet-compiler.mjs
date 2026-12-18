@@ -87,6 +87,19 @@ function extractHtmlCssSources(html) {
   return chunks.join('\n');
 }
 
+function pruneEmptyRules(css) {
+  let prev = css;
+  while (true) {
+    const next = prev
+      .replace(/(?<![\w.-]):root\{\s*\}/g, '')
+      .replace(/@(?:supports|container|layer|media)[^{;]*\{\s*\}/g, '')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    if (next === prev) return next;
+    prev = next;
+  }
+}
+
 export function compileSheet(css, { html = '', bundleCss = '', from, all = false, other = '', staticFold = true, paths, branchPaths, contrastPaths, guardPaths, trim = true, specialize, prefix } = {}) {
   const syntax = compileSyntax(css, { from, all, staticFold, paths, branchPaths, contrastPaths, guardPaths });
   const bytesIn = css.length + (bundleCss?.length ?? 0);
@@ -103,7 +116,8 @@ export function compileSheet(css, { html = '', bundleCss = '', from, all = false
     if (html && trim) {
       const trimOther = [combinedOther, htmlCss].filter(Boolean).join('\n');
       trimmed = trimSheet(sourceBundle, html, { other: trimOther });
-      const cleanTrim = trimmed.css ? (needsFn ? trimmed.css : stripFunctionAtRules(trimmed.css)) : '';
+      const rawTrim = trimmed.css ? (needsFn ? trimmed.css : stripFunctionAtRules(trimmed.css)) : '';
+      const cleanTrim = rawTrim ? pruneEmptyRules(rawTrim) : '';
       out = cleanTrim ? `${cleanTrim}\n${syntax.css}` : syntax.css;
     } else {
       out = sourceBundle ? `${sourceBundle}\n${syntax.css}` : syntax.css;

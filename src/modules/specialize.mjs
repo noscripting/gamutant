@@ -108,7 +108,7 @@ function observer(decls, kind) {
   const byProp = new Map(decls);
   return replace(decls, (p, v) => {
     if (p !== OUT) return;
-    const raw = /^var\((--gamut--[\w-]+)\)$/.exec(v);
+    const raw = /^var\((--gamut--[\w-]+)(?:,[^)]+)?\)$/.exec(v);
     const expr = raw ? (byProp.get(raw[1]) ?? v) : v;
     const body = unwrap(expr, 'color(from ', ' srgb-linear r g b/calc(alpha*2 - 1))');
     const [rgb] = operands(body);
@@ -623,35 +623,36 @@ function fastInside(sheet, part, canonical, postcss, bound) {
   const press=part==='soft-proof', selector='.gamut-'+part;
   const marker='--gamut--inside-'+part;
   const test='style('+marker+':'+(press?'lab(0 0 0)':'color(srgb 0 0 0)')+')';
-  const first='var(--gamut--v18)';
+  const first='var(--gamut--v17)';
   const flag=press
-    ? 'lab(from color-mix(in lab,var(--gamut--v12),lab(from var(--gamut--v10) calc(45 + .1*l) calc(.1*a) calc(.1*b))) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,a,b) - .0025))))'
+    ? 'lab(from color-mix(in lab,var(--gamut--v12),lab(from var(--gamut--v10) calc(45 + .1*l) a b)) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,.1*a,.1*b) - .0025))))'
     : 'color(from var(--gamut--v1) srgb 0 0 0)';
   const owns=r=>r.parent.name==='layer' && r.selectors.includes(selector);
   const signature=r=>r.nodes.filter(d=>d.type==='decl').map(d=>d.prop+':'+d.value).join(';');
   let expected,base;
+  const bases=[];
   canonical.walkRules(r=>{if(owns(r)) expected=signature(r);});
-  sheet.walkRules(r=>{if(owns(r)) base=r;});
+  sheet.walkRules(r=>{if(owns(r)) { base=r; bases.push(r); }});
   if (!base || !bound && signature(base)!==expected) throw Error('Missing or modified gamutant rule '+selector);
   const guard=(yes,no)=>'if('+test+':'+yes+';else:'+no+')';
   const guardDecls = (rule) => {
     const out = [];
     rule.walkDecls(({prop,value})=>{
       if (press && prop==='--gamut-cmyk-cmy') {
-        const a=value.indexOf('color(from color-mix(in srgb-linear,var(--gamut--v3),');
-        const bm=a>=0 ? value.slice(a).match(/ var\(--gamut--e\w+\)\)\s*srgb-linear r g b\/none\)/) : null;
+        const a=value.indexOf('color(from color-mix(in srgb-linear,var(--gamut--v4),');
+        const bm=a>=0 ? value.slice(a).match(/ var\(--gamut--e\w+\)\/none\)/) : null;
         const b=bm ? a+bm.index : -1;
         if(a<0 || b<=a) throw Error('Missing press update');
         out.push(prop+':'+value.slice(0,a)+guard(first,value.slice(a,b))+value.slice(b));
-      } else if ((press?/^--gamut--v(?:[0-9]|13)$/:/^--gamut--v[23467]$/).test(prop)) {
-        const fallback=press && prop==='--gamut--v2'?'var(--gamut--v11)':press && prop==='--gamut--v3'?first:'transparent';
+      } else if ((press?/^--gamut--v[0-9]$/:/^--gamut--v[23467]$/).test(prop)) {
+        const fallback=press && prop==='--gamut--v3'?'var(--gamut--v11)':press && prop==='--gamut--v4'?first:'transparent';
         out.push(prop+':'+guard(fallback,value));
       }
     });
     return out;
   };
-  const overrides=[marker+':'+flag,...guardDecls(base)];
-  if (overrides.length!==(press?13:5)) throw Error('Unexpected interior registers for '+part);
+  const overrides=[marker+':'+flag,...(press ? guardDecls(base) : bases.flatMap(guardDecls))];
+  if (overrides.length!==(press?12:part==='palette-step'?3:4)) throw Error('Unexpected interior registers for '+part);
   const blocks=[selector+'{'+overrides.join(';')+'}'];
   if (press) {
     sheet.walkRules(r=>{
@@ -692,12 +693,13 @@ function solveRules(sheet,canonical,selector) {
 // The palette uses two triples. Each packed distance owns exactly one
 // non-missing channel, including when it is zero. Keep the same alpha
 // so the other pairs retain their weights during premultiplication.
-function activePairs(value,count,alpha) {
+function activePairs(value,count,alpha,aliases) {
   const parts=operandsList(value,'color-mix(');
   const nary=parts.length===3;
   const raw=nary ? parts : [...operands(parts[0],'color-mix('), parts[1]];
   const lanes=raw.map((pair,k)=>{
-    const slots=[...pair.matchAll(/var\(--gamut--t(\d+)\)/g)];
+    const expanded=aliases ? pair.replace(/var\((--gamut--k[\w-]+)(?:,[^)]+)?\)/g,(m,p)=>aliases.get(p)??m) : pair;
+    const slots=[...expanded.matchAll(/var\(--gamut--t(\d+)\)/g)];
     if(slots.length!==2) throw Error('Unexpected palette pair');
     if(slots.every(m=>+m[1]<=count)) return pair;
     return 'oklab('+['none','none','none'].with(k,'0').join(' ')+'/'+alpha+')';
@@ -720,10 +722,11 @@ function bindPalette(rows,o,drop) {
   const base=Math.max(.005,y)**(.56+.09*dark);
   const aim=Math.min(1,Math.max(0,base+(2*dark-1)*Math.max(.1,lc/114+.032)+.01*dark)**(1.754-.141*dark));
   const target=dark*.5+.005+.495*(dark+(1-2*dark)*aim);
-  const keptK = new Set(), dropK = new Set();
+  const keptK = new Set(), dropK = new Set(), aliases = new Map();
   for(const {rule,sel} of rows) {
     if(sel!=='.gamut-palette-solve') continue;
     rule.walkDecls(d=>{
+      if(/^--gamut--k[\w-]+$/.test(d.prop)) aliases.set(d.prop, d.value);
       const out=Number(/^--gamut-out-(\d+)$/.exec(d.prop)?.[1]);
       if(!Number.isFinite(out)) return;
       for(const m of d.value.matchAll(/--gamut--k[\w-]+/g)) (out>n ? dropK : keptK).add(m[0]);
@@ -739,13 +742,20 @@ function bindPalette(rows,o,drop) {
       continue;
     }
     const aux = sel !== '.gamut-palette-solve';
+    const isMoz = rule.parent?.type==='atrule' && rule.parent.name==='supports' && rule.parent.params.includes('-moz-orient');
     rule.walkDecls(d=>{
       const t=Number(/^--gamut--t(\d+)$/.exec(d.prop)?.[1]);
       const out=Number(/^--gamut-out-(\d+)$/.exec(d.prop)?.[1]);
       if(out>n) drop.add(d.prop);
       if(out>n || t>n && t<=6 || n<=3 && t>=8 || aux && dropK.has(d.prop)) return d.remove();
-      if(t===0) d.value='color(srgb-linear '+target+' 0 0/'+(.25+dark*.5)+')';
-      if(t>=7 && t<=11) d.value=activePairs(d.value,n,dark?.61:.7);
+      if(!aux && /^--gamut--k[\w-]+$/.test(d.prop)) {
+        const refT = /^oklab\(from var\(--gamut--t(\d+)\)/.exec(d.value);
+        if(refT && +refT[1]>n && +refT[1]<=6) return d.remove();
+      }
+      if(t===0) d.value = isMoz
+        ? 'color(srgb-linear '+target+' 0 0/'+(.25+dark*.5)+')'
+        : 'color(srgb-linear none none none/'+target+')';
+      if(t>=7 && t<=11) d.value=activePairs(d.value,n,dark?.61:.7,aliases);
       if(t===12 && n>3) {
         // Rewrite the inlined t8 triple (t4,t5),(t4,t6),(t5,t6) inside t12 so removed t5/t6 slots are never referenced.
         const head = 'color-mix(color-mix(oklab(from ';
@@ -753,7 +763,7 @@ function bindPalette(rows,o,drop) {
         const i0 = d.value.indexOf(head), i1 = d.value.indexOf(tail);
         if (i0 >= 0 && i1 > i0) {
           const inner = d.value.slice(i0 + head.length, i1);
-          d.value = d.value.slice(0, i0 + head.length) + activePairs(inner, n, dark ? .61 : .7) + d.value.slice(i1);
+          d.value = d.value.slice(0, i0 + head.length) + activePairs(inner, n, dark ? .61 : .7, aliases) + d.value.slice(i1);
         }
       }
       if(n<=3 && aux) {

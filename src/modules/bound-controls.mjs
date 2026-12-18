@@ -78,9 +78,9 @@ function collapseBrandObs(v, wide, idMachado) {
 function normal(part, decls) {
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m = new Map(decls.map(([p,v])=>[p,noMachado(v, sevProp)]));
-  if (part==='apca-text') {
+  if (part==='apca-text' || part==='wcag-cvd') {
     const rawT5 = m.get(P+'t5');
-    const mt5 = /^var\((--gamut--k\w+)\)$/.exec(rawT5 ?? '');
+    const mt5 = /^var\((--gamut--k\w+)(?:,0)?\)$/.exec(rawT5 ?? '');
     if (mt5 && m.has(mt5[1])) m.set(P+'t5', m.get(mt5[1]));
   }
   if (part==='palette-solve') {
@@ -94,11 +94,11 @@ function normal(part, decls) {
     }
     return [...m];
   }
-  const lumProp = [...m].find(([,v])=>/^calc\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)$/.test(v))?.[0] ?? P+'k23';
-  const apcaLumProp = [...m].find(([,v])=>/^calc\(\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)\*6\.30957e-8\)$/.test(v))?.[0];
+  const lumProp = [...m].find(([,v])=>/^calc\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)$/.test(v))?.[0] ?? P+'k23';
+  const apcaLumProp = [...m].find(([,v])=>/^calc\((?:\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)\*6\.30957e-8|r\*1\.34141e-8 \+ 4\.5126e-8\*g \+ 4\.55551e-9\*b)\)$/.test(v))?.[0];
   const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
   const toeProp = [...m].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k33';
-  const slopeProp = [...m].find(([,v])=>v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P+'k20';
+  const slopeProp = [...m].find(([,v])=>/^clamp\(0,max\(b\/max\(1e-6,(?:2\*)?r\),/.test(v))?.[0] ?? P+'k20';
   const pairProp = [...m].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k22';
   const k34Prop = [...m].find(([,v])=>v==='color(from var(--gamut--t4) srgb-linear none none none/calc(r*.5 + .5))')?.[0];
   if (part==='brand-repair') {
@@ -126,11 +126,16 @@ function normal(part, decls) {
   else {
     const q = 'color(from var(--gamut--t0) var('+pairProp+',0)/1)';
     const slope = color(mix(q,color(value('t5'),'none none r')),'var('+slopeProp+',0) none none');
-    const inv = ap ? color(value('t4'),'none none g') :
-      color(m.get(P+'t5').replace(k34Prop?'var('+k34Prop+',0)':'r*.5 + .5',
-        k34Prop?'color(from var(--gamut--t4) srgb-linear none none none/calc(1 - .5*r))':'1 - r*.5'),'none none r');
+    let inv;
+    if (ap) inv = color(value('t4'),'none none g');
+    else {
+      const inv2 = m.get(P+'t5').replace(k34Prop?'var('+k34Prop+',0)':'r*.5 + .5',
+        k34Prop?'color(from var(--gamut--t4) srgb-linear none none none/calc(1 - .5*r))':'1 - r*.5');
+      m.set(P+'kiv', inv2);
+      inv = color(value('kiv'),'none none r');
+    }
     const kept = color(mix(color(q,'none r none'),inv),
-      'none '+(ap?'max(0,sign(2*g - b))':'min(1,sign(2*g + b - 1) + 1)')+' none');
+      'none '+(ap?'max(0,sign(g - b))':'min(1,sign(g + b - 1) + 1)')+' none');
     put(6,color(mix(slope,kept),'max(r,g) 0 0'));
   }
   if (part!=='theme-solve') { m.delete(P+'t1'); m.delete(P+'t2'); m.delete(P+'t3'); }
@@ -141,21 +146,25 @@ function press(decls,o,patch) {
   const m = new Map(decls);
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   const unitGainProp = [...constants].find(([,v])=>v==='1')?.[0] ?? P+'e0';
-  const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.includes(value('v2')) && v.includes('/calc(r*.5 + .5))'))?.[0];
+  const effKRe = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/;
+  const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && effKRe.test(v))?.[0];
+  const effKInline = !effKProp ? [...m.values()].map((v)=>effKRe.exec(v)?.[0]).find(Boolean) : null;
   const paperProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.startsWith('srgb-linear calc(r*(1 + var(--gamut-paper-sim,'))?.[0];
   if (o.input) constants.set(G+'in', o.input);
   if (patch) {
     // The existing difference and alarm rows read effective K. Restore
     // dot gain from the first lane of the fitted black ink value.
-    if (!effKProp || !m.has(G+'cmyk-k'))
+    if ((!effKProp && !effKInline) || !m.has(G+'cmyk-k'))
       throw Error('Missing effective black ink in soft-proof');
     // With black point compensation off the reference is the same
     // opaque input in Lab. Its clients convert it to Lab or LCH already.
     if (!o.bpc) constants.set(P+'v10',o.input);
+    const effKRepl = 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))';
     m.set(G+'cmyk-cmy',patch.cmy);
     m.set(G+'cmyk-k',patch.black);
     m.set(out,patch.proof);
-    m.set(effKProp,'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))');
+    if (effKProp) m.set(effKProp, effKRepl);
+    else for (const [p,v] of m) if (v.includes(effKInline)) m.set(p, v.replaceAll(effKInline, effKRepl));
   }
   for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
   return [...m].map(([p,v])=>{
@@ -378,7 +387,9 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   const baseMap = new Map(base);
   let layer, found=[], hasWideContainer = false;
   let unionRule = null, wcagIfRule = null;
-  const p3Rules = [], recRules = [];
+  const unionRules = [], p3Rules = [], recRules = [];
+  const effKReSheet = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/g;
+  const patchEffK = patch ? 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))' : null;
   sheet.walkRules(r=>{
     if (part==='palette-solve' && r.selector.startsWith(selector) && r.selector!==selector) {
       if (r.parent?.type==='atrule' && r.parent.name==='supports' && (isFastIfParams(r.parent.params) || isNaryMixParams(r.parent.params))) {
@@ -387,8 +398,9 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       }
       r.walkDecls(d=>{d.value=noMachado(d.value, sevProp);});
       if (r.selector === selector + ':not(.gamut-palette-audit)') {
-        const spExpr = 'max(1.875,3.75*var(--gamut--k011))';
-        const f0Expr = 'progress(alpha/max(1e-6,alpha*125.4 - 14850*(l + a + b)),1/99,100/99)';
+        const spM = /max\(1\.875,3\.75\*var\(--gamut--[\w-]+\)\)/.exec(r.toString());
+        const spExpr = spM ? spM[0] : 'max(1.875,3.75*var(--gamut--k011))';
+        const f0Expr = 'clamp(0,alpha/max(1e-6,125.4*alpha - 14850*(l + a + b)) - 1/99,1)';
         let spHits = 0, f0Hits = 0;
         r.walkDecls(d => {
           spHits += d.value.split(spExpr).length - 1;
@@ -406,12 +418,21 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       extra.push(...entries(r));
     }
     if (pressPart && r.selectors.some(s=>s.startsWith(selector+'.gamut-press-'))) { remove.push(r); return; }
-    if (patch && !o.bpc && r.selectors.every(s=>s===selector+'-alarm' || s===selector+'-heatmap'))
-      r.walkDecls(G+'press-de',d=>{ d.value=d.value.replaceAll(value('v10'),o.input); });
     // Alarm, plate and ECG rules also consume private aliases of the
     // press graph. A fixed swatch must keep their transitive inputs.
-    if (pressPart && o.input && r.selectors.some(s=>s.startsWith(selector+'-') || s.startsWith('.gamut-cmyk-plate-')))
-      extra.push(...entries(r));
+    if (pressPart && o.input && r.selectors.some(s=>s.startsWith(selector+'-') || s.startsWith('.gamut-cmyk-plate-'))) {
+      if (patch && !r.selectors.some(owns)) {
+        r.walkDecls(d=>{
+          if (!o.bpc) d.value=d.value.replaceAll(value('v10'),o.input);
+          d.value=d.value.replace(effKReSheet, patchEffK);
+        });
+      }
+      if (patch && r.selectors.some(owns)) {
+        extra.push(...entries(r).map(([p,v])=>[p, (!o.bpc ? v.replaceAll(value('v10'), o.input) : v).replace(effKReSheet, patchEffK)]));
+      } else {
+        extra.push(...entries(r));
+      }
+    }
     if (!r.selectors.some(owns)) return;
     if (r.parent.name==='layer' || (part==='zcam' && r.parent.name==='supports' && isNotFastIfParams(r.parent.params))) {
       found.push(...entries(r));
@@ -440,7 +461,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       hasWideContainer = true;
       const params = r.parent.params;
       const isUnion = params.includes(' or ');
-      if (isUnion) unionRule = r;
+      if (isUnion) { unionRule ??= r; unionRules.push(r); }
       else if (params.includes('display-p3')) p3Rules.push(r);
       else if (params.includes('rec2020')) recRules.push(r);
       r.walkDecls(d=>{
@@ -448,54 +469,62 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
         if (part==='brand-repair' && isUnion && d.value.includes('0 0 0/max(l,a))'))
           d.value = collapseBrandObs(d.value, true, idMachado);
         if ((part==='apca-text' || part==='wcag-cvd') && (d.prop===P+'t2' || d.prop===P+'t3')) d.remove();
+        if (isUnion && d.value === 'srgb-linear r g b' && baseMap.get(d.prop) === 'initial') d.remove();
       });
-      if (isUnion && (part==='apca-text' || part==='wcag-cvd') && baseMap.has(P+'t6')) {
-        if (part==='wcag-cvd') {
-          const slopeProp = [...baseMap].find(([,v])=>v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P+'k36';
-          const pairProp = [...baseMap].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k38';
-          const k34Prop = [...baseMap].find(([,v])=>v==='color(from var(--gamut--t4) srgb-linear none none none/calc(r*.5 + .5))')?.[0];
-          const q0 = 'color(from var(--gamut--t0) var('+pairProp+',0)/1)';
-          const s0 = color(mix(q0, color(value('t5'), 'none none r')), 'var('+slopeProp+',0) none 0');
-          const s1 = color(mix(value('t1'), color(value('t5'), 'none none g')), 'none var('+slopeProp+',0) 0');
-          const minSlope = 'color(from '+mix(s0, s1)+' srgb-linear min(r,g) none 0)';
-          const obs2x = mix(color(q0, 'calc(r*2) none 0'), color(value('t1'), 'none calc(r*2) 0'));
-          const inv2 = baseMap.get(P+'t5').replace(k34Prop?'var('+k34Prop+',0)':'r*.5 + .5',
-            k34Prop?'color(from var(--gamut--t4) srgb-linear none none none/calc(1 - .5*r))':'1 - r*.5');
-          const kept2 = 'color(from '+mix(obs2x, inv2)+' srgb-linear none none calc(min(1,sign(min(r,g) - .5) + 1)*2))';
-          r.append({prop:P+'t6', value:'color(from '+mix(minSlope, kept2)+' srgb-linear max(b,r) 0 0)'});
-        } else {
-          const rawT6 = baseMap.get(P+'t6');
-          const mT6 = /^var\((--gamut--k\w+)\)$/.exec(rawT6 ?? '');
-          let t6Expr = (mT6 && baseMap.get(mT6[1])) || rawT6;
-          // Inline single-use k* helper inside t6 so t2/t3 collapse completely in the wide container rule.
-          t6Expr = t6Expr.replace(/var\((--gamut--k\w+)\)/g, (all, k) => {
-            const v = baseMap.get(k);
-            return v && (v.includes(value('t2')) || v.includes(value('t3'))) ? v : all;
-          });
-          r.append({prop:P+'t6', value:t6Expr.replaceAll(value('t2'),value('t1')).replaceAll(value('t3'),value('t1'))});
-        }
-      }
-      if (isUnion && part==='brand-repair' && baseMap.has(P+'v1')) {
-        const lumProp = [...baseMap].find(([,v])=>/^calc\(var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b\)$/.test(v))?.[0] ?? P+'k21';
-        const toeProp = [...baseMap].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k24';
-        const k79Prop = [...baseMap].find(([,v])=>v==='var(--gamut--v0)')?.[0] ?? P+'k79';
-        const k22Prop = [...baseMap].find(([,v])=>v==='srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)')?.[0] ?? P+'k22';
-        const lane = c => 'max(.00448,'+c+',.00448 + .741*'+c+',.00348 + .83*'+c+')';
-        const wv1 = color(color(mix(
-          color('color(from var(--gamut--v0) var('+toeProp+',0)/1)', 'calc(var('+lumProp+',0)*6.30957e-8) none 0'),
-          color('color(from color(from var('+k79Prop+') var('+k22Prop+')) var('+toeProp+',0))', 'none calc(var('+lumProp+',0)*6.30957e-8) 0')),
-          lane('r')+' '+lane('g')+' 0'), 'min(r,g) max(r,g) 0');
-        r.append({prop:P+'v1', value:wv1});
-      }
       return;
     } else if (!(r.parent.name==='container' && (pressPart || viewing.includes(part)))) {
       extra.push(...entries(r));
       return;
     }
     const other=r.selectors.filter(s=>!owns(s));
-    if (other.length) r.selector=other.join(',');
+    if (other.length) {
+      r.selector=other.join(',');
+      if (patch && !o.bpc) r.walkDecls(d=>{ d.value=d.value.replaceAll(value('v10'),o.input); });
+    }
     else remove.push(r);
   });
+  if (unionRule) {
+    for (let i = 1; i < unionRules.length; i++) {
+      for (const [prop, value] of entries(unionRules[i])) unionRule.append({ prop, value });
+      unionRules[i].remove();
+    }
+    const unionIdMachado = new Set([...idMachado]);
+    for (const [p, v] of baseMap) if (v === 'initial') unionIdMachado.add(p);
+    unionRule.walkDecls(d => {
+      d.value = stripIdentityMachado(d.value, unionIdMachado);
+    });
+    if ((part==='apca-text' || part==='wcag-cvd') && baseMap.has(P+'t6')) {
+      const slopeProp = [...baseMap].find(([,v])=>/^clamp\(0,max\(b\/max\(1e-6,(?:2\*)?r\),/.test(v))?.[0] ?? P+'k36';
+      const pairProp = [...baseMap].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k38';
+      const q0 = 'color(from var(--gamut--t0) var('+pairProp+',0)/1)';
+      const s0 = color(mix(q0, color(value('t5'), 'none none r')), 'var('+slopeProp+',0) none 0');
+      const s1 = color(mix(value('t1'), color(value('t5'), 'none none g')), 'none var('+slopeProp+',0) 0');
+      const minSlope = 'color(from '+mix(s0, s1)+' srgb-linear min(r,g) none 0)';
+      if (part==='wcag-cvd') {
+        const obs2x = mix(color(q0, 'r none 0'), color(value('t1'), 'none r 0'));
+        const kept2 = 'color(from '+mix(obs2x, value('kiv'))+' srgb-linear none none calc(min(1,sign(min(r,g) - .5) + 1)*2))';
+        unionRule.append({prop:P+'t6', value:'color(from '+mix(minSlope, kept2)+' srgb-linear max(b,r) 0 0)'});
+      } else {
+        const obs2x = mix(color(q0, 'r none none'), color(value('t1'), 'none r none'));
+        const kept2 = 'color(from '+mix(obs2x, color(value('t4'), 'none none g'))+' srgb-linear none none calc(max(0,sign(min(r,g) - b))*2))';
+        unionRule.append({prop:P+'t6', value:'color(from '+mix(minSlope, kept2)+' srgb-linear max(b,r) 0 0)'});
+      }
+    }
+    if (part==='brand-repair' && baseMap.has(P+'v1')) {
+      const lumProp = [...baseMap].find(([,v])=>/^calc\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)$/.test(v))?.[0] ?? P+'k21';
+      const apcaLumProp = [...baseMap].find(([,v])=>/^calc\((?:\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)\*6\.30957e-8|r\*1\.34141e-8 \+ 4\.5126e-8\*g \+ 4\.55551e-9\*b)\)$/.test(v))?.[0];
+      const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
+      const toeProp = [...baseMap].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k24';
+      const k79Prop = [...baseMap].find(([,v])=>v==='var(--gamut--v0)')?.[0] ?? P+'k79';
+      const k22Prop = [...baseMap].find(([,v])=>v==='srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)')?.[0] ?? P+'k22';
+      const lane = c => 'max(.00448,'+c+',.00448 + .741*'+c+',.00348 + .83*'+c+')';
+      const wv1 = color(color(mix(
+        color('color(from var(--gamut--v0) var('+toeProp+',0)/1)', apcaLum+' none 0'),
+        color('color(from color(from var('+k79Prop+') var('+k22Prop+')) var('+toeProp+',0))', 'none '+apcaLum+' 0')),
+        lane('r')+' '+lane('g')+' 0'), 'min(r,g) max(r,g) 0');
+      unionRule.append({prop:P+'v1', value:wv1});
+    }
+  }
   if (unionRule && p3Rules.length && recRules.length) {
     const p3Decls = new Map(), recDecls = new Map();
     for (const r of p3Rules) r.walkDecls(d => p3Decls.set(d.prop, d));
@@ -523,7 +552,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     // Collapse redundant 3rd observer channel in wide bg/fg luminance (b === g at severity 0).
     for (const [prop, val] of [...uMap]) {
       if (prop === P + 't6') continue;
-      const m3 = /^(color\(from )?color-mix\(in srgb-linear,(color-mix\(in srgb-linear,color\(from .+? none (?:0|none)(?:\/1)?\),color\(from .+? none .+?\)\)),color\(from .+? none none (?:calc\((?:1\.261914e-7\*|2\*))?var\(--gamut--[\w-]+,0\)\)?\)\)(.*)$/.exec(val);
+      const m3 = /^(color\(from )?color-mix\(in srgb-linear,(color-mix\(in srgb-linear,color\(from .+? none (?:0|none)(?:\/1)?\),color\(from .+? none .+?\)\)),color\(from .+? none none (?:calc\((?:1\.261914e-7\*|2\*))?var\(--gamut--[\w-]+(?:,0)?\)\)?\)\)(.*)$/.exec(val);
       if (m3) uMap.set(prop, (m3[1] ?? '') + 'color(from ' + m3[2] + ' srgb-linear r g g)' + m3[3]);
     }
     if (part === 'apca-text' && uMap.has(P+'t7') && uMap.has(P+'t8'))
@@ -559,10 +588,15 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   else rows=view(part,decls,o);
   if (wcagIfRule) {
     const rowsMap = new Map(rows);
-    const k39 = [...baseMap].find(([, v]) => v.startsWith('color(from var(--gamut--t0) var(') && v.endsWith('/1)'))?.[0] ?? P + 'k39';
-    const k31 = [...baseMap].find(([, v]) => v.startsWith('clamp(0,max(b/max(1e-6,2*r),'))?.[0] ?? P + 'k31';
-    const k94 = entries(wcagIfRule).find(([, v]) => v.startsWith('if(style(--gamut--t4:color(srgb-linear 0 0 0)):0;'))?.[0] ?? P + 'k94';
-    const u0 = `color(from color-mix(in srgb-linear,var(${k39},0),color(from var(--gamut--t5) srgb-linear none none r/1)) srgb-linear var(${k31},0) 0 0)`;
+    const k39 = [...baseMap].find(([, v]) => v.startsWith('color(from var(--gamut--t0) var(') && v.endsWith('/1)'))?.[0];
+    const pairProp = [...baseMap].find(([, v]) => v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P + 'k59';
+    const q0Expr = k39 ? `var(${k39},0)` : `color(from var(--gamut--t0) var(${pairProp},0)/1)`;
+    const k31 = [...baseMap].find(([, v]) => /^clamp\(0,max\(b\/max\(1e-6,(?:2\*)?r\),/.test(v))?.[0] ?? P + 'k31';
+    const k94 = entries(wcagIfRule).find(([, v]) => v.includes('style(--gamut--t4:color(srgb-linear 0 0 0)):0'))?.[0] ?? P + 'k94';
+    const alphaU = entries(wcagIfRule).some(([p, v]) => p === G + 'text' && v.includes('calc(alpha*r)'));
+    const u0 = alphaU
+      ? `color(from color-mix(in srgb-linear,${q0Expr},color(from var(--gamut--t5) srgb-linear none none r/1)) srgb-linear none none none/var(${k31},0))`
+      : `color(from color-mix(in srgb-linear,${q0Expr},color(from var(--gamut--t5) srgb-linear none none r/1)) srgb-linear var(${k31},0) 0 0)`;
     const hoist = new Map([[P + 't0', P + 't0b'], [P + 't5', P + 't5b'], [P + 't6', P + 't6b'], [G + 'text', P + 'txb']]);
     for (const [orig, bk] of hoist) {
       if (rowsMap.has(orig)) {
@@ -573,12 +607,12 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     rows = [...rowsMap];
     wcagIfRule.walkDecls((d) => {
       if (d.prop === P + 't6') {
-        d.value = `if(style(${k94}):${u0};else:var(${P}t6b))`;
+        d.value = `if(style(${k94}:0) or style(${k94}:1):${u0};else:var(${P}t6b))`;
       } else if (hoist.has(d.prop)) {
         const ei = d.value.indexOf(';else:');
         if (ei >= 0 && d.value.endsWith(')')) d.value = `${d.value.slice(0, ei)};else:var(${hoist.get(d.prop)}))`;
         if (d.prop === G + 'text') {
-          const mx = /color-mix\(in srgb-linear,var\(--gamut--k\w+\),color\(from var\(--gamut--t6\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)\)/.exec(d.value)?.[0];
+          const mx = /color-mix\(in srgb-linear,var\(--gamut--k\w+\),(?:color\(from var\(--gamut--t6\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)|var\(--gamut--t6\))\)/.exec(d.value)?.[0];
           if (mx) {
             d.value = d.value.replaceAll(mx, `var(${P}txm)`);
             wcagIfRule.prepend({ prop: P + 'txm', value: mx });
@@ -594,6 +628,13 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     layer.append(postcss.parse('@container style(--gamut-target:display-p3) or style(--gamut-target:rec2020){'+selector+'{'+declarations(wide)+'}}').nodes);
   }
   css(selector+(pressPart?',.gamut-cmyk-from':'')+'{'+declarations(reachable(rows,extra))+'}');
+  sheet.walkRules(':root', r => {
+    if (!r.nodes.length) {
+      const parent = r.parent;
+      r.remove();
+      if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
+    }
+  });
   return true;
 }
 
@@ -638,10 +679,13 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     // two alpha digits with the opaque sentinels and remove their tests.
     let p2Prop = null;
     for (const r of original) r.walkDecls(d => {
-      if (!p2Prop && d.value.includes('mod(round(alpha*524287),1024)')) p2Prop = d.prop;
+      if (!p2Prop && /mod\(round\((?:1 - )?alpha\*524287\)|mod\(round\(\(1 - alpha\)\*524287\)/.test(d.value)) p2Prop = d.prop;
     });
+    const invAlpha = original.some(r => r.toString().includes('color(xyz 0 0 0)'));
+    const opaqueVal = invAlpha ? 'color(xyz 0 0 0)' : 'color(xyz 0 1023 511)';
+    const opaqueNoneVal = invAlpha ? 'color(xyz none 0 0)' : 'color(xyz none 1023 511)';
     const alphaBitRe = p2Prop && new RegExp('style\\(' + p2Prop + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
-    const notBytePrefix = p2Prop && '(not style(' + p2Prop + ':color(xyz 0 1023 511))) and ';
+    const notBytePrefix = p2Prop && '(not style(' + p2Prop + ':' + opaqueVal + ')) and ';
     const droppedAlphaBits = new Set();
     for (const r of actual) {
       const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
@@ -671,7 +715,7 @@ function extract(sheet,canonical,{space,bytes},postcss) {
           }
         });
         if (groupedNotByte.length) {
-          const wrap = postcss.atRule({ name: 'container', params: '(not style(' + p2Prop + ':color(xyz 0 1023 511)))' });
+          const wrap = postcss.atRule({ name: 'container', params: '(not style(' + p2Prop + ':' + opaqueVal + '))' });
           for (const g of groupedNotByte) wrap.append(g);
           r.append(wrap);
         }
@@ -682,16 +726,23 @@ function extract(sheet,canonical,{space,bytes},postcss) {
           if (bitProps.size && d.value.includes('var(--gamut--')) {
             d.value = d.value.replace(/var\((--gamut--[\w-]+)\)/g, (m, k) => bitProps.has(k) ? 'var(' + k + ',0)' : m);
           }
-          if (d.value.includes('mod(round(alpha*524287),1024)')) {
+          if (d.value.includes('524287),1024)')) {
             d.value = d.value
-              .replace(/,color\(from var\(--gamut-in,red\) xyz none mod\(round\(alpha\*524287\),1024\) round\(down,round\(alpha\*524287\)\/1024\)\/1\)\)/g,
-                ',color(xyz none 1023 511))')
-              .replace(/color\(from var\(--gamut-in,red\) xyz 0 mod\(round\(alpha\*524287\),1024\) round\(down,round\(alpha\*524287\)\/1024\)\/1\)/g,
-                'color(xyz 0 1023 511)');
+              .replace(/,color\(from var\(--gamut-in,red\) xyz none mod\(round\((?:\(1 - alpha\)|alpha)\*524287\),1024\) round\(down,round\((?:\(1 - alpha\)|alpha)\*524287\)\/1024\)\/1\)\)/g,
+                ',' + opaqueNoneVal + ')')
+              .replace(/color\(from var\(--gamut-in,red\) xyz 0 mod\(round\((?:\(1 - alpha\)|alpha)\*524287\),1024\) round\(down,round\((?:\(1 - alpha\)|alpha)\*524287\)\/1024\)\/1\)/g,
+                opaqueVal);
           }
         });
       }
     }
+    sheet.walkRules(':root', r => {
+      if (!r.nodes.length) {
+        const parent = r.parent;
+        r.remove();
+        if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
+      }
+    });
     return;
   }
   const numRegs = [];
@@ -704,7 +755,7 @@ function extract(sheet,canonical,{space,bytes},postcss) {
   });
   const xyzOut = ['x','y','z'].map(c => /--gamut--[\w-]+/.exec(math.get(G+c) ?? '')?.[0]);
   const linFast = [...math].filter(([,v])=>v.startsWith('max(0,(min(10.3143002506624,var(')).map(([k])=>k);
-  const lanes = linFast.map(p => /var\((--gamut--[\w-]+),0\)/.exec(math.get(p) ?? '')?.[1]);
+  const lanes = linFast.map(p => /var\((--gamut--[\w-]+)(?:,0)?\)/.exec(math.get(p) ?? '')?.[1]);
   const xyzExprs = [
     `calc(.4123907992659595*var(${linFast[0]},0) + 87881/245763*var(${linFast[1]},0) + 12673/70218*var(${linFast[2]},0))`,
     `calc(.21263900587151036*var(${linFast[0]},0) + 175762/245763*var(${linFast[1]},0) + 12673/175545*var(${linFast[2]},0))`,

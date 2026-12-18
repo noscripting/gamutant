@@ -276,7 +276,7 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
     subTerms.set(id, tm);
   }
 
-  let maxConcTok = 0, maxSymTok = 0, maxRelD = 0, maxCalcD = 0, totalEvalTerms = 0;
+  let maxConcTok = 0, maxSymTok = 0, maxRelD = 0, maxCalcD = 0, totalEvalTerms = 0, totalConcTok = 0;
   const counted = new Set();
   for (const b of barriers) {
     if (!concTok.has(b)) continue;
@@ -285,6 +285,7 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
     maxRelD = Math.max(maxRelD, relD.get(b));
     maxCalcD = Math.max(maxCalcD, calcD.get(b));
     totalEvalTerms += subTerms.get(b);
+    totalConcTok += concTok.get(b);
     counted.add(b);
   }
   for (const r of rootIds) {
@@ -292,9 +293,12 @@ export function evaluateSchedule(dag, rootIds, postOrder, barriers) {
     maxSymTok = Math.max(maxSymTok, symTok.get(r));
     maxRelD = Math.max(maxRelD, relD.get(r));
     maxCalcD = Math.max(maxCalcD, calcD.get(r));
-    if (!counted.has(r)) totalEvalTerms += subTerms.get(r);
+    if (!counted.has(r)) {
+      totalEvalTerms += subTerms.get(r);
+      totalConcTok += concTok.get(r);
+    }
   }
-  return { maxConcTok, maxSymTok, maxRelD, maxCalcD, totalEvalTerms, concTok, symTok, relD, calcD, subTerms, parseCost };
+  return { maxConcTok, maxSymTok, maxRelD, maxCalcD, totalEvalTerms, totalConcTok, concTok, symTok, relD, calcD, subTerms, parseCost };
 }
 
 // Full unified barrier scheduler for a DAG.
@@ -393,9 +397,10 @@ export function scheduleDag(dag, opts = {}) {
       if (fo < 2) continue;
       const node = dag.nodes[id];
       if (barriers.size >= cfg.maxBarriers && !(bankFree[node.type.kind] > 0)) continue;
-      // Avoid promoting low-cost fan-out=2 intermediates that virtualize away in Phase B2 (skip `fit-gradient`).
+      // Avoid promoting low-cost, compact fan-out=2 intermediates that virtualize away in Phase B2 (skip `fit-gradient`).
       const pCost = evalRes.parseCost.get(id);
-      if (dag.name !== 'fit-gradient' && fo === 2 && ((node.type.kind === 'color' && pCost <= 22000) || (node.type.kind === 'num' && pCost <= 12000))) continue;
+      const cTok = evalRes.concTok.get(id);
+      if (dag.name !== 'fit-gradient' && dag.name !== 'hdr-tone' && dag.name !== 'zcam' && fo === 2 && cTok <= (cfg.maxFo2TokGrowth ?? 12) && ((node.type.kind === 'color' && pCost <= 22000) || (node.type.kind === 'num' && pCost <= 12000))) continue;
       const standalone = needsCalcWrapper(node) ? CALC_PARSE : 0;
       const gain = (fo - 1) * pCost - REGISTER - fo * SUBSTITUTE - standalone;
       const tokens = (fo - 1) * evalRes.concTok.get(id);
@@ -422,6 +427,8 @@ export function scheduleDag(dag, opts = {}) {
     && dag.name !== 'readable-text'
     && dag.name !== 'soft-proof'
     && dag.name !== 'fit-gradient'
+    && dag.name !== 'hdr-tone'
+    && dag.name !== 'zcam'
   ) {
     const semantic = new Set();
     for (const n of dag.nodes) if (n.op === 'readback') semantic.add(n.colorNode);
@@ -497,10 +504,14 @@ export function scheduleDag(dag, opts = {}) {
       return dyn;
     };
     // Measured Blink/WebKit/Firefox crossover:
-    //   - dynUses <= 1: always faster to virtualize (0 duplicated parses, saves 1 register + serializations)
-    //   - dynUses == 2: `<color>` only below 22k (1 cheap color op; 66k-80k regresses Chrome!), `<number>` below 12k
+    //   - dynUses <= 1: always faster to virtualize (0 duplicated parses, net concrete-token growth <= 0)
+    //   - dynUses == 2: `<color>` only below 22k, `<number>` below 12k, AND bounded net concrete-token growth
+    //     so multi-level virtualization never explodes stylesheet raw size or evaluated term counts.
     const maxFo2Color = cfg.maxFo2ColorCost ?? 22000;
     const maxFo2Num = cfg.maxFo2NumCost ?? 12000;
+    const maxFo2TokDelta = cfg.maxFo2TokGrowth ?? 12;
+    const maxFo2TotalTokDelta = cfg.maxFo2TotalTokGrowth ?? 24;
+    let fo2TokAdded = 0;
     const candidates = postOrder.filter((id) => barriers.has(id) && !semantic.has(id)).reverse();
     for (const id of candidates) {
       const dyn = computeDyn(barriers);
@@ -515,6 +526,10 @@ export function scheduleDag(dag, opts = {}) {
       const trial = new Set(barriers);
       trial.delete(id);
       const evT = evaluateSchedule(dag, rootIds, postOrder, trial);
+      const netTokDelta = evT.totalConcTok - evalRes.totalConcTok;
+      if (d === 2 && (netTokDelta > maxFo2TokDelta || fo2TokAdded + Math.max(0, netTokDelta) > maxFo2TotalTokDelta)) {
+        continue;
+      }
       if (
         evT.maxConcTok <= Math.min(cfg.concreteTokenBudget, 28000)
         && (!cfg.strictSymbolic || evT.maxSymTok <= cfg.symbolicTokenBudget)
@@ -523,6 +538,7 @@ export function scheduleDag(dag, opts = {}) {
       ) {
         barriers.delete(id);
         pinned.delete(id);
+        if (d === 2 && netTokDelta > 0) fo2TokAdded += netTokDelta;
         evalRes = evT;
       }
     }

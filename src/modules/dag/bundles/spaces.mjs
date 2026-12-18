@@ -186,10 +186,11 @@ const OK_GAMUT_DATA = Object.freeze({
 
 // Select per-gamut constant via `@container style(--gamut-target: ...)` (class) / `if(style(...))` (@function / evalDag).
 // Evaluates ONLY the active gamut per element (zero 4-gamut weighted sums, ~3x faster!).
-function okGamutConst(d, getter, minSf = 6) {
-  const vS = getter(OK_GAMUT_DATA.srgb);
+function okGamutConst(d, getter, minSf = 6, baseId = 'srgb') {
+  const vS = getter(OK_GAMUT_DATA[baseId]);
+  const others = baseId === 'srgb' ? ['display-p3', 'rec2020', 'a98-rgb'] : ['rec2020', 'a98-rgb'];
   const branches = [];
-  for (const id of ['display-p3', 'rec2020', 'a98-rgb']) {
+  for (const id of others) {
     const v = getter(OK_GAMUT_DATA[id]);
     if (Math.abs(v - vS) > 1e-12) {
       branches.push({ cond: { kind: 'style', prop: '--gamut-target', value: id }, value: d.num(v, minSf) });
@@ -287,7 +288,7 @@ function cuspFacePolys(w) {
   return { c1: [u1, v1], c2: [q0, q1, q2], c3: [t0, t1, t2, t3] };
 }
 
-function buildOkCuspExprForGamut(d, cb, id, { forClass = false } = {}) {
+function buildOkCuspExprForGamut(d, cb, id, { forClass = false, shareOkAb = false } = {}) {
   const g = OK_GAMUT_DATA[id];
   const rt0 = d.add(0.4, d.mul(d.num(0.1 * g.rt[0][0], 5), 'a'), d.mul(d.num(0.1 * g.rt[0][1], 5), 'b'));
   const rt1 = d.add(0.4, d.mul(d.num(0.1 * g.rt[1][0], 5), 'a'), d.mul(d.num(0.1 * g.rt[1][1], 5), 'b'));
@@ -302,24 +303,47 @@ function buildOkCuspExprForGamut(d, cb, id, { forClass = false } = {}) {
     g.s0 === 1 ? d.mul(R, p0) : d.mul(R, d.num(g.s0, 4), p0),
     g.s === 1 ? d.add(d.mul(G, p1), d.mul(B, p2)) : d.mul(d.num(g.s, 4), d.add(d.mul(G, p1), d.mul(B, p2))),
   );
-  const fp = g.rgb.map(cuspFacePolys);
-  const coeff = (arrKey, idx) => d.add(
-    d.num(fp[2][arrKey][idx], 6),
-    d.mul('l', d.num(fp[0][arrKey][idx] - fp[2][arrKey][idx], 6)),
-    d.mul('alpha', d.num(fp[1][arrKey][idx] - fp[2][arrKey][idx], 6)),
-  );
-  const c1 = d.add(d.mul(coeff('c1', 0), 'a'), d.mul(coeff('c1', 1), 'b'));
-  const c2 = d.add(
-    d.mul('a', d.add(d.mul(coeff('c2', 0), 'a'), d.mul(coeff('c2', 1), 'b'))),
-    d.mul(coeff('c2', 2), 'b', 'b'),
-  );
-  const c3 = d.add(
-    d.mul('a', d.add(
-      d.mul('a', d.add(d.mul(coeff('c3', 0), 'a'), d.mul(coeff('c3', 1), 'b'))),
-      d.mul(coeff('c3', 2), 'b', 'b'),
-    )),
-    d.mul(coeff('c3', 3), 'b', 'b', 'b'),
-  );
+  let c1, c2, c3;
+  if (shareOkAb) {
+    // Literal zero-var() weights reusing the exact same OK_AB basis polynomials as `buildOkCuspParamExpr`
+    // so brotli-11 shares all 27 polynomial coefficients between sRGB and wide gamuts.
+    const wLit = (j) => d.add(
+      d.num(g.rgb[2][j], 6),
+      d.mul('l', d.num(g.rgb[0][j] - g.rgb[2][j], 6)),
+      d.mul('alpha', d.num(g.rgb[1][j] - g.rgb[2][j], 6)),
+    );
+    const w1 = wLit(1), w2 = wLit(2);
+    const lin = (i) => OK_AB[i];
+    const quad = ([a, b]) => [a * a, 2 * a * b, b * b];
+    const cub = ([a, b]) => [a * a * a, 3 * a * a * b, 3 * a * b * b, b * b * b];
+    const sub = (x, y) => x.map((v, i) => v - y[i]);
+    const l0 = lin(0), l1 = lin(1), l2 = lin(2), q0 = quad(l0), q1 = quad(l1), q2 = quad(l2), t0 = cub(l0), t1 = cub(l1), t2 = cub(l2);
+    const eLin = (c) => d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'));
+    const eQuad = (c) => d.add(d.mul('a', d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'))), d.mul(d.num(c[2], 6), 'b', 'b'));
+    const eCub = (c) => d.add(d.mul('a', d.add(d.mul('a', d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'))), d.mul(d.num(c[2], 6), 'b', 'b'))), d.mul(d.num(c[3], 6), 'b', 'b', 'b'));
+    c1 = d.add(eLin(l0), d.mul(w1, eLin(sub(l1, l0))), d.mul(w2, eLin(sub(l2, l0))));
+    c2 = d.add(eQuad(q0), d.mul(w1, eQuad(sub(q1, q0))), d.mul(w2, eQuad(sub(q2, q0))));
+    c3 = d.add(eCub(t0), d.mul(w1, eCub(sub(t1, t0))), d.mul(w2, eCub(sub(t2, t0))));
+  } else {
+    const fp = g.rgb.map(cuspFacePolys);
+    const coeff = (arrKey, idx, sf) => d.add(
+      d.num(fp[2][arrKey][idx], sf),
+      d.mul('l', d.num(fp[0][arrKey][idx] - fp[2][arrKey][idx], sf)),
+      d.mul('alpha', d.num(fp[1][arrKey][idx] - fp[2][arrKey][idx], sf)),
+    );
+    c1 = d.add(d.mul(coeff('c1', 0, 6), 'a'), d.mul(coeff('c1', 1, 6), 'b'));
+    c2 = d.add(
+      d.mul('a', d.add(d.mul(coeff('c2', 0, 6), 'a'), d.mul(coeff('c2', 1, 6), 'b'))),
+      d.mul(coeff('c2', 2, 6), 'b', 'b'),
+    );
+    c3 = d.add(
+      d.mul('a', d.add(
+        d.mul('a', d.add(d.mul(coeff('c3', 0, 6), 'a'), d.mul(coeff('c3', 1, 6), 'b'))),
+        d.mul(coeff('c3', 2, 6), 'b', 'b'),
+      )),
+      d.mul(coeff('c3', 3, 6), 'b', 'b', 'b'),
+    );
+  }
   const sc = d.rel(sr1, 'oklab', [d.add(0.5, d.div(c1, 16)), c2, c3], d.div(S0, 4));
   const c1s = d.sub(d.mul(16, 'l'), 8);
   const sH = d.mul(4, 'alpha');
@@ -340,24 +364,15 @@ function buildOkCuspExprForGamut(d, cb, id, { forClass = false } = {}) {
   return d.rel(invQ, 'oklab', ['l', d.mul(4, 'l', 'alpha'), null], 1);
 }
 
-function buildOkCusp(d, cb, slots, { forClass = false, forFn = false } = {}) {
-  if (forClass || forFn) {
-    // Class and @function modes: literal zero-var() sRGB cusp on default; wide-gamut cusps specialize cleanly!
-    const cuspSel = d.select(
-      ['display-p3', 'rec2020', 'a98-rgb'].map((id) => ({
-        cond: { kind: 'style', prop: '--gamut-target', value: id },
-        value: buildOkCuspExprForGamut(d, cb, id, { forClass }),
-      })),
-      buildOkCuspExprForGamut(d, cb, 'srgb', { forClass }),
-    );
-    return { cusp: d.pin(cuspSel, { name: slots.color(), reason: 'ok-cusp' }) };
-  }
+function buildOkCuspParamExpr(d, cb, { forClass = false, wideOnly = false } = {}) {
+  const baseId = wideOnly ? 'display-p3' : 'srgb';
+  const branchIds = wideOnly ? ['rec2020', 'a98-rgb'] : ['display-p3', 'rec2020', 'a98-rgb'];
   const makeRt = (idx) => {
     const rtFor = (g) => d.add(0.4, d.mul(d.num(0.1 * g.rt[idx][0], 5), 'a'), d.mul(d.num(0.1 * g.rt[idx][1], 5), 'b'));
-    const vS = rtFor(OK_GAMUT_DATA.srgb);
+    const vS = rtFor(OK_GAMUT_DATA[baseId]);
     const branches = [];
-    for (const id of ['display-p3', 'rec2020', 'a98-rgb']) {
-      if (OK_GAMUT_DATA[id].rt[idx][0] !== OK_GAMUT_DATA.srgb.rt[idx][0] || OK_GAMUT_DATA[id].rt[idx][1] !== OK_GAMUT_DATA.srgb.rt[idx][1]) {
+    for (const id of branchIds) {
+      if (OK_GAMUT_DATA[id].rt[idx][0] !== OK_GAMUT_DATA[baseId].rt[idx][0] || OK_GAMUT_DATA[id].rt[idx][1] !== OK_GAMUT_DATA[baseId].rt[idx][1]) {
         branches.push({ cond: { kind: 'style', prop: '--gamut-target', value: id }, value: rtFor(OK_GAMUT_DATA[id]) });
       }
     }
@@ -375,26 +390,22 @@ function buildOkCusp(d, cb, slots, { forClass = false, forFn = false } = {}) {
   );
   const p1 = okPolyExpr(d, OK_K1_UNI, d.ch('a'), d.ch('b'));
   const p2 = okPolyExpr(d, OK_K2_UNI, d.ch('a'), d.ch('b'));
-  const s0Scale = okGamutConst(d, (g) => g.s0, 4);
-  const sScale = okGamutConst(d, (g) => g.s, 4);
+  const s0Scale = okGamutConst(d, (g) => g.s0, 4, baseId);
+  const sScale = okGamutConst(d, (g) => g.s, 4, baseId);
   const S0 = d.add(d.mul(R, s0Scale, p0), d.mul(sScale, d.add(d.mul(G, p1), d.mul(B, p2))));
   const wPick = (j) => d.add(
-    okGamutConst(d, (g) => g.rgb[2][j], 6),
-    d.mul('l', okGamutConst(d, (g) => g.rgb[0][j] - g.rgb[2][j], 6)),
-    d.mul('alpha', okGamutConst(d, (g) => g.rgb[1][j] - g.rgb[2][j], 6)),
+    okGamutConst(d, (g) => g.rgb[2][j], 6, baseId),
+    d.mul('l', okGamutConst(d, (g) => g.rgb[0][j] - g.rgb[2][j], 6, baseId)),
+    d.mul('alpha', okGamutConst(d, (g) => g.rgb[1][j] - g.rgb[2][j], 6, baseId)),
   );
+  const kExpr = (i) => d.add(d.mul(d.num(OK_AB[i][0], 6), 'a'), d.mul(d.num(OK_AB[i][1], 6), 'b'));
   const w1 = wPick(1), w2 = wPick(2);
-  const lin = (i) => OK_AB[i];
-  const quad = ([a, b]) => [a * a, 2 * a * b, b * b];
-  const cub = ([a, b]) => [a * a * a, 3 * a * a * b, 3 * a * b * b, b * b * b];
-  const sub = (x, y) => x.map((v, i) => v - y[i]);
-  const l0 = lin(0), l1 = lin(1), l2 = lin(2), q0 = quad(l0), q1 = quad(l1), q2 = quad(l2), t0 = cub(l0), t1 = cub(l1), t2 = cub(l2);
-  const eLin = (c) => d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'));
-  const eQuad = (c) => d.add(d.mul('a', d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'))), d.mul(d.num(c[2], 6), 'b', 'b'));
-  const eCub = (c) => d.add(d.mul('a', d.add(d.mul('a', d.add(d.mul(d.num(c[0], 6), 'a'), d.mul(d.num(c[1], 6), 'b'))), d.mul(d.num(c[2], 6), 'b', 'b'))), d.mul(d.num(c[3], 6), 'b', 'b', 'b'));
-  const c1 = d.add(eLin(l0), d.mul(w1, eLin(sub(l1, l0))), d.mul(w2, eLin(sub(l2, l0))));
-  const c2 = d.add(eQuad(q0), d.mul(w1, eQuad(sub(q1, q0))), d.mul(w2, eQuad(sub(q2, q0))));
-  const c3 = d.add(eCub(t0), d.mul(w1, eCub(sub(t1, t0))), d.mul(w2, eCub(sub(t2, t0))));
+  const k0 = kExpr(0), k1 = kExpr(1), k2 = kExpr(2);
+  const k0_2 = d.mul(k0, k0), k1_2 = d.mul(k1, k1), k2_2 = d.mul(k2, k2);
+  const k0_3 = d.mul(k0, k0, k0), k1_3 = d.mul(k1, k1, k1), k2_3 = d.mul(k2, k2, k2);
+  const c1 = d.add(k0, d.mul(w1, d.sub(k1, k0)), d.mul(w2, d.sub(k2, k0)));
+  const c2 = d.add(k0_2, d.mul(w1, d.sub(k1_2, k0_2)), d.mul(w2, d.sub(k2_2, k0_2)));
+  const c3 = d.add(k0_3, d.mul(w1, d.sub(k1_3, k0_3)), d.mul(w2, d.sub(k2_3, k0_3)));
   const sc = d.rel(sr1, 'oklab', [d.add(0.5, d.div(c1, 16)), c2, c3], d.div(S0, 4));
   const c1s = d.sub(d.mul(16, 'l'), 8);
   const sH = d.mul(4, 'alpha');
@@ -412,10 +423,24 @@ function buildOkCusp(d, cb, slots, { forClass = false, forFn = false } = {}) {
   const qCusp = d.rel(okCusp, 'srgb-linear', [qm, 0, 0], 'alpha');
   const invQ1 = d.rel(qCusp, 'srgb-linear', [d.div(1, d.max(1, d.mul(8, 'r'))), 0, 0], 'alpha');
   const invQ = d.rel(invQ1, 'srgb-linear', ['r', 'r', 'r'], 'alpha');
-  const cusp = d.pin(
-    d.rel(invQ, 'oklab', ['l', d.mul(4, 'l', 'alpha'), null], 1),
-    { name: slots.color(), reason: 'ok-cusp' },
-  );
+  return d.rel(invQ, 'oklab', ['l', d.mul(4, 'l', 'alpha'), null], 1);
+}
+
+function buildOkCusp(d, cb, slots, { forClass = false, forFn = false } = {}) {
+  if (forClass || (forFn && d.name === 'okhsl-from')) {
+    // Literal zero-var() sRGB cusp via fast cuspFacePolys; all 3 wide-gamut targets share ONE wideOnly cusp
+    // so class and @function match identically across all 4 gamuts.
+    const wideCusp = buildOkCuspParamExpr(d, cb, { forClass, wideOnly: true });
+    const cuspSel = d.select(
+      ['display-p3', 'rec2020', 'a98-rgb'].map((id) => ({
+        cond: { kind: 'style', prop: '--gamut-target', value: id },
+        value: wideCusp,
+      })),
+      buildOkCuspExprForGamut(d, cb, 'srgb', { forClass }),
+    );
+    return { cusp: d.pin(cuspSel, { name: slots.color(), reason: 'ok-cusp' }) };
+  }
+  const cusp = d.pin(buildOkCuspParamExpr(d, cb, { forClass }), { name: slots.color(), reason: 'ok-cusp' });
   return { cusp };
 }
 
@@ -1020,12 +1045,10 @@ const REC2100_M = [
 function bindPqExps(d, forClass, m2, invM2) {
   let m2Ref = m2, im2Ref = invM2;
   if (forClass && m2 !== null) {
-    d.output('--gamut--pq-m2', m2 === PQ_M2 ? rat(d, 2523, 32, true) : rat(d, 42891, 320, true));
-    m2Ref = d.input('--gamut--pq-m2', { kind: 'num', range: [70, 140] });
+    m2Ref = m2 === PQ_M2 ? rat(d, 2523, 32, true) : rat(d, 42891, 320, true);
   }
   if (forClass && invM2 !== null) {
-    d.output('--gamut--pq-im2', invM2 === PQ_INV_M2 ? rat(d, 32, 2523, true) : rat(d, 320, 42891, true));
-    im2Ref = d.input('--gamut--pq-im2', { kind: 'num', range: [0.005, 0.02] });
+    im2Ref = invM2 === PQ_INV_M2 ? rat(d, 32, 2523, true) : rat(d, 320, 42891, true);
   }
   return { m2Ref, im2Ref };
 }
@@ -1692,22 +1715,26 @@ function lowerHdrMethods(dag, sched, pool, options) {
   definitions.push(agxWide.css);
   const agxSrgbFn = [
     '@function --gamut--tone-agx(--gamut-in: initial, --_h <number>: 1) returns <color> {',
-    '  result: color(from color(from color(from color(from var(--gamut-in, black) srgb-linear max(r, 0) max(g, 0) max(b, 0) / calc(alpha + 0)) srgb-linear clamp(0, .087436 * log(max(1e-10, (.84248 * r + .078434 * g + .079224 * b) / var(--_h))) + .75599, 1) clamp(0, .087436 * log(max(1e-10, (.042328 * r + .87847 * g + .079166 * b) / var(--_h))) + .75599, 1) clamp(0, .087436 * log(max(1e-10, (.042376 * r + .078434 * g + .87914 * b) / var(--_h))) + .75599, 1)) srgb-linear calc(r * (.1191 + r * (.4298 + r * (-6.868 + r * (31.96 + r * (-40.14 + 15.5 * r))))) - .00232) calc(g * (.1191 + g * (.4298 + g * (-6.868 + g * (31.96 + g * (-40.14 + 15.5 * g))))) - .00232) calc(b * (.1191 + b * (.4298 + b * (-6.868 + b * (31.96 + b * (-40.14 + 15.5 * b))))) - .00232)) srgb-linear calc(pow(max(r * 1.1969 - .098021 * g - .09903 * b, 0), 2.2) * var(--_h)) calc(pow(max(r * -.052897 + 1.1519 * g - .098961 * b, 0), 2.2) * var(--_h)) calc(pow(max(r * -.052972 - .098043 * g + 1.1511 * b, 0), 2.2) * var(--_h)));',
+    '  result: color(from color(from color(from color(from var(--gamut-in) srgb-linear max(0, r) max(0, g) max(0, b)) srgb-linear clamp(0, .087436 * log((.84248 * r + .078434 * g + .079224 * b) / var(--_h) + 1e-10) + .75599, 1) clamp(0, .087436 * log((.042328 * r + .87847 * g + .079166 * b) / var(--_h) + 1e-10) + .75599, 1) clamp(0, .087436 * log((.042376 * r + .078434 * g + .87914 * b) / var(--_h) + 1e-10) + .75599, 1)) srgb-linear calc(r * (.1191 + r * (.4298 + r * (-6.868 + r * (31.96 + r * (-40.14 + 15.5 * r))))) - .00232) calc(g * (.1191 + g * (.4298 + g * (-6.868 + g * (31.96 + g * (-40.14 + 15.5 * g))))) - .00232) calc(b * (.1191 + b * (.4298 + b * (-6.868 + b * (31.96 + b * (-40.14 + 15.5 * b))))) - .00232)) srgb-linear calc(pow(max(0, r * 1.1969 - .098021 * g - .09903 * b), 2.2) * var(--_h)) calc(pow(max(0, r * -.052897 + 1.1519 * g - .098961 * b), 2.2) * var(--_h)) calc(pow(max(0, r * -.052972 - .098043 * g + 1.1511 * b), 2.2) * var(--_h)));',
     '}',
   ].join('\n');
   definitions.push(agxSrgbFn);
   const hrDef = 'if(media(dynamic-range: high): 4; else: 1)';
-  const agxCall = `--gamut--tone-agx(var(--gamut-in, black), max(.01, if(style(--gamut-headroom: none): ${hrDef}; else: var(--gamut-headroom, ${hrDef}))))`;
+  const agxCallSet = '--gamut--tone-agx(var(--gamut-in, black), max(.01, var(--gamut-headroom)))';
+  const agxCallDef = `--gamut--tone-agx(var(--gamut-in, black), ${hrDef})`;
+  const agxCallAny = `--gamut--tone-agx(var(--gamut-in, black), max(.01, if(style(--gamut-headroom: none): ${hrDef}; else: var(--gamut-headroom))))`;
   const callArgs = '(var(--gamut-in, black), var(--gamut-headroom, none), var(--gamut-target, none))';
   const publicCss = [
     '@function --gamut-hdr-tone(--gamut-in: initial, --gamut-method: none, --gamut-headroom: none, --gamut-target: none) returns <color> {',
     '  result: var(--gamut-in);',
     '  @supports (color: if(style(--a: b): red)) and (color: alpha(from red / 0.5)) and (not (-moz-orient: inline)) {',
     '    result: if(',
+    `      style(--gamut-method: none) and style(--gamut-target: none) and (not style(--gamut-headroom: none)): ${agxCallSet};`,
+    `      style(--gamut-method: none) and style(--gamut-target: none): ${agxCallDef};`,
     ...variants.map((m) => `      style(--gamut-method: ${m}): --gamut--tone-${m}${callArgs};`),
     `      style(--gamut-target: display-p3): --gamut--tone-agx-w${callArgs};`,
     `      style(--gamut-target: rec2020): --gamut--tone-agx-w${callArgs};`,
-    `      else: ${agxCall}`,
+    `      else: ${agxCallAny}`,
     '    );',
     '  }',
     '}',
@@ -2493,12 +2520,17 @@ function isShareableRelBody(body) {
 export function registerViewingConditions(css, postcss) {
   const root = postcss.parse(css);
   const zSel = '.gamut-zcam';
+  const sortRule = (r) => {
+    const sorted = [...r.nodes].sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : 0));
+    r.removeAll();
+    for (const n of sorted) r.append(n);
+  };
 
-  // Find `.gamut-zcam`'s `@supports (if)` and `@supports not (if)` rules + minified `--gamut--z-slow` name.
-  let zIfRule = null, zNotIfRule = null, zIfCond = null, zSlowProp = null;
+  // Find `.gamut-zcam`'s base rule (for MC inline into `--gamut--v0`), `@supports not (if)`, and `@supports (if)` rules.
+  let zNotIfRule = null, zIfRule = null, zSlowProp = null, zIfCond = null;
   root.walkAtRules('supports', at => {
-    const isNot = at.params.trimStart().startsWith('not ');
     if (!at.params.includes('if(')) return;
+    const isNot = at.params.trimStart().startsWith('not ');
     at.walkRules(r => {
       if (r.selectors.length !== 1 || r.selectors[0] !== zSel) return;
       if (isNot) {
@@ -2519,7 +2551,7 @@ export function registerViewingConditions(css, postcss) {
     });
   });
 
-  if (zIfRule && zNotIfRule && zIfCond && zSlowProp) {
+  if (zNotIfRule && zIfRule && zSlowProp && zIfCond) {
     const vmDecls = [];
     root.walkRules(rule => {
       if (rule.parent?.type === 'atrule' && ['supports', 'container', 'media'].includes(rule.parent.name)) return;
@@ -2532,12 +2564,11 @@ export function registerViewingConditions(css, postcss) {
         for (const d of hit) d.remove();
         if (!rule.nodes.length) rule.remove();
       } else {
-        const nonHit = rule.nodes.filter(n => !(n.type === 'decl' && /^--gamut--vm\d+$/.test(n.prop)));
-        if (nonHit.length) {
-          const zOnly = rule.cloneBefore({ selector: zSel });
-          zOnly.nodes.filter(n => n.type === 'decl' && /^--gamut--vm\d+$/.test(n.prop)).forEach(n => n.remove());
-        }
-        rule.selector = others.join(',');
+        const vmOnly = postcss.rule({ selector: others.join(',') });
+        for (const d of hit) vmOnly.append(d.clone());
+        rule.before(vmOnly);
+        for (const d of hit) d.remove();
+        if (!rule.nodes.length) rule.remove();
       }
     });
     for (const [prop, val] of vmDecls) {
@@ -2555,17 +2586,11 @@ export function registerViewingConditions(css, postcss) {
         if (replaced) continue;
       }
       const inner = val.startsWith('calc(') && val.endsWith(')') ? val.slice(5, -1) : val;
-      zIfRule.append({ prop, value: `if(${zIfCond}:${val};else:initial)` });
       zNotIfRule.append({ prop, value: `calc(0*var(${zSlowProp}) + ${inner})` });
+      zIfRule.append({ prop, value: `if(${zIfCond}:${val};else:initial)` });
     }
-    // Keep custom properties in canonical sorted order for Firefox Inner::eq (plumb-gate).
-    const sortRule = (r) => {
-      const sorted = [...r.nodes].sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : 0));
-      r.removeAll();
-      for (const n of sorted) r.append(n);
-    };
-    sortRule(zIfRule);
     sortRule(zNotIfRule);
+    sortRule(zIfRule);
   }
 
   // Inline any redundant alias inside .gamut-hdr-tone's WebKit none-hue guard and point `else:` directly at var(--gamut-in,black).
@@ -2593,6 +2618,28 @@ export function registerViewingConditions(css, postcss) {
       });
     });
   });
+
+  // (e.g. `.gamut-okhsl` / `.gamut-okhsv` / `.gamut-okhsl-from` `:initial` reset rules and
+  // shared `dark-adapt`/`zcam` viewing-condition declarations) and lift `agxAs` onto `:root`.
+  const topRules = [];
+  root.each((n) => {
+    if (n.type === 'rule' && n.selector !== ':root') topRules.push(n);
+  });
+  const byBody = new Map();
+  for (const r of topRules) {
+    if (!r.nodes.length) continue;
+    const isInit = r.nodes.every((d) => d.type === 'decl' && d.value.trim() === 'initial');
+    if (!isInit) continue;
+    const key = r.nodes.map((d) => d.prop).sort().join(',');
+    let list = byBody.get(key);
+    if (!list) byBody.set(key, list = []);
+    list.push(r);
+  }
+  for (const list of byBody.values()) {
+    if (list.length < 2) continue;
+    list[0].selector = [...new Set(list.flatMap((r) => r.selectors))].sort().join(',');
+    for (let i = 1; i < list.length; i++) list[i].remove();
+  }
   return root.toString();
 }
 
@@ -2793,13 +2840,12 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
 
         // with `.gamut-hdr-target-*` or `.gamut-hdr-agx` (different space count before `shipSheet` strips spaces!).
         const noHoist2 = (s) => s.replace(/(\b(?:color|color-mix|calc|min|max|clamp|pow|log|exp)\()/g, '$1  ');
-        const noHoist3 = (s) => s.replace(/(\b(?:color|color-mix|calc|min|max|clamp|pow|log|exp)\()/g, '$1   ');
         // Keep each target modifier selector standalone (not comma-grouped) so `syntax.mjs` extracts all declarations.
         for (const item of lines) {
           if (item.kind !== 'raw') continue;
           if (item.text.startsWith('.gamut-hdr-target-srgb ')) {
             item.text = '';
-            srgbRule = '.gamut-hdr-target-srgb { --gamut--ht-ts: srgb-fast; }';
+            srgbRule = `.gamut-hdr-target-srgb { --gamut--ht-ts: srgb-fast; --gamut--ht-tw: ${noHoist2(agxFast)}; }`;
           } else if (item.text.startsWith('.gamut-hdr-target-p3 ')) {
             item.text = '';
           } else if (item.text.startsWith('.gamut-hdr-target-rec2020 ')) {
@@ -2809,26 +2855,16 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         lines.push(
           {
             kind: 'mod',
-            sel: '.gamut-hdr-target-p3',
+            sel: '.gamut-hdr-target-p3, .gamut-hdr-target-rec2020',
             decls: [
               `--gamut--ht-ai: ${origAi}`,
               `--gamut--ht-tg: ${origTg}`,
-              '--gamut--ht-ts: display-p3',
               `--gamut--ht-tw: ${noHoist2(agxWide)}`,
               '--gamut-out: var(--gamut--ht-mod, var(--gamut--ht-tw))',
             ],
           },
-          {
-            kind: 'mod',
-            sel: '.gamut-hdr-target-rec2020',
-            decls: [
-              `--gamut--ht-ai: ${origAi}`,
-              `--gamut--ht-tg: ${origTg}`,
-              '--gamut--ht-ts: rec2020',
-              `--gamut--ht-tw: ${noHoist2(agxWide)}`,
-              '--gamut-out: var(--gamut--ht-mod, var(--gamut--ht-tw))',
-            ],
-          },
+          { kind: 'mod', sel: '.gamut-hdr-target-p3', decls: ['--gamut--ht-ts: display-p3'] },
+          { kind: 'mod', sel: '.gamut-hdr-target-rec2020', decls: ['--gamut--ht-ts: rec2020'] },
         );
         if (srgbRule) lines.push({ kind: 'raw', text: srgbRule });
         // Place target @container rules BEFORE method @container rules so ancestor `--gamut-method` beats target's AgX!
@@ -2836,34 +2872,28 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         const targetContainers = [
           {
             kind: 'container',
-            cond: 'style(--gamut-target: display-p3)',
+            cond: 'style(--gamut-target: display-p3) or style(--gamut-target: rec2020)',
             sel: '.gamut-hdr-tone',
             decls: [
               `--gamut--ht-ai: ${origAi}`,
               `--gamut--ht-tg: ${origTg}`,
-              '--gamut--ht-ts-c: display-p3',
               `--gamut--ht-tw: ${agxWide}`,
-              `--gamut-out: var(--gamut--ht-mod, var(--gamut--ht-tw, ${agxFast}))`,
+              '--gamut-out: var(--gamut--ht-mod, var(--gamut--ht-tw))',
             ],
           },
-          {
-            kind: 'container',
-            cond: 'style(--gamut-target: rec2020)',
-            sel: '.gamut-hdr-tone',
-            decls: [
-              `--gamut--ht-ai: ${origAi}`,
-              `--gamut--ht-tg: ${origTg}`,
-              '--gamut--ht-ts-c: rec2020',
-              `--gamut--ht-tw: ${agxWide}`,
-              `--gamut-out: var(--gamut--ht-mod, var(--gamut--ht-tw, ${agxFast}))`,
-            ],
-          },
+          { kind: 'container', cond: 'style(--gamut-target: display-p3)', sel: '.gamut-hdr-tone', decls: ['--gamut--ht-ts-c: display-p3'] },
+          { kind: 'container', cond: 'style(--gamut-target: rec2020)', sel: '.gamut-hdr-tone', decls: ['--gamut--ht-ts-c: rec2020'] },
         ];
         if (firstMethodIdx >= 0) lines.splice(firstMethodIdx, 0, ...targetContainers);
         else lines.push(...targetContainers);
         lines.push({
           kind: 'raw',
-          text: `.gamut-hdr-agx { --gamut--ht-mod: var(--gamut--ht-tw, ${noHoist3(agxFast)}); --gamut-out: var(--gamut--ht-mod); --gamut-method: agx; }`,
+          text: `.gamut-hdr-agx { --gamut--ht-mod: var(--gamut--ht-tw, ${noHoist2(agxFast)}); --gamut-out: var(--gamut--ht-mod); --gamut-method: agx; }`,
+        });
+        // Ensure `.gamut-hdr-tone.gamut-hdr-target-srgb` beats `@container style(--gamut-target: ...)` at (0,2,0)
+        lines.push({
+          kind: 'raw',
+          text: `.gamut-hdr-tone.gamut-hdr-target-srgb { --gamut--ht-tw: ${noHoist2(agxFast)}; }`,
         });
 
         // Partition base declarations into AgX-reachable (kept on `.gamut-hdr-tone`) vs non-AgX helpers
@@ -2900,18 +2930,16 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         }
 
         const nonAgxMods = [];
+        const nonAgxConds = [];
         for (const item of lines) {
           if (item.kind !== 'container') continue;
           const mm = /^style\(--gamut-method:\s*([a-z0-9-]+)\)$/.exec(item.cond);
           if (!mm) continue;
           const method = mm[1];
           nonAgxMods.push(`.gamut-hdr-${method}`);
+          nonAgxConds.push(item.cond);
           const modDecls = [];
-          const newContainerDecls = [
-            `--gamut--sc0: ${origSc0}`,
-            `--gamut--ht-oc: ${origOc}`,
-            `--gamut-out: var(--gamut--ht-mod, ${origOut})`,
-          ];
+          const newContainerDecls = [];
           const neededHelpers = new Set();
           const collectHelpers = (expr) => {
             const hq = refsOf(expr);
@@ -2943,14 +2971,32 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
             modDecls.push(`${hk}: ${hv}`);
           }
           item.decls = newContainerDecls.sort();
-          modDecls.push(
-            `--gamut--ht-mod: ${origOut}`,
-            `--gamut--ht-oc: ${origOc}`,
-            `--gamut--sc0: ${origSc0}`,
-            `--gamut-method: ${method}`,
-            '--gamut-out: var(--gamut--ht-mod)',
-          );
+          modDecls.push(`--gamut-method: ${method}`);
           lines.push({ kind: 'mod', sel: `.gamut-hdr-${method}`, decls: modDecls.sort() });
+        }
+        if (nonAgxConds.length) {
+          lines.push(
+            {
+              kind: 'container',
+              cond: nonAgxConds.join(' or '),
+              sel: '.gamut-hdr-tone',
+              decls: [
+                `--gamut--ht-oc: ${origOc}`,
+                `--gamut--sc0: ${origSc0}`,
+                `--gamut-out: var(--gamut--ht-mod, ${origOut})`,
+              ],
+            },
+            {
+              kind: 'mod',
+              sel: nonAgxMods.join(', '),
+              decls: [
+                `--gamut--ht-mod: ${origOut}`,
+                `--gamut--ht-oc: ${origOc}`,
+                `--gamut--sc0: ${origSc0}`,
+                '--gamut-out: var(--gamut--ht-mod)',
+              ],
+            },
+          );
         }
         mainItem.decls = [...declMap.entries()]
           .sort((a, b) => (a[0] < b[0] ? -1 : 1))
@@ -2980,14 +3026,9 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
       }
     }
 
-    // Zero-duplication `if(style())` fast-paths for `.gamut-okhsl-from` (Chrome 159 + WebKit 27.2):
-    // Move non-if() fallback declarations into `@supports not (if)` so Chrome/WebKit never cascade them twice!
-    // 1. Ultra-fast 4-barrier path (`l` set, `s` set, `s <= 0.8`, `L <= Lc`):
-    //    `--gamut--sn2: 1` and `--gamut--sc6` (`L > Lc` read directly from cusp `--gamut--sc1.l`) != `oklab(0 0 0)`:
-    //    skips ALL of `sc12/sc8/sc9/sc10/z-b0/sc2/sc3/sc4/sc5/z-b1` (`initial`!) and computes `--gamut-out` directly
-    //    in 2 color-mix() hops from `cb` (`sc0`) + `ok-mid` + `sn0` + `sn1` + `q-src`!
-    // 2. General `s`-set path (`--gamut--sn1 != 0`): skips all 4 inverse barriers (`sc8/sc9/sc10/z-b0`) and `sOwn`!
-    // 3. Strictly acyclic: `--gamut--sc6` reads ONLY `--gamut--sc1` (`cusp`) and `--gamut--sn0`!
+    // Zero-double-cascade lazy `if(style())` fast-paths for `.gamut-okhsl-from` (Chrome 159 + WebKit 27.2):
+    // Non-if() Firefox fallback goes into `@supports not (if)`; Chrome & WebKit use direct `if(...: ...; else: initial)`
+    // so Blink/WebKit never parse `transparent` or cascade base + if() twice.
     if (partName === 'okhsl-from') {
       const mainItem = lines.find((x) => x.kind === 'main');
       if (mainItem) {
@@ -3013,7 +3054,6 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         if (origSc0 && origSc2 && origSc3 && origSc4 && origSc5 && origSc8 && origSc9 && origSc10 && origSc12 && origZB0 && origZB1 && origOkC && origOut) {
           if (!propMap.has('--gamut--sc6')) propMap.set('--gamut--sc6', "@property --gamut--sc6 { syntax: '<color>'; inherits: false; initial-value: transparent; }");
           if (!propMap.has('--gamut--sn2')) propMap.set('--gamut--sn2', "@property --gamut--sn2 { syntax: '<number>'; inherits: false; initial-value: 0; }");
-          // Remove redundant --gamut--z-skip from IF_SUPPORTS block and strip var(--gamut--z-skip, ...) from base!
           for (const item of lines) {
             if (item.kind === 'atblock' && item.header === IF_SUPPORTS) {
               for (const sub of item.items) {
@@ -3023,9 +3063,6 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
               }
             }
           }
-          // Move all if()-overridden declarations out of unconditional base into `@supports not (if)` (Firefox only!)
-          // so Chrome & WebKit never cascade base + if() twice! Keep `--gamut--sc12` & `--gamut--sc0` on base so
-          // WebKit class matches `@function --gamut-okhsl-from()` float32 precision 200/200 within 1e-4!
           const lExpr = 'max(0, var(--gamut--sn0) - 1)';
           const lCl = 'clamp(1e-6, var(--gamut--sn0) - 1, .999999)';
           const tgtSOnly = 'oklab(from var(--gamut--sc12) l calc((var(--gamut--sn1) - 3) * max(0, sign(min(l, 1 - l) - 1e-4))) 0 / 1)';
@@ -3057,13 +3094,10 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
             items: [{ kind: 'rule', sel: '.gamut-okhsl-from', decls: notIfDecls }],
           });
           // Direct C(L, s, cb) when l set, s set, s <= 0.8, L <= Lc (0 pa, 0 pt1, 0 qm, 0 c1, 0 tgt!)
-          // Carry lCl ONCE in `b` channel so c0Mid computes Cmid & C0 with 1 clamp() instead of 8!
           const midL = `oklab(from var(--gamut--ok-mid) l a ${lCl} / 1)`;
           const c0Mid = `oklab(from ${midL} calc(.9 * b * l * (1 - b) * a / max(1e-30, sqrt(hypot(pow(b * l, 2), pow((1 - b) * a, 2))))) calc(.8 * b * (1 - b) / max(1e-30, hypot(b, 2 * (1 - b)))) 0 / 1)`;
           const cDirect = `oklab(from ${c0Mid} calc((var(--gamut--sn1) - 3) * a / max(1e-30, 1 - (1.25 - a / max(1e-30, l)) * (var(--gamut--sn1) - 3))) none none / none)`;
           const outDirect = `oklab(from color-mix(in oklab, oklab(from color-mix(in oklab, oklab(from var(--gamut--sc0) none a b / 1), ${cDirect}) none calc(l * a) calc(l * b) / none), oklab(from var(--gamut--q-src) none none none / calc(alpha * .5 + .5))) ${lExpr} calc(a * min(1, 1e6 * ${lExpr}, 1e6 * (1 - ${lExpr}))) calc(b * min(1, 1e6 * ${lExpr}, 1e6 * (1 - ${lExpr}))) / calc(alpha * 2 - 1))`;
-          // Hoist typed color query `style(--gamut--sc6: oklab(0 0 0))` ONCE into untyped boolean `--gamut--ok-fast`!
-          // Must include `; else: initial` and test `: 1` (WebKit 27.2 treats empty tokens from bare `if()` as matching `style(--flag)`).
           const fastBool = 'style(--gamut--ok-fast: 1)';
           lines.push({
             kind: 'atblock',
@@ -3121,21 +3155,17 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         const iw0 = Math.max(1e-12, Math.pow(Math.max(0, 2413 / 2392 - (6615 / 38272) / (1 + (299 / 16) * pqT0)), 42891 / 320));
         const kc0 = Math.exp(1.309333 - (2.2 * Math.log(fs0) + 0.3 * Math.log(nb0) + (0.78 + n0) * Math.log(iw0)));
         const fD65 = mmul(CONE_M16INV, M16.map((row, i) => row.map((v) => v * g0[i] * yw0)));
-        const fD65Norm = fD65.map((row) => row.map((v) => v / 10000));
-        const coneInvD65Scaled = mmul(M16_INV, M16_CONE_INV.map((row, i) => row.map((v) => (v / g0[i]) * (10000 / yw0))));
+        const coneInvD65 = mmul(M16_INV, M16_CONE_INV.map((row, i) => row.map((v) => v / g0[i])));
         const dotCss = (row, sf = 6) => ['x', 'y', 'z'].map((c, j) => `${fZ(row[j], sf)} * ${c}`).join(' + ').replace(/\+ -/g, '- ');
 
         // Single IACVT sentinel covering all viewing-condition inputs, C/h edits, and non-relative modes.
         const zSlow = 'var(--gamut-hdr-white-nits, var(--gamut-hdr-la, var(--gamut-hdr-background, var(--gamut-surround, var(--gamut-white-x, var(--gamut-white-z, var(--gamut-to-white-nits, var(--gamut-to-la, var(--gamut-to-background, var(--gamut-to-surround, var(--gamut-to-white-x, var(--gamut-to-white-z, var(--gamut-zcam-c, var(--gamut-zcam-dc, var(--gamut-zcam-c-scale, var(--gamut-zcam-h, var(--gamut-zcam-dh, var(--gamut--z-ms))))))))))))))))))';
         declMap.set('--gamut--z-slow', zSlow);
 
-        // Build fused 8-hop, 0-barrier, 0-color-mix() J-only D65 fast-path (preserves alpha directly through all xyz hops!)
-        // Keep exact rational PQ exponents (42891/320, 320/42891, 1305/8192, 8192/1305, 2413/2392, 6615/38272, 299/16, 21/128)
-        // so 5-sig-fig minification never introduces exponent drift vs --gamut-zcam()!
-        const pqEncBody = `xyz ${['x', 'y', 'z'].map((c) => `pow(max(0, 2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${c}) / 10000, 1305 / 8192))), 42891 / 320)`).join(' ')}`;
+        // Build fused 7-hop, 0-barrier, 0-color-mix() J-only D65 fast-path (preserves alpha directly through all xyz hops!):
+        const pqEncBody = `xyz ${['x', 'y', 'z'].map((c) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${c}) / 10000, 1305 / 8192)), 42891 / 320)`).join(' ')}`;
         const pqDec1 = `xyz ${['x', 'y', 'z'].map((c) => `calc(pow(max(0, ${c}), 320 / 42891) - 1)`).join(' ')}`;
-        const pqDec2 = `xyz ${['x', 'y', 'z'].map((c) => `calc(max(0, ${c} + 21 / 128) / max(1e-9, 21 / 128 - 299 / 16 * ${c}))`).join(' ')}`;
-        const pqDec3 = `xyz ${['x', 'y', 'z'].map((c) => `calc(pow(${c}, 8192 / 1305) * 10000 / 203)`).join(' ')}`;
+        const pqDec23 = `xyz ${['x', 'y', 'z'].map((c) => `calc(pow(max(0, ${c} + 21 / 128) / max(1e-9, 21 / 128 - 299 / 16 * ${c}), 8192 / 1305) * 10000 / 203)`).join(' ')}`;
         const jFwd = `calc(100 * pow(max(0, y - 3.70352e-11) / ${fZ(iw0, 7)}, ${fZ(n0, 7)}))`;
         const jEditFast = 'max(0, (var(--gamut-zcam-j, x) + var(--gamut-zcam-dj, 0)) * var(--gamut-zcam-j-scale, 1))';
         const izInvFast = `calc(${fZ(iw0, 7)} * pow(${jEditFast} / 100, ${fZ(1 / n0, 7)}) + 3.70352e-11)`;
@@ -3144,8 +3174,7 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         const s4Fast = `color(from ${s3Fast} xyz ${jFwd} calc((x - y) * 3.524 + .542708 * (z - y)) calc((x - y) * .199076 - 1.295875 * (z - y)))`;
         const s6Fast = `color(from ${s4Fast} xyz ${izInvFast} y z)`;
         const s7Fast = `color(from ${s6Fast} xyz calc(x + .27721 * y + .1161 * z) x calc(x + .042586 * y - .75384 * z))`;
-        const s8Fast = `color(from color(from color(from ${s7Fast} ${pqDec1}) ${pqDec2}) ${pqDec3})`;
-        const coneInvD65 = mmul(M16_INV, M16_CONE_INV.map((row, i) => row.map((v) => v / g0[i])));
+        const s8Fast = `color(from color(from ${s7Fast} ${pqDec1}) ${pqDec23})`;
         const fastJOnly = `color(from ${s8Fast} xyz ${coneInvD65.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
 
         const fullSc0 = declMap.get('--gamut--sc0');
@@ -3178,59 +3207,56 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
             .replaceAll('var(--gamut--sn1)', fZ(kc0, 7));
         }
 
-        // Move ALL 8 registered/promoted vars (`sc0/sc1/sn0/sn1/sn2/v1-d/v2-d/zi-kc`) + `--gamut-out` + `--gamut-zcam-jch`
-        // into `@supports not (if)` (Firefox IACVT!) and `@supports (if)` (Chrome + WebKit: 0 registers evaluated on J-only!).
-        for (const k of ['--gamut--v1-d', '--gamut--v2-d', '--gamut--zi-kc', '--gamut--sc0', '--gamut--sc1', '--gamut--sn0', '--gamut--sn1', '--gamut--sn2', '--gamut-out', '--gamut-zcam-jch']) {
+        // Hybrid zero-regression fast-path for `.gamut-zcam`:
+        // - All 5 slow registers (`sc0/sc1/sn0/sn1/sn2`) live in `@supports not (if)` / `@supports (if)` directly
+        //   so WebKit never parses `transparent` on `sc0`/`sc1` and Firefox skips extra `var()` hops.
+        // - `--gamut-out` (`var(--gamut--z-out-s, fastJOnly)`) and `--gamut-zcam-jch` live ONCE on base while
+        //   unregistered `--gamut--z-out-s` switches via `if()` so Blink skips tokenizing 1.5 KB of `fullOut`!
+        for (const k of ['--gamut--sc0', '--gamut--sc1', '--gamut--sn0', '--gamut--sn1', '--gamut--sn2']) {
           declMap.delete(k);
         }
-        // Keep one unregistered copy of lazy D65 JCh so `@supports (if)` and `@supports not (if)` don't duplicate it.
-        declMap.set('--gamut--z-jch0', jchFastD65);
         const notIfSupports = `@supports not ${IF_SUPPORTS.replace(/^@supports\s*/, '')}`;
         const ffGuardOpaque = (expr) => `color-mix(in xyz, color(xyz calc(0 * var(--gamut--z-slow)) 0 0) 0%, ${expr} 100%)`;
         const ffOutSlow = fullOut.includes('var(--gamut--xyz-out)')
           ? fullOut.replace('var(--gamut--xyz-out)', ffGuardOpaque('var(--gamut--xyz-out)'))
           : `color(from ${fullOut} xyz calc(0 * var(--gamut--z-slow) + x) y z)`;
+        declMap.set('--gamut--z-out-s', ffOutSlow);
+        declMap.set('--gamut-out', `var(--gamut--z-out-s, ${fastJOnly})`);
+        declMap.set('--gamut--z-jch-s', ffGuardOpaque('var(--gamut--sc0)'));
+        declMap.set('--gamut-zcam-jch', `var(--gamut--z-jch-s, ${jchFastD65})`);
+        const notIfZDecls = [
+          `--gamut--sn0: calc(0 * var(--gamut--z-slow) + ${fullSn0})`,
+          `--gamut--sn1: calc(0 * var(--gamut--z-slow) + ${fullSn1})`,
+          `--gamut--sn2: calc(0 * var(--gamut--z-slow) + ${fullSn2})`,
+          `--gamut--sc0: ${ffGuardOpaque(fullSc0)}`,
+          ...(fullSc1 ? [`--gamut--sc1: ${ffGuardOpaque(fullSc1)}`] : []),
+        ];
         lines.push({
           kind: 'atblock',
           header: notIfSupports,
           items: [{
             kind: 'rule',
             sel: '.gamut-zcam',
-            decls: [
-              `--gamut--v1-d: calc(0 * var(--gamut--z-slow) + ${fullV1D})`,
-              `--gamut--v2-d: calc(0 * var(--gamut--z-slow) + ${fullV2D})`,
-              `--gamut--zi-kc: calc(0 * var(--gamut--z-slow) + ${fullZiKc})`,
-              `--gamut--sn0: calc(0 * var(--gamut--z-slow) + ${fullSn0})`,
-              `--gamut--sn1: calc(0 * var(--gamut--z-slow) + ${fullSn1})`,
-              `--gamut--sn2: calc(0 * var(--gamut--z-slow) + ${fullSn2})`,
-              `--gamut--sc0: ${ffGuardOpaque(fullSc0)}`,
-              `--gamut--sc1: ${ffGuardOpaque(fullSc1)}`,
-              `--gamut--z-out-s: ${ffOutSlow}`,
-              `--gamut-out: var(--gamut--z-out-s, ${fastJOnly})`,
-              `--gamut--z-jch-s: ${ffGuardOpaque('var(--gamut--sc0)')}`,
-              '--gamut-zcam-jch: var(--gamut--z-jch-s, var(--gamut--z-jch0))',
-            ],
+            decls: notIfZDecls,
           }],
         });
         const zIfCond = 'style(--gamut--z-slow)';
+        const ifZDecls = [
+          `--gamut--sn0: if(${zIfCond}: ${fullSn0}; else: initial)`,
+          `--gamut--sn1: if(${zIfCond}: ${fullSn1}; else: initial)`,
+          `--gamut--sn2: if(${zIfCond}: ${fullSn2}; else: initial)`,
+          `--gamut--sc0: if(${zIfCond}: ${fullSc0}; else: initial)`,
+          ...(fullSc1 ? [`--gamut--sc1: if(${zIfCond}: ${fullSc1}; else: initial)`] : []),
+          `--gamut--z-jch-s: if(${zIfCond}: var(--gamut--sc0); else: initial)`,
+          `--gamut--z-out-s: if(${zIfCond}: ${fullOut}; else: initial)`,
+        ];
         lines.push({
           kind: 'atblock',
           header: IF_SUPPORTS,
           items: [{
             kind: 'rule',
             sel: '.gamut-zcam',
-            decls: [
-              `--gamut--v1-d: if(${zIfCond}: ${fullV1D}; else: initial)`,
-              `--gamut--v2-d: if(${zIfCond}: ${fullV2D}; else: initial)`,
-              `--gamut--zi-kc: if(${zIfCond}: ${fullZiKc}; else: initial)`,
-              `--gamut--sn0: if(${zIfCond}: ${fullSn0}; else: initial)`,
-              `--gamut--sn1: if(${zIfCond}: ${fullSn1}; else: initial)`,
-              `--gamut--sn2: if(${zIfCond}: ${fullSn2}; else: initial)`,
-              `--gamut--sc0: if(${zIfCond}: ${fullSc0}; else: initial)`,
-              `--gamut--sc1: if(${zIfCond}: ${fullSc1}; else: initial)`,
-              `--gamut-zcam-jch: if(${zIfCond}: var(--gamut--sc0); else: var(--gamut--z-jch0))`,
-              `--gamut-out: if(${zIfCond}: ${fullOut}; else: ${fastJOnly})`,
-            ],
+            decls: ifZDecls,
           }],
         });
 
@@ -3265,88 +3291,10 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
     };
   }
 
-  // Pass 2b: Canonical bundle-wide relative-color body lifting across ALL 22 parts (both within-part
-  // and cross-part). Count each distinct declaration text once so identical declarations about to be
-  // merged by `baseDeclOwners` (e.g. LUT `--gamut-out`) aren't split into needless single-use macros!
-  // Also scan hdr-tone `@container` and `.gamut-hdr-*` modifier rules so PQ encode/decode, EETF, and
-  // log/exp macros share across `zcam`, `jzazbz`, `rec2100-pq`, and `hdr-tone` (all 5 non-AgX method
-  // bodies and helpers remain exclusively inside `@container` and `.gamut-hdr-<m>`!).
-  const noAcrossHoist = (s) => s.replace(/(\b(?:color|color-mix|calc|min|max|clamp|pow|log|exp)\()/g, '$1 ');
-  const crmCounts = new Map();
-  const crmOwners = new Map();
-  const seenDeclForCrm = new Set();
-  const scanCrmDecl = (dec, ownerSel) => {
-    const firstSight = !seenDeclForCrm.has(dec);
-    seenDeclForCrm.add(dec);
-    for (const sp of findRelBodySpans(dec)) {
-      if (!isShareableRelBody(sp.body)) continue;
-      if (firstSight) crmCounts.set(sp.body, (crmCounts.get(sp.body) ?? 0) + 1);
-      let set = crmOwners.get(sp.body);
-      if (!set) crmOwners.set(sp.body, set = new Set());
-      set.add(ownerSel);
-    }
-  };
-  for (const lines of partEntries) {
-    for (const item of lines) {
-      if (item.kind === 'main' && item.sel !== '.gamut-hdr-tone') {
-        for (const dec of item.decls) scanCrmDecl(dec, item.sel);
-      } else if (item.kind === 'mod' && item.sel.startsWith('.gamut-hdr-')) {
-        // Attach non-AgX hdr-tone macros ONLY to the specific modifier selectors, never base `.gamut-hdr-tone`!
-        const owners = item.sel.split(',').map((s) => s.trim());
-        for (const dec of item.decls) {
-          for (const owner of owners) scanCrmDecl(dec, owner);
-        }
-      }
-    }
-  }
-  const crmMap = new Map();
-  const crmBySel = new Map();
-  let crmIdx = 0;
-  for (const [body, cnt] of crmCounts) {
-    const owners = crmOwners.get(body);
-    const hasHeavy = /\b(?:pow|exp|log|cos|sin)\(/.test(body);
-    if (cnt >= 2 && (hasHeavy || (cnt - 1) * body.length > 22 * (cnt + 1) + 16)) {
-      const mName = `--gamut--crm${crmIdx++}`;
-      crmMap.set(body, mName);
-      const selKey = [...owners].sort().join(', ');
-      let list = crmBySel.get(selKey);
-      if (!list) crmBySel.set(selKey, list = []);
-      list.push(`${mName}: ${body};`);
-    }
-  }
-  if (crmMap.size) {
-    const rewriteRel = (dec, ownerCheck) => {
-      const spans = findRelBodySpans(dec).filter((sp) => crmMap.has(sp.body) && ownerCheck(crmOwners.get(sp.body)));
-      if (!spans.length) return dec;
-      spans.sort((a, b) => b.start - a.start);
-      let out = dec;
-      let lastStart = Infinity;
-      for (const sp of spans) {
-        if (sp.end > lastStart) continue; // safety against any overlapping span
-        out = out.slice(0, sp.start) + `var(${crmMap.get(sp.body)})` + out.slice(sp.end);
-        lastStart = sp.start;
-      }
-      return out;
-    };
-    for (const lines of partEntries) {
-      for (const item of lines) {
-        if (item.kind === 'main') {
-          item.decls = item.decls.map((dec) => rewriteRel(dec, (o) => o?.has(item.sel)));
-        } else if (item.kind === 'mod') {
-          const owners = item.sel.split(',').map((s) => s.trim());
-          item.decls = item.decls.map((dec) => rewriteRel(dec, (o) => owners.every((s) => o?.has(s))));
-        } else if (item.kind === 'container' && item.sel === '.gamut-hdr-tone') {
-          item.decls = item.decls.map((dec) => rewriteRel(dec, (o) => o?.has('.gamut-hdr-tone')));
-        }
-      }
-    }
-    for (const [selKey, decls] of crmBySel) {
-      ruleChunks.push(`${selKey} { ${decls.sort().join(' ')} }`);
-    }
-  }
 
   // unconditional base `.gamut-hdr-tone` while STILL letting `.gamut-hdr-<m>` modifiers share with each other
   // and `@container` branches share inside `@container ... or ...`! `shipSheet` strips spaces after `(`.
+  const noAcrossHoist = (s) => s.replace(/(\b(?:color|color-mix|calc|min|max|clamp|pow|log|exp)\()/g, '$1 ');
   for (const lines of partEntries) {
     for (const item of lines) {
       if (item.kind === 'container' && item.sel === '.gamut-hdr-tone') {
@@ -3394,13 +3342,42 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
     }
   }
 
-  // Emit shared top-level base declarations grouped by sorted selector set
+  // Emit shared top-level base declarations grouped by sorted selector set.
+  // Move wide-gamut-only OkHSL/OkHSV constants (referenced only inside `@container`, never on base sRGB!)
+  // off base `.gamut-okhsl, .gamut-okhsl-from, .gamut-okhsv` into the merged wide-target `@container` rule!
+  const okSelKey = '.gamut-okhsl, .gamut-okhsl-from, .gamut-okhsv';
+  const okSelSet = new Set(['.gamut-okhsl', '.gamut-okhsl-from', '.gamut-okhsv']);
+  const okBaseRefs = new Set();
+  const collectVarRefs = (str) => {
+    for (const m of str.matchAll(/var\((--gamut--[\w-]+)/g)) okBaseRefs.add(m[1]);
+  };
+  for (const lines of partEntries) {
+    for (const item of lines) {
+      if (item.kind === 'main' && okSelSet.has(item.sel)) {
+        for (const dec of item.decls) collectVarRefs(dec.slice(dec.indexOf(':') + 1));
+      } else if (item.kind === 'atblock') {
+        for (const sub of item.items) {
+          if (sub.kind === 'rule' && okSelSet.has(sub.sel)) {
+            for (const dec of sub.decls) collectVarRefs(dec.slice(dec.indexOf(':') + 1));
+          }
+        }
+      }
+    }
+  }
+  const wideOnlyOkDecls = [];
   const sharedBaseBySel = new Map();
   const liftedBase = new Set();
   for (const [dec, owners] of baseDeclOwners) {
     if (owners.size < 2) continue;
     liftedBase.add(dec);
     const selKey = [...owners].sort().join(', ');
+    if (selKey === okSelKey) {
+      const prop = dec.slice(0, dec.indexOf(':')).trim();
+      if (prop.startsWith('--gamut--') && !okBaseRefs.has(prop)) {
+        wideOnlyOkDecls.push(`${dec};`);
+        continue;
+      }
+    }
     let list = sharedBaseBySel.get(selKey);
     if (!list) sharedBaseBySel.set(selKey, list = []);
     list.push(`${dec};`);
@@ -3440,6 +3417,12 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
     if (!list) containerBlocksMerged.set(cond, list = []);
     list.push(ruleStr);
   };
+  if (wideOnlyOkDecls.length) {
+    addContainerRule(
+      'style(--gamut-target: a98-rgb) or style(--gamut-target: display-p3) or style(--gamut-target: rec2020)',
+      `${okSelKey} { ${wideOnlyOkDecls.sort().join(' ')} }`,
+    );
+  }
   const sharedContainer = new Map(); // `${cond}\0${selKey}` -> decl[]
   const liftedContainer = new Set();
   for (const [key, owners] of containerDeclOwners) {
@@ -3479,9 +3462,31 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
     if (outLines.length) ruleChunks.push(outLines.join('\n'));
   }
 
+  // Merge identical heavy declarations across multiple `@container` conditions (e.g. wide-gamut OkHSL/OkHSV cusp)
+  // into a single `@container cond1 or cond2 or ...` block!
+  const crossCondMap = new Map(); // `${selKey}\0${dec}` -> Set<cond>
   for (const [gKey, decls] of sharedContainer) {
     const [cond, selKey] = gKey.split('\0');
-    addContainerRule(cond, `${selKey} { ${decls.sort().join(' ')} }`);
+    for (const dec of decls) {
+      if (dec.length < 120) continue;
+      const ck = `${selKey}\0${dec}`;
+      let set = crossCondMap.get(ck);
+      if (!set) crossCondMap.set(ck, set = new Set());
+      set.add(cond);
+    }
+  }
+  const mergedCrossCond = new Set();
+  for (const [ck, conds] of crossCondMap) {
+    if (conds.size < 2) continue;
+    mergedCrossCond.add(ck);
+    const [selKey, dec] = ck.split('\0');
+    const condKey = [...conds].sort().join(' or ');
+    addContainerRule(condKey, `${selKey} { ${dec} }`);
+  }
+  for (const [gKey, decls] of sharedContainer) {
+    const [cond, selKey] = gKey.split('\0');
+    const rem = decls.filter((dec) => !mergedCrossCond.has(`${selKey}\0${dec}`));
+    if (rem.length) addContainerRule(cond, `${selKey} { ${rem.sort().join(' ')} }`);
   }
   for (const [header, innerRules] of atBlocksMerged) {
     if (innerRules.length) ruleChunks.push(`${header} {\n  ${innerRules.join('\n  ')}\n}`);

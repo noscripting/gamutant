@@ -50,29 +50,32 @@ export function normalEquations(d, { lab, mix, on, pin, A, B, w, sq, scale, resi
 
 // The displaced OKLab samples and the CIEDE2000 residuals carry
 // different factors of two. Pass the step in those units explicitly.
-export function faceRows(d, { lab, rgb, mix, on, pin, gram, rhs, point, red, blue, half, step, n }) {
-  return ['a', 'b'].map((c, i) => {
+export function faceRows(d, { lab, rgb, mix, on, pin, gram, rhs, point, red, blue, half, step, n, inline = false }) {
+  const build = (c, i) => {
     const pair = mix(lab(gram, [i ? 'a' : 'l', null, 'b'], null), lab(rhs, on(1, c), null));
     const k = i ? 'b' : 'r', x = d.add(k, d.mul(i ? blue : red, d.sub('g', k)));
     const pos = rgb(point, empty, d.add(0.5 * half, d.mul(0.5, x)));
     const denom = d.max(1e-9, 'l');
-    return pin(lab(mix(pair, lab(pos, empty, 'alpha')), [null,
-      d.div(d.mul(step, d.sub('a', 'l')), denom), d.div(d.neg('b'), denom)], 'alpha'), 'row' + n + i, true);
-  });
+    return lab(mix(pair, lab(pos, empty, 'alpha')), [null,
+      d.div(d.mul(step, d.sub('a', 'l')), denom), d.div(d.neg('b'), denom)], 'alpha');
+  };
+  return ['a', 'b'].map((c, i) => (inline ? () => build(c, i) : pin(build(c, i), 'row' + n + i, true)));
 }
 
 // Solve u = a + b*v and the reciprocal row, clamp the partner, then
 // recover this coordinate in (x + half)². Only the first CIEDE2000
 // pass uses an independent initial estimate of the partner.
-export function faceMoves(d, { lab, mix, rgb, on, rows, h, half, coupled = true, encScale, bias = 50 }) {
+export function faceMoves(d, { lab, mix, rgb, on, rows, h, half, coupled = true, encScale, bias = 50, centered = false }) {
   const bound = x => d.clamp(0, x, 1);
   const put = (c, z) => lab(c, on(0, z), null);
+  const get = r => (typeof r === 'function' ? r() : r);
   const ok = encScale !== undefined;
   const inv = ok ? Math.round(1 / encScale) : 1;
-  return rows.map((row, i) => {
-    let pair = rows[1 - i], u = 'a';
+  return rows.map((rowRef, i) => {
+    const row = get(rowRef);
+    let pair = get(rows[1 - i]), u = 'a';
     if (coupled) {
-      const encode = c => put(row, ok ? d.add(0.5, d.mul(encScale, c)) : d.add(bias, c));
+      const encode = c => put(get(rowRef), ok ? d.add(0.5, d.mul(encScale, c)) : d.add(bias, c));
       const value = ok ? d.sub(d.mul(inv, 'l'), inv / 2) : d.sub('l', bias);
       const num = lab(mix(pair, encode('a')), [null, d.add('a', d.mul('b', value)), 'b'], 'alpha');
       pair = mix(num, encode('b'));
@@ -86,6 +89,8 @@ export function faceMoves(d, { lab, mix, rgb, on, rows, h, half, coupled = true,
     const step = d.add('a', d.mul('b', ok ? d.sub(d.mul(2, 'l'), 1) : d.sub('l', bias)));
     const next = d.sqrt(d.max(0, d.add(d.mul('alpha', 'alpha'), d.mul(d.add('alpha', 0.25 * h), step))));
     const delta = lab(mix(row, other), empty, d.add(0.5, d.sub(next, 'alpha')));
-    return rgb(delta, on(2 * i, 'alpha'));
+    return centered
+      ? rgb(delta, on(2 * i, d.sub(d.mul(2, 'alpha'), 1)), null)
+      : rgb(delta, on(2 * i, 'alpha'));
   });
 }

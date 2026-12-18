@@ -395,8 +395,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       }
       const isOkhsl = dag.name === 'okhsl-from' && prop === '--gamut-target';
       const isSoftProof = dag.name === 'soft-proof' && prop === '--gamut-press';
-      const isHdrTarget = dag.name === 'hdr-tone' && prop === '--gamut-target' && coldCost >= 40000;
-      if (!isOkhsl && !isSoftProof && !isHdrTarget) continue;
+      if (!isOkhsl && !isSoftProof) continue;
       const score = info.count * 10000 + coldCost;
       if (score > bestScore) { bestScore = score; bestProp = prop; bestVals = [...info.vals]; }
     }
@@ -647,7 +646,9 @@ export function lowerFn(dag, sched, pool, opts = {}) {
             }
           }
           if (sOwnOnly.size > 0 && sValId !== null) {
-            okhslSplit = { tgtId, tgtSrcId, mixId, lNodeId, sOwnId, sOwnOnly, sValId, lNewId, lInSafeId };
+            const cbId = sched.postOrder.find((id) => fnReach.has(id) && dag.nodes[id].op === 'pin' && dag.nodes[id].reason === 'ok-cb') ?? null;
+            const cuspId = sched.postOrder.find((id) => fnReach.has(id) && dag.nodes[id].op === 'pin' && dag.nodes[id].reason === 'ok-cusp') ?? null;
+            okhslSplit = { tgtId, tgtSrcId, mixId, lNodeId, sOwnId, sOwnOnly, sValId, lNewId, lInSafeId, cbId, cuspId };
           }
         }
       }
@@ -1244,12 +1245,94 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     }
   }
   const kernelParams = topoOrderParams(kernelParamItems).map((it) => (it.syntax ? `${it.name} ${it.syntax}: ${it.expr}` : `${it.name}: ${it.expr}`));
-  const kernelCss = [
-    `@function ${kernelName}(${kernelParams.join(', ')})${leafRetClause} {`,
-    ...kernelBodyLines,
-    `  result: ${resultExpr};`,
-    `}`,
-  ].join('\n');
+  let kernelCss;
+  // Direct L <= Lc, s <= 0.8 fast-path for default sRGB `--gamut-okhsl-from()`:
+  // Evaluates ONLY (inSafe, cb, cusp) before checking L <= Lc && s <= 0.8; when satisfied,
+  // computes the output directly in 5 oklab hops and skips tgt / pa / pt1 / qm completely!
+  const canOkhslFastSplit = okhslSplit
+    && opts.styleValues?.['--gamut-target'] === '__gamut_default__'
+    && okhslSplit.cbId !== null
+    && okhslSplit.cuspId !== null
+    && okhslSplit.lNewId !== null
+    && noneSentinelMap.has('--gamut-okhsl-s')
+    && noneSentinelMap.has('--gamut-okhsl-l');
+  if (canOkhslFastSplit) {
+    const cbName = localName.get(okhslSplit.cbId);
+    const cuspName = localName.get(okhslSplit.cuspId);
+    const tgtName = localName.get(okhslSplit.tgtId);
+    const sAlias = noneSentinelMap.get('--gamut-okhsl-s');
+    const lAlias = noneSentinelMap.get('--gamut-okhsl-l');
+    const orderedK = topoOrderParams(kernelParamItems);
+    const tgtIdx = orderedK.findIndex((it) => it.name === tgtName);
+    const cbIdx = orderedK.findIndex((it) => it.name === cbName);
+    const cuspIdx = orderedK.findIndex((it) => it.name === cuspName);
+    if (cbName && cuspName && tgtName && tgtIdx > cuspIdx && cuspIdx > cbIdx) {
+      // Partition kernel parameters into prefix (up to & including cusp, needed by fast path) vs tail (slow path only).
+      const fastItems = [];
+      const slowItems = [];
+      const slowNames = new Set();
+      for (const it of orderedK) {
+        const isSlow = it.name === tgtName || [...slowNames].some((sn) => it.expr.includes(sn));
+        if (isSlow) { slowNames.add(it.name); slowItems.push(it); }
+        else fastItems.push(it);
+      }
+      const lNewStr = substAll(emitNumExpr(dag, okhslSplit.lNewId, mkRef(okhslSplit.tgtId), { topChannel: true }));
+      const slowName = `--gamut--k-okhsl-slow${opts._suffix ?? ''}`;
+      const slowBlob = [...slowItems.map((it) => it.expr), ...kernelBodyLines, resultExpr].join(' ');
+      const slowBound = new Set(slowItems.map((it) => it.name));
+      const slowExplicit = [];
+      const slowExplicitParams = [];
+      for (const it of fastItems) {
+        if (!slowBound.has(it.name) && slowBlob.includes(it.name)) {
+          slowExplicit.push(it.name);
+          slowExplicitParams.push(it.syntax ? `${it.name} ${it.syntax}` : it.name);
+        }
+      }
+      for (const d of noneSentinelDecls) {
+        if (!slowBound.has(d.name) && slowBlob.includes(d.name)) {
+          slowExplicit.push(d.name);
+          slowExplicitParams.push(d.name);
+        }
+      }
+      const slowParamList = [
+        ...slowExplicitParams,
+        ...slowItems.map((it) => (it.syntax ? `${it.name} ${it.syntax}: ${it.expr}` : `${it.name}: ${it.expr}`)),
+      ];
+      const slowCall = `${slowName}(${slowExplicit.map((nm) => `var(${nm})`).join(', ')})`;
+      const slowFnCss = [
+        `@function ${slowName}(${slowParamList.join(', ')})${leafRetClause} {`,
+        ...kernelBodyLines,
+        `  result: ${resultExpr};`,
+        `}`,
+      ].join('\n');
+      const midL = `oklab(from var(${cbName}) calc(.115 + 1 / max(1e-6, 7.45 + 4.16 * b + a * (-2.2 + 1.75 * b + a * (-2.14 - 10 * b + a * (-4.25 + 5.39 * b + 4.7 * a))))) calc(.112 + 1 / max(1e-6, 1.61 - .681 * b + a * (.404 + .901 * b + a * (-.271 + .612 * b + a * (-.454 * b - .147 * a))))) clamp(1e-6, var(--_ln), .999999) / 1)`;
+      const c0Mid = `oklab(from ${midL} calc(.9 * b * l * (1 - b) * a / max(1e-30, sqrt(hypot(pow(b * l, 2), pow((1 - b) * a, 2))))) calc(.8 * b * (1 - b) / max(1e-30, hypot(b, 2 * (1 - b)))) 0 / 1)`;
+      const sCl = `clamp(-2, var(${sAlias}, -999), 4)`;
+      const cDirect = `oklab(from ${c0Mid} calc(${sCl} * a / max(1e-30, 1 - (1.25 - a / max(1e-30, l)) * ${sCl})) none none / none)`;
+      const lExpr = 'max(0, var(--_ln))';
+      const alphaSrc = 'if(style(--gamut-in: currentcolor): transparent; style(--gamut-in: currentColor): transparent; else: var(--gamut-in, black))';
+      const outDirect = `oklab(from color-mix(in oklab, oklab(from color-mix(in oklab, oklab(from var(${cbName}) none a b / 1), ${cDirect}) none calc(l * a) calc(l * b) / none), oklab(from ${alphaSrc} none none none / calc(alpha * .5 + .5))) ${lExpr} calc(a * min(1, 1e6 * ${lExpr}, 1e6 * (1 - ${lExpr}))) calc(b * min(1, 1e6 * ${lExpr}, 1e6 * (1 - ${lExpr}))) / calc(alpha * 2 - 1))`;
+      const fastParams = [
+        ...fastItems.map((it) => (it.syntax ? `${it.name} ${it.syntax}: ${it.expr}` : `${it.name}: ${it.expr}`)),
+        `--_ln <number>: if(style(${lAlias}: -999): -1; else: ${lNewStr})`,
+        `--_kf <color>: if(style(${sAlias}: -999) or style(${lAlias}: -999): oklab(0 0 0); else: oklab(from var(${cuspName}) 0 0 0 / calc(max(0, sign(clamp(1e-6, var(--_ln), .999999) - l)) + max(0, sign(${sCl} - 0.800001)))))`,
+      ];
+      kernelCss = [
+        slowFnCss,
+        `@function ${kernelName}(${fastParams.join(', ')})${leafRetClause} {`,
+        `  result: if(style(--_kf: oklab(0 0 0 / 0)): ${outDirect}; else: ${slowCall});`,
+        `}`,
+      ].join('\n');
+    }
+  }
+  if (!kernelCss) {
+    kernelCss = [
+      `@function ${kernelName}(${kernelParams.join(', ')})${leafRetClause} {`,
+      ...kernelBodyLines,
+      `  result: ${resultExpr};`,
+      `}`,
+    ].join('\n');
+  }
   const kernelCallExpr = `${kernelName}()`;
   const wrapperCss = isPrivateFn
     ? [

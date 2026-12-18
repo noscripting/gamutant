@@ -185,6 +185,11 @@ for (let k=0; k<samples.length; k+=3) {
 for(const row of combine(spaces.srgb.fromXYZ,polynomial))
   networkRows.push(['spectral coefficients in linear sRGB',row]);
 networkRows.push(['WCAG 2 relative luminance',[.2126,.7152,.0722]]);
+// Pre-scaled 2x ray-slope luminance and 4-digit APCA 1000^-2.4 luminance rows for sRGB, Display P3, and Rec. 2020
+for (const [sp, row] of [['srgb', [0.2126, 0.7152, 0.0722]], ['display-p3', [0.229, 0.6917, 0.0793]], ['rec2020', [0.2627, 0.678, 0.0593]]]) {
+  networkRows.push([`WCAG ${sp} 2x ray luminance`, row.map((w) => 2 * w)]);
+  networkRows.push([`APCA ${sp} 4-digit luminance / 1000^2.4`, row.map((w) => w / (1000 ** 2.4))]);
+}
 // APCA W3 0.0.98G-4g luminance weights scaled by 1000^-2.4 for sRGB, Display P3, and Rec. 2020
 networkRows.push(['APCA W3 0.0.98G-4g luminance / 1000^2.4',[0.2126729,0.7151522,0.072175].map((w)=>w/(1000**2.4))]);
 for (const sp of ['display-p3', 'rec2020']) {
