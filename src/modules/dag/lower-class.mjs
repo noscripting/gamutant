@@ -15,6 +15,7 @@ import {
   FIREFOX_SUPPORTS, IF_SUPPORTS, NOT_ALPHA_SUPPORTS, NOT_NATIVE_ALPHA_SUPPORTS, APPLE_SYSTEM_FONT,
   NOT_COLOR_MIX_3_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS,
 } from '../common.mjs';
+import { WEBKIT_WITHOUT_IF } from '../capabilities.mjs';
 
 const SUPPORTS_MAP = Object.freeze({
   alpha: ALPHA_SUPPORTS,
@@ -625,8 +626,14 @@ export function lowerClass(dag, sched, opts = {}) {
         // Drop the powerless hue of an achromatic input before screen-edge reads it.
         rules.push({ name, expr: hueFlag(source) }, { name: raw, expr: srcExpr },
           { name: nm, expr: opts.hueRegister.normalizeLab ? `oklab(from ${fixed} l a b / 1)` : fixed });
+        if (opts.hueRegister.opaqueFallback) {
+          // Safari can support alpha() before if(). Keep the branch-free
+          // repair scoped to Safari without if() so Chrome, Firefox, and
+          // if()-capable WebKit never cascade or hoist it into base rules.
+          supportsBlocks.set(`@supports ${WEBKIT_WITHOUT_IF}`, [{ name: nm, expr: WEBKIT_NONE_HUE_HOP(srcExpr) }]);
+        }
         supportsBlocks.set(guard, rules);
-        continue; // This selector has the typed repair. Do not emit the older mix too.
+        continue;
       }
       // A guard read twice or more is computed into a register in the WebKit block and read from it: unregistered, its
       // text (four color functions and some 40 calc()s) was parsed once a read, in WebKit only (hdr-tone 1.76M to 3.79M

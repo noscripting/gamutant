@@ -124,7 +124,7 @@ export function bundleRaw(name) {
 
 export const NAMING = {
   core: { alphabet: '0123456789abcdef', firstName: 3 }, spaces: { alphabet: '0123456789abcdefghijklmnopqrstuvwxyz', firstName: 0 },
-  mix: { alphabet: '0123456789', firstName: 21 }, analysis: { alphabet: '0123456789abcdefgh', firstName: 0, prioritySelector: '.gamut-ciede2000-fit' },
+  mix: { alphabet: '0123456789abcdef', firstName: 0 }, analysis: { alphabet: '0123456789abcdefgh', firstName: 0, prioritySelector: '.gamut-ciede2000-fit' },
   contrast: { alphabet: '0123456789', firstName: 30 }, spectral: { alphabet: '0123456789abcdef', firstName: 0 },
 };
 

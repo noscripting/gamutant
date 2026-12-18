@@ -111,6 +111,9 @@ export function across(css, { prefix = '', minLength = 60, scope = false } = {})
   };
   const ENGINE_GUARDS = new Set([
     '@supports (-moz-orient: inline)', '@supports not (-moz-orient: inline)',
+    '@supports (font: -apple-system-body)',
+    '@supports (font: -apple-system-body) and (not (color: if(style(--a: b): red)))',
+    '@supports (color: if(style(--a: b): red)) and (font: -apple-system-body)',
     '@supports (container-type: scroll-state)', '@supports not (container-type: scroll-state)',
     '@supports (color: alpha(from red / 0.5))', '@supports not (color: alpha(from red / 0.5))',
     '@supports (color: alpha(from red / 0.5)) and (not (font: -apple-system-body))',

@@ -289,7 +289,7 @@ function contrast(decls) {
     }
     if (v.includes('x*.99999')) {
       const threshold = v.slice(v.lastIndexOf(',color(from '));
-      const pair = /color\(from var\(--gamut--\w+\) xyz max\(x,y\) none 0\/1\)/.exec(v);
+      const pair = /color\(from var\(--gamut--\w+\) xyz max\(x,y\) none 0(?:\/1)?\)/.exec(v);
       if (!pair) throw Error('Missing first contrast pair');
       return 'color(from ' + xyz + pair[0] + threshold;
     }
@@ -385,7 +385,7 @@ const responses = new Map();
 function spectralCall(got, inputs, decls, rules) {
   const lamp = got.meta.illuminant;
   if ((!got.unitRGB && !got.clipped) || lamp === 'kelvin' || [...inputs].some(([p,v]) => p !== '--gamut-in' && v !== '0')) return;
-  const pins = decls.filter(([,v]) => /^color\(from var\(--gamut--[\w-]+\) srgb-linear r g b\/1\)$/.test(v));
+  const pins = decls.filter(([,v]) => /^color\(from var\(--gamut--[\w-]+\) srgb-linear r g b(?:\/1)?\)$/.test(v));
   if (pins.length !== 1) return;
   // The spectral call binds only its input, light and metamer shifts.
   // Substrate and pigment are class inputs. Strip their unused aliases
@@ -594,7 +594,7 @@ function bindGradient(sheet, canonical, profile) {
   for (const rule of owned) {
     if (rule===plain) rule.selector=selector;
     if (rule.selector!==selector || ['media','container'].includes(rule.parent.name) ||
-        (rule.parent.name==='supports' && /\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)/.test(rule.parent.params))) {
+        (rule.parent.name==='supports' && /^\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)/.test(rule.parent.params))) {
       rule.walkDecls('animation',d=>d.value.split(',').forEach(item=>names.add(item.trim().split(' ')[0])));
       const parent=rule.parent;
       rule.remove();

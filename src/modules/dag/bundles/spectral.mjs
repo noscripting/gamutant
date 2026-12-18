@@ -123,7 +123,7 @@ export function proofColors(sheet, postcss) {
     for (const d of rule.nodes) {
       if (d.value?.startsWith('color(from var(--gamut--v') && d.value.includes('var(--gamut--e') && d.prop?.startsWith('--gamut--v') && !d.value.includes('color-mix')) {
         // yT = color(from var(--lT) var(--applyIn)/1)
-        const target = d.value.match(/^color\(from var\((--gamut--v\d+)\) var\((--gamut--e[\da-f]+)\)\/1\)$/);
+        const target = d.value.match(/^color\(from var\((--gamut--v\d+)\) var\((--gamut--e[\da-f]+)\)(?:\/1)?\)$/);
         if (target) {
           const macro = rule.nodes.find(n => n.prop === target[2]);
           if (macro?.value?.includes('pow(clamp(0,r,1),')) substrate = d;

@@ -9,7 +9,7 @@
 // Usage: npm run build && node test/wpt.mjs [folder=test/wpt] && node test/wpt-check.mjs [folder]
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { toLin, toLch, gam, clip01, inGamut, boundary, wpt, parse, lum8 } from './ref/methods.mjs';
 import { winner, rgba } from './contrast-color-check.mjs';
@@ -30,7 +30,6 @@ import { tone as hctTone } from './ref/hct.mjs';
 import { gamut } from './ref/classes.mjs';
 const r2 = createRequire(import.meta.url); const cjs = r2('colorjs.io'); const Color = cjs.default ?? cjs;
 
-const WPT = path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'wpt'));
 const f6 = (x) => +x.toFixed(6), f3 = (x) => +x.toFixed(3), n3 = (i) => String(i).padStart(3, '0');
 const enc = (lin) => lin.map((x) => gam(x)); // linear light to encoded channels (sRGB and Display P3 share the curve)
 const ONE = 1.5 / 255, TWO = 2.5 / 255; // "within 1 (2) of 255": rounded bytes at most 1 (2) apart
@@ -324,6 +323,13 @@ tests.push({ id: 'paint-unmix-001', name: 'paint-unmix closed-form Kubelka-Munk'
   html: () => `<div class="sq gamut-paint-unmix" style="--gamut-in: rgb(126 62 128); --ok: ${near('var(--gamut-out)', 'srgb', [126 / 255, 62 / 255, 128 / 255], TWO)}"></div>` });
 
 // --- the WPT reftests: one file a test, all matching the filled green square -----------------------------------
+// SafariDriver reads the same assertions in one page without writing files.
+export { tests as references, SHEET as assertionCss };
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  writeTests(path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'wpt')));
+}
+
+function writeTests(WPT) {
 rmSync(WPT, { recursive: true, force: true }); mkdirSync(WPT, { recursive: true });
 const PASS_TEXT = '<p>Test passes if there is a filled green square and <strong>no red</strong>.</p>';
 writeFileSync(path.join(WPT, 'ref-filled-green-100px-square.html'), `<!DOCTYPE html>
@@ -367,3 +373,4 @@ figcaption { font-size: 11px; color: #555; overflow-wrap: anywhere; }</style>
 <div class="grid">${tests.map((t) => `<figure><iframe src="${t.id}.html" loading="lazy" scrolling="no"></iframe><figcaption>${t.id}</figcaption></figure>`).join('')}</div>
 `);
 console.log(`${tests.length} reftests in ${WPT}/, and index.html with every one`);
+}

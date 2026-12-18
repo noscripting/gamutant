@@ -24,6 +24,8 @@ import {
   CHROME_FN_SUPPORTS, FN_SUPPORTS, IF_SUPPORTS, NOT_FIREFOX_SUPPORTS, NOT_IF_SUPPORTS, SEED,
 } from '../../common.mjs';
 import { gamutSpace, gamutTransformDecls } from '../../active-set-gma.mjs';
+import { WEBKIT_WITHOUT_IF } from '../../capabilities.mjs';
+import { chromaStep, INSIDE_RGB } from './chroma-step.mjs';
 import { ALL_GMA_TARGETS } from '../../direct-3d-gma.mjs';
 import { Dag } from '../ir.mjs';
 import { sharedBankSlots } from '../../bundle-abi.mjs';
@@ -1620,7 +1622,7 @@ export function buildMixDags({ matrixChannels = false } = {}) {
     scheduleOpts: { strictSymbolic: false, strictIntervals: false, maxBarriers: 13 },
     clsOpts: {
       selector: '.palette-step',
-      hueRegister: { name: '--gamut--res', source: SEED },
+      hueRegister: { name: '--gamut--res', source: SEED, opaqueFallback: true },
       prefix: '--gamut--ph-',
       contentAddress: '--gamut--ph-',
       publicRegisters: [PUBLIC_OUT],
@@ -2037,6 +2039,30 @@ function hoistFitGradientTgtMacros(css) {
   return patchFitGradientIfFastCss(css.replace(ruleRe, rebuilt));
 }
 
+// Rebuild only the first trial on Safari. Keep the source axis through
+// the same three steps, then put the boundary back in the usual alpha
+// encoding so both distance probes and the secant stay shared.
+function safariGradientCss() {
+  const target = 'var(--gamut--fg-tgt)', inside = 'var(--gamut--fg-in)';
+  const last = +(ROOM_SCALE * FIT_GRADIENT_V_STEPS.at(-1)).toPrecision(8);
+  const offset = +(ROOM_SCALE * FIT_GRADIENT_PROBE).toPrecision(8);
+  const trials = Array.from({ length: GRAD_STOPS }, (_, k) => {
+    const src = `var(--gamut--fg-v${k})`;
+    const flag = `oklch(from color(from ${src} ${target} 0 0 0 / ${inside}) none none none / calc(.5 + alpha / 2))`;
+    const initial = `color-mix(in oklch, oklch(from ${src} l c h / none), ${flag})`;
+    const seed = `oklch(from ${initial} l max(.021, c * (2 * alpha - 1), min(.23, c * .5, l, 2.5 - 2.5 * l)) h)`;
+    let trial = `oklch(from ${seed} l c h / calc(c / 2))`;
+    for (const width of FIT_GRADIENT_V_STEPS.slice(0, -1)) {
+      trial = chromaStep(trial, `oklch(from ${src} l none h / none)`, target, inside, width);
+    }
+    const bound = `oklch(from color(from ${trial} ${target} 0 0 0 / calc(alpha * ${2 * ROOM_SCALE} + ${inside} * ${last} + ${offset})) none none none)`;
+    return `--gamut--fg-p${k}: oklch(from color-mix(in oklch, ${src}, ${bound}) l calc(c - max(0, ${1 / ROOM_SCALE} - ${2 / ROOM_SCALE} * alpha)) h);`;
+  });
+  return `@supports ${WEBKIT_WITHOUT_IF} {
+  .fit-gradient { --gamut--fg-in: ${INSIDE_RGB}; ${trials.join(' ')} }
+}`;
+}
+
 // Chrome 159 / WebKit 27.2 zero-register `if()` fast paths for `.fit-gradient`:
 // 1. Direct `if(style(--gamut-gradient-hue: ...))` space token (`--gamut--fg-hi`) replaces the 2-quarter-mix
 //    hue-direction detector (`g0/g1/g2`, -5 color-mix) and 7 interior hue-shift mixes (`v1..v7`, -7 color-mix, -14 oklch).
@@ -2143,7 +2169,7 @@ function patchFitGradientIfFastCss(css) {
   const ifDecls = [
     `--gamut--fg-c1: ${clipBody};`,
     '--gamut--fg-gd: color(var(--gamut--fg-tgt) 0 0 0);',
-    '--gamut--fg-gp: color(from color-mix(in srgb, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)) srgb 0 0 0 / alpha);',
+    '--gamut--fg-gp: color(from color-mix(in srgb, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)) srgb 0 0 0);',
     '--gamut--fg-gw: if(not style(--gamut-gradient-hue): initial; else: color-mix(in oklch var(--gamut-gradient-hue) hue, #000, #000));',
     `--gamut--fg-hi: ${hiExpr};`,
     `--gamut--fg-oa: if(style(--gamut--fg-gp: color(srgb 0 0 0)): ${opaqueStops.slice(0, 5).join(', ')}; else: initial);`,
@@ -2172,7 +2198,7 @@ function patchFitGradientIfFastCss(css) {
   const containerAnchor = '@container style(--gamut-gradient-interpolation:';
   const cIdx = out.indexOf(containerAnchor);
   if (cIdx < 0) throw new Error('patchFitGradientIfFastCss: missing @container interpolation anchor');
-  out = `${out.slice(0, cIdx)}${ifRule}\n${out.slice(cIdx)}`;
+  out = `${out.slice(0, cIdx)}${ifRule}\n${safariGradientCss()}\n${out.slice(cIdx)}`;
   return out;
 }
 

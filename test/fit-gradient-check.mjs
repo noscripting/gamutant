@@ -8,26 +8,12 @@
 // it doesn't, a declaration before the call keeps its value. ONLY=function checks the function alone.
 // Usage: node test/fit-gradient-check.mjs [pairs=60]   (SHEET= for another sheet, ONLY=class for a class-only build)
 import { readFileSync } from 'node:fs';
-import { gradientPairs, TARGETS, want, colorsIn, off, rec2020ReferenceSpace, stopChannels } from './ref/gradient-cases.mjs';
+import { gradientFixture, TARGETS, colorsIn, off, rec2020ReferenceSpace, stopChannels } from './ref/gradient-cases.mjs';
 import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8'));
 const N = +(process.argv[2] ?? 60), only = process.env.ONLY;
-// At exactly 180 degrees, increasing and decreasing can disagree with
-// shorter. An explicit zero chroma can still have a hue. A missing hue
-// borrows the other endpoint before choosing the arc.
-const PAIRS = gradientPairs(N).concat([
-  ['oklch(.5 .1 180)', 'oklch(.4 .1 0)', 'increasing'],
-  ['oklch(.5 .1 0)', 'oklch(.4 .1 180)', 'decreasing'],
-  ['oklch(.4 0 100)', '#f00', 'increasing'],
-  ['oklch(.4 .12 none)', '#f00', 'longer'],
-  ['oklch(.4 .12 none)', '#f00', 'decreasing'],
-  ['oklch(.5 .1 0)', 'oklch(.4 .1 0)', 'longer'],
-]);
-const row = (style) => `<i style="display:block;height:2px;${style}"></i>`;
-const html = (fn) => TARGETS.map((t) => `<div style="--gamut-target: ${t}">${PAIRS.map(([a, b, h]) => (fn
-  ? row(`background-image: linear-gradient(to right, --gamut-fit-gradient(${a}, ${b}, ${h}))`)
-  : row(`--gamut-gradient-from: ${a}; --gamut-gradient-to: ${b}; --gamut-gradient-hue: ${h}; background-image: linear-gradient(to right, var(--gamut-gradient-stops))`).replace('<i', '<i class="gamut-fit-gradient"'))).join('')}</div>`).join('');
+const { pairs: PAIRS, html, check } = gradientFixture(N);
 let fail = 0;
 const forms = only === 'class' ? [false] : only === 'function' ? [true] : [false, true];
 for (const e of pick()) {
@@ -69,13 +55,7 @@ for (const e of pick()) {
       console.log(`${what}: ${ok ? 'PRECONDITION_FAILED' : 'FAIL'}: @function doesn't parse; the declaration before the call keeps ${r.fallback}`);
       continue;
     }
-    const bad = []; let worst = 0, good = 0;
-    r.v.forEach((img, i) => {
-      const t = TARGETS[Math.floor(i / PAIRS.length)], p = PAIRS[i % PAIRS.length], stops = colorsIn(img), w = want(p, t);
-      if (stops.length !== 9) return bad.push(`${t} ${p.join(' ')}: ${stops.length} stops in ${img.slice(0, 80)}`);
-      stops.forEach((s, k) => { const o = off(s, w[k], t, rec2020); worst = Math.max(worst, o || 0);
-        if (o <= 2) good++; else bad.push(`${t} ${p.join(' ')} stop ${k}: ${s}, want ${w[k].map((x) => (x * 255).toFixed(1)).join(' ')} (${o.toFixed(2)}/255)`); });
-    });
+    const { bad, worst, good } = check(r.v, rec2020);
     if (bad.length) fail++;
     console.log(`${what}: ${bad.length ? 'FAIL' : 'PASS'}: ${good} of ${PAIRS.length * TARGETS.length * 9} stops within 2/255, worst ${worst.toFixed(2)}/255${bad.length ? `\n  ${bad.slice(0, 5).join('\n  ')}` : ''}`);
   }

@@ -249,7 +249,7 @@ function view(part,decls,o) {
   return [...m].map(([p,v])=>{
     let next = bind(v,table)
       .replace(/calc\(0\*(?:\d*\.)?\d+ \+ /g,'calc(')
-      .replace(/var\((--gamut--[\w-]+),color\(from var\(--gamut--[\w-]+\) xyz [^;{}]+\/1\)\)/g,(all,k)=>m.has(k)?'var('+k+')':all)
+      .replace(/var\((--gamut--[\w-]+),color\(from var\(--gamut--[\w-]+\) xyz [^;{}]+(?:\/1)?\)\)/g,(all,k)=>m.has(k)?'var('+k+')':all)
       .replace(/clamp\(\.5,([\d.]+),1\.2\)/g,'$1');
     if (z) {
       next = next
@@ -337,7 +337,23 @@ function fixedFit(m, { target, fastInside = true }) {
       m.set(p, next);
     }
   }
-  return [...m].map(([p, v]) => [p, v.replaceAll(value('tgt'), target).replaceAll(value('cs0'), target)]);
+  // The full bundle shares its missing-hue repair with screen-edge. Once
+  // split out, the repair can use fit-screen's existing seed binding, and
+  // the fixed-target sheet can factor the repeated clip expression.
+  const seed = m.get(P + 'cs2');
+  const clip = target + ' clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)';
+  const outRows = [...m].map(([p, v]) => {
+    if (seed && p !== P + 'cs2') v = v.replaceAll(seed, value('cs2'));
+    v = v.replaceAll(value('tgt'), target).replaceAll(value('cs0'), target);
+    return [p, v];
+  });
+  let clipHits = 0;
+  for (const [, v] of outRows) clipHits += v.split(clip).length - 1;
+  if (clipHits >= 4 && !m.has(P + 'cs4')) {
+    for (const row of outRows) row[1] = row[1].replaceAll(clip, value('cs4'));
+    outRows.unshift([P + 'cs4', clip]);
+  }
+  return outRows;
 }
 
 const fitTargets=['srgb','display-p3','rec2020','a98-rgb','prophoto-rgb'];
@@ -438,13 +454,26 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       found.push(...entries(r));
       if (r.parent.name==='layer') layer ??= r.parent;
     } else if (part==='fit-screen' && r.parent.name==='supports' && (r.parent.params.trim()==='(-moz-orient:inline)' || r.parent.params.includes('font:-apple-system-body'))) {
-      r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
+      const fitSeed = baseMap.get(P + 'cs2');
+      r.walkDecls(d => {
+        let v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+        if (fitSeed) v = v.replaceAll(fitSeed, value('cs2'));
+        d.value = v;
+      });
       extra.push(...entries(r));
       return;
     } else if (part==='fit-screen' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))') {
-      if (o.fastInside === false) remove.push(r);
-      else {
-        r.walkDecls(d => { d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target); });
+      if (o.fastInside === false) {
+        r.walkDecls(d => {
+          const v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+          const mIf = /^(oklch\(from color-mix\(in oklch,var\(--gamut--v0\),)if\(style\(--gamut--v5:oklch\(0 0 0\)\):oklch\(from var\(--gamut--v3\) none none none\/l\);else:([\s\S]+)\)(\) l calc\(c\*alpha\) h\/1\))$/.exec(v);
+          if (mIf && !baseMap.has(d.prop)) overrides.push([d.prop, `${mIf[1]}${mIf[2]}${mIf[3]}`]);
+        });
+        remove.push(r);
+      } else {
+        r.walkDecls(d => {
+          d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+        });
         extra.push(...entries(r));
       }
       return;
@@ -588,7 +617,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   else rows=view(part,decls,o);
   if (wcagIfRule) {
     const rowsMap = new Map(rows);
-    const k39 = [...baseMap].find(([, v]) => v.startsWith('color(from var(--gamut--t0) var(') && v.endsWith('/1)'))?.[0];
+    const k39 = [...baseMap].find(([, v]) => v.startsWith('color(from var(--gamut--t0) var(') && (v.endsWith('/1)') || v.endsWith(',0))')))?.[0];
     const pairProp = [...baseMap].find(([, v]) => v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P + 'k59';
     const q0Expr = k39 ? `var(${k39},0)` : `color(from var(--gamut--t0) var(${pairProp},0)/1)`;
     const k31 = [...baseMap].find(([, v]) => /^clamp\(0,max\(b\/max\(1e-6,(?:2\*)?r\),/.test(v))?.[0] ?? P + 'k31';

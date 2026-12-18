@@ -139,6 +139,27 @@ for (const e of pick()) {
   for (const x of bad.slice(0, 6)) console.log('   ', x.join(' | '));
   if (bad.length) failed = true;
 
+  // WebKit in CI parses if() even when shipping Safari doesn't. Exercise the
+  // base declaration with the shortcut disabled, including a live update.
+  if (name === 'WebKit') {
+    const base = css.replaceAll('(color:if(style(--a:b):red))', '(color:invalid)');
+    await p.setContent(`<style>${base}</style><div style="--gamut-target:srgb"><i class="${gamut('fit-screen')}" style="background:var(--gamut-out)"></i></div>`);
+    const inputs = ['oklch(.8 .2 55)', 'red', 'oklch(.6 .3 none)', 'lch(60 60 none)'];
+    const outputs = await p.evaluate(colors => colors.map(input => {
+      const el = document.querySelector('i');
+      el.style.setProperty('--gamut-in', input);
+      return getComputedStyle(el).backgroundColor;
+    }), inputs);
+    for (const [i, input] of inputs.entries()) {
+      const want = new Color(input.replace('none', '0')).toGamut({ space: 'srgb', method: 'css' }).to('srgb');
+      const got = new Color(outputs[i]).to('srgb');
+      if (got.alpha !== 1 || !got.coords.every((v, j) => Math.abs(v - want.coords[j]) <= 2 / 255)) {
+        console.error('FAIL WebKit without if()', input, outputs[i], 'expected', want.toString());
+        failed = true;
+      }
+    }
+  }
+
   // Alpha: a translucent input keeps its alpha (as the spec does), and its color is the opaque input's, alpha 0 included
   const ALPHA = [['oklch(0.7 0.4 30', 0.5], ['rgb(0 0 0', 0.4], ['oklch(0.6 0.1 200', 0.25], ['color(display-p3 1 0 0', 0.8], ['oklch(0.75 0.4 60', 0.05], ['oklch(0.7 0.3 150', 0], ['color(display-p3 0 1 1', 0]];
   await p.setContent(`<style>${css}</style><div style="--gamut-target: srgb">${(fitOnly ? ['fit-screen'] : ['fit-screen', 'screen-edge']).map((cls) => ALPHA.map(([c, a]) =>

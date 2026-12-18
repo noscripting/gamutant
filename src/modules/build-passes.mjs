@@ -703,6 +703,397 @@ export function peephole(s) {
   return t;
 }
 
+const MATH_SCOPE_FNS = new Set([
+  'calc', 'min', 'max', 'clamp', 'sign', 'abs', 'round', 'mod', 'rem',
+  'hypot', 'sqrt', 'pow', 'log', 'exp', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'progress',
+]);
+
+// Only replace `/k` with `*recip` when `recip.length <= k.length + 1` (0 to +1 char):
+// longer reciprocals like `/64 -> *.015625` (+5 chars) and `/256 -> *.00390625` (+6 chars)
+// add more Blink/WebKit tokenization & float-parse work than the `Invert` node saves
+// (measured on fit-screen: +10,404 Chrome, +7,310 WebKit).
+const EXACT_RECIP_5 = new Map([
+  ['2', '.5'], ['5', '.2'], ['10', '.1'],
+  ['20', '.05'], ['25', '.04'], ['50', '.02'],
+  ['100', '.01'], ['125', '.008'], ['200', '.005'],
+  ['250', '.004'], ['500', '.002'], ['1000', '.001'],
+]);
+
+// Flatten redundant associative parens and replace exact short `/k` divisions with `*recip`
+
+// avoids Blink/WebKit/Firefox `Invert` AST nodes, hardware `fdiv`, and extra Sum/Product Vector copies.
+function flattenMathParens(src, prec = 5) {
+  let s = src;
+  for (let iter = 0; iter < 4; iter++) {
+    const inMath = [];
+    let changed = false, out = '', i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === '(') {
+        let j = i - 1;
+        while (j >= 0 && /[a-z0-9_-]/i.test(s[j])) j--;
+        const fn = s.slice(j + 1, i).toLowerCase();
+        const curMath = inMath.length ? inMath[inMath.length - 1] : false;
+        if (!fn && curMath) {
+          const e = closing(s, i + 1);
+          if (e > i + 1) {
+            const inner = s.slice(i + 1, e - 1);
+            const prev3 = out.slice(-3), prev1 = out.slice(-1);
+            const next3 = s.slice(e, e + 3), next1 = s[e] ?? '';
+            const safeLeft = prev1 === '(' || prev1 === ',' || prev3 === ' + ';
+            const safeRight = next1 === ')' || next1 === ',' || next3 === ' + ' || next3 === ' - ';
+            let hasTopAddSub = false, hasTopComma = false, d = 0;
+            for (let k = 0; k < inner.length; k++) {
+              const c = inner[k];
+              if (c === '(') d++;
+              else if (c === ')') d--;
+              else if (d === 0) {
+                if (c === ',') hasTopComma = true;
+                else if (c === ' ' && (inner[k + 1] === '+' || inner[k + 1] === '-') && inner[k + 2] === ' ') hasTopAddSub = true;
+              }
+            }
+            const safeMul = !hasTopAddSub && !hasTopComma && (safeLeft || prev1 === '*') && (safeRight || next1 === '*' || next1 === '/');
+            if (!hasTopComma && ((safeLeft && safeRight) || safeMul)) {
+              out += inner;
+              i = e;
+              changed = true;
+              continue;
+            }
+          }
+        }
+        inMath.push(fn ? MATH_SCOPE_FNS.has(fn) : curMath);
+        out += ch; i++; continue;
+      }
+      if (ch === ')') {
+        if (inMath.length) inMath.pop();
+        out += ch; i++; continue;
+      }
+      if (ch === '/' && inMath.length && inMath[inMath.length - 1] && /[a-z)]$/i.test(out)) {
+        const dm = s.slice(i + 1).match(/^(\d+)(?![\d.%a-zA-Z_-])/);
+        if (dm) {
+          const recip = EXACT_RECIP_5.get(dm[1]);
+          if (recip) {
+            out += '*' + recip;
+            i += 1 + dm[1].length;
+            changed = true;
+            continue;
+          }
+        }
+      }
+      out += ch; i++;
+    }
+    s = out;
+    if (!changed) break;
+  }
+  return s;
+}
+
+const COLOR_ALPHA_FNS = new Set(['color', 'oklab', 'oklch', 'lab', 'lch', 'hsl', 'hwb', 'rgb']);
+
+function splitTopLevel(s, sep) {
+  const out = [];
+  let d = 0, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '(') d++;
+    else if (s[i] === ')') d--;
+    else if (s[i] === sep && d === 0) { out.push(s.slice(start, i).trim()); start = i + 1; }
+  }
+  out.push(s.slice(start).trim());
+  return out;
+}
+
+function topLevelChar(inner, ch) {
+  let d = 0;
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '(') d++;
+    else if (inner[i] === ')') d--;
+    else if (inner[i] === ch && d === 0) return i;
+  }
+  return -1;
+}
+
+function stripParens(s) {
+  let out = '', d = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '(') d++;
+    else if (s[i] === ')') d = Math.max(0, d - 1);
+    else if (d === 0) out += s[i];
+  }
+  return out;
+}
+
+function extractRelOrigin(inner) {
+  const rest = inner.slice(5).trim();
+  if (!rest) return null;
+  let d = 0, i = 0;
+  for (; i < rest.length; i++) {
+    const c = rest[i];
+    if (c === '(') d++;
+    else if (c === ')') d--;
+    else if (d === 0 && /\s/.test(c)) break;
+  }
+  return rest.slice(0, i).trim();
+}
+
+function isOpaqueColorExpr(raw, opaqueProps) {
+  let s = raw.trim();
+  while (/^var\(--[\w-]+\)\s+/.test(s)) s = s.replace(/^var\(--[\w-]+\)\s+/, '');
+  if (!s) return false;
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return true;
+  if (/^(?:black|white|red|green|blue|yellow|cyan|magenta|gray|grey|silver|maroon|navy|teal|olive|purple|lime|aqua|fuchsia|orange|rebeccapurple)$/i.test(s)) return true;
+  const fm = /^([a-z-]+)\(/i.exec(s);
+  if (!fm) return false;
+  const open = fm[1].length;
+  if (closing(s, open + 1) !== s.length) return false;
+  const fn = fm[1].toLowerCase();
+  const inner = s.slice(open + 1, -1).trim();
+  if (fn === 'var') {
+    const parts = splitTopLevel(inner, ',');
+    if (!opaqueProps.has(parts[0])) return false;
+    return parts.length === 1 || isOpaqueColorExpr(parts.slice(1).join(','), opaqueProps);
+  }
+  if (fn === 'if') {
+    const branches = splitTopLevel(inner, ';').filter(Boolean);
+    if (!branches.length) return false;
+    return branches.every((br) => {
+      const col = topLevelChar(br, ':');
+      if (col < 0) return false;
+      return isOpaqueColorExpr(br.slice(col + 1), opaqueProps);
+    });
+  }
+  if (fn === 'color-mix') {
+    const parts = splitTopLevel(inner, ',');
+    const items = /^in\s+/i.test(parts[0]) ? parts.slice(1) : parts;
+    if (items.length < 2) return false;
+    // Only treat as opaque when no component carries a top-level percentage or calc weight.
+    return items.every((it) => {
+      const top = stripParens(it).trim();
+      if (/%/.test(top) || /\s/.test(top)) return false;
+      return isOpaqueColorExpr(it, opaqueProps);
+    });
+  }
+  if (COLOR_ALPHA_FNS.has(fn)) {
+    const sl = topLevelChar(inner, '/');
+    if (sl >= 0) {
+      const a = inner.slice(sl + 1).trim();
+      if (a === '1' || a === '100%') return true;
+      if (a !== 'alpha') return false;
+    }
+    if (/^from\s+/i.test(inner)) {
+      const origin = extractRelOrigin(inner);
+      return origin ? isOpaqueColorExpr(origin, opaqueProps) : false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasExternalVar(str, definedProps) {
+  let i = 0;
+  while (i < str.length) {
+    if (str.startsWith('var(', i) && (i === 0 || !/[a-z0-9_-]/i.test(str[i - 1]))) {
+      const end = closing(str, i + 4);
+      if (end > i + 4) {
+        const inner = str.slice(i + 4, end - 1);
+        const comma = topLevelChar(inner, ',');
+        const name = (comma < 0 ? inner : inner.slice(0, comma)).trim();
+        if (!definedProps.has(name)) return true;
+        if (comma >= 0 && hasExternalVar(inner.slice(comma + 1), definedProps)) return true;
+        i = end;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
+function solveOpaqueSet(declsByProp, unsafe, allowProp, definedProps) {
+  const opaque = new Set();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [prop, vals] of declsByProp) {
+      if (opaque.has(prop) || unsafe.has(prop) || (allowProp && !allowProp(prop))) continue;
+      if (vals.length && vals.every((v) => !hasExternalVar(v, definedProps) && isOpaqueColorExpr(v, opaque))) {
+        opaque.add(prop);
+        changed = true;
+      }
+    }
+  }
+  return opaque;
+}
+
+function rewriteRedundantAlphaExpr(str, opaqueProps, definedProps) {
+  let out = '', i = 0;
+  while (i < str.length) {
+    const m = str.slice(i).match(/^([a-z-]+)\(/i);
+    if (m && (i === 0 || !/[a-z0-9_-]/i.test(str[i - 1]))) {
+      const fn = m[1].toLowerCase();
+      const open = i + fn.length;
+      const end = closing(str, open + 1);
+      if (end > open) {
+        if (fn === 'style') {
+          out += str.slice(i, end);
+          i = end;
+          continue;
+        }
+        if (COLOR_ALPHA_FNS.has(fn)) {
+          const rawInner = str.slice(open + 1, end - 1);
+          const inner = rewriteRedundantAlphaExpr(rawInner, opaqueProps, definedProps);
+          const sl = topLevelChar(inner, '/');
+          if (sl >= 0) {
+            const head = inner.slice(0, sl).trimEnd();
+            const alpha = inner.slice(sl + 1).trim();
+            const isRel = /^from\s+/i.test(head);
+            if (!isRel && (alpha === '1' || alpha === '100%')) {
+              out += `${fn}(${head})`;
+              i = end;
+              continue;
+            }
+            if (isRel && alpha === 'alpha') {
+              out += `${fn}(${head})`;
+              i = end;
+              continue;
+            }
+            if (isRel && (alpha === '1' || alpha === '100%')) {
+              const origin = extractRelOrigin(head);
+              if (origin && !hasExternalVar(origin, definedProps) && isOpaqueColorExpr(origin, opaqueProps)) {
+                out += `${fn}(${head})`;
+                i = end;
+                continue;
+              }
+            }
+          }
+          out += `${fn}(${inner})`;
+          i = end;
+          continue;
+        }
+      }
+    }
+    out += str[i];
+    i++;
+  }
+  return out;
+}
+
+// Strip provably-redundant `/1` and `/alpha` clauses from color expressions per class & per @function
+
+// Never touches style() queries, @keyframes, or relative colors whose origin alpha is not provably opaque.
+export function stripRedundantAlpha(root) {
+  const nonInheriting = new Set();
+  const registeredProps = new Set();
+  const unsafe = new Set();
+  root.walkAtRules((a) => {
+    if (a.name === 'property') {
+      const pName = a.params.trim();
+      registeredProps.add(pName);
+      let inh = 'true';
+      a.walkDecls('inherits', (d) => { inh = d.value.trim(); });
+      if (inh === 'false') nonInheriting.add(pName);
+    } else if (a.name === 'keyframes') {
+      for (const m of a.toString().matchAll(/--[\w-]+/g)) unsafe.add(m[0]);
+    } else if (a.name === 'function') {
+      const fnDecls = new Map();
+      const fnUnsafe = new Set();
+      const open = a.params.indexOf('('), close = a.params.lastIndexOf(')');
+      if (open >= 0 && close > open) {
+        for (const m of a.params.slice(open + 1, close).matchAll(/--[\w-]+/g)) fnUnsafe.add(m[0]);
+      }
+      a.walkDecls((d) => {
+        if (d.prop.startsWith('--')) {
+          if (!fnDecls.has(d.prop)) fnDecls.set(d.prop, []);
+          fnDecls.get(d.prop).push(d.value.trim());
+        }
+      });
+      const fnDefined = new Set(registeredProps);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const [p, vals] of fnDecls) {
+          if (fnDefined.has(p) || fnUnsafe.has(p)) continue;
+          if (vals.length && vals.every((v) => v !== 'initial' && !/\binitial\b/.test(v) && !hasExternalVar(v, fnDefined))) {
+            fnDefined.add(p);
+            changed = true;
+          }
+        }
+      }
+      const fnOpaque = solveOpaqueSet(fnDecls, fnUnsafe, null, fnDefined);
+      a.walkDecls((d) => {
+        if (d.prop === 'src' || d.value.includes('data:') || (!d.value.includes('/1)') && !d.value.includes('/alpha)'))) return;
+        d.value = rewriteRedundantAlphaExpr(d.value, fnOpaque, fnDefined);
+      });
+    }
+  });
+
+  const clsRe = /\.(gamut-[a-z0-9-]+)(?![\w-])/g;
+  const allClasses = new Set();
+  const ruleMeta = [];
+  root.walkRules((r) => {
+    let conditional = false;
+    for (let p = r.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && (p.name === 'keyframes' || p.name === 'function')) return;
+      if (p.type === 'atrule' && (p.name === 'container' || p.name === 'media' || p.name === 'supports')) conditional = true;
+    }
+    const classes = [...new Set([...r.selector.matchAll(clsRe)].map((m) => m[1]))];
+    for (const c of classes) allClasses.add(c);
+    const bareSels = new Set(r.selector.split(',').map((s) => s.trim()));
+    ruleMeta.push({ rule: r, classes, conditional, bareSels });
+  });
+
+  const opaqueByClass = new Map();
+  const definedByClass = new Map();
+  for (const cls of allClasses) {
+    const declsByProp = new Map();
+    const baseSet = new Set();
+    const maybeInitial = new Set();
+    for (const { rule, classes, conditional, bareSels } of ruleMeta) {
+      if (classes.length && !classes.includes(cls)) continue;
+      const isBaseForCls = !conditional && bareSels.has(`.${cls}`);
+      rule.walkDecls((d) => {
+        if (!d.prop.startsWith('--gamut--')) return;
+        const v = d.value.trim();
+        if (isBaseForCls && v !== 'initial') baseSet.add(d.prop);
+        if (v === 'initial' || /\binitial\b/.test(v)) maybeInitial.add(d.prop);
+        if (!declsByProp.has(d.prop)) declsByProp.set(d.prop, []);
+        declsByProp.get(d.prop).push(v);
+      });
+    }
+    const definedProps = new Set(registeredProps);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const p of baseSet) {
+        if (definedProps.has(p) || maybeInitial.has(p) || unsafe.has(p)) continue;
+        const vals = declsByProp.get(p) ?? [];
+        if (vals.length && vals.every((v) => !hasExternalVar(v, definedProps))) {
+          definedProps.add(p);
+          changed = true;
+        }
+      }
+    }
+    definedByClass.set(cls, definedProps);
+    opaqueByClass.set(cls, solveOpaqueSet(declsByProp, unsafe, (p) => nonInheriting.has(p) || baseSet.has(p), definedProps));
+  }
+
+  for (const { rule, classes } of ruleMeta) {
+    let opaqueProps, definedProps;
+    if (!classes.length) {
+      opaqueProps = new Set();
+      definedProps = registeredProps;
+    } else if (classes.length === 1) {
+      opaqueProps = opaqueByClass.get(classes[0]) ?? new Set();
+      definedProps = definedByClass.get(classes[0]) ?? registeredProps;
+    } else {
+      const sets = classes.map((c) => opaqueByClass.get(c) ?? new Set());
+      opaqueProps = new Set([...sets[0]].filter((p) => sets.every((s) => s.has(p))));
+      const dSets = classes.map((c) => definedByClass.get(c) ?? registeredProps);
+      definedProps = new Set([...dSets[0]].filter((p) => dSets.every((s) => s.has(p))));
+    }
+    rule.walkDecls((d) => {
+      if (d.prop === 'src' || d.value.includes('data:') || (!d.value.includes('/1)') && !d.value.includes('/alpha)'))) return;
+      d.value = rewriteRedundantAlphaExpr(d.value, opaqueProps, definedProps);
+    });
+  }
+}
+
 export function minifyAst(root) {
   const precOf = (n) => {
     for (let p = n.parent; p; p = p.parent) {
@@ -746,7 +1137,7 @@ export function minifyAst(root) {
       .replace(/ \+ -(?=\d|\.)/g, ' - ')
       .replace(/ - -(?=\d|\.)/g, ' + ')
       .replace(/(?<![\d.\w-])1\*(?=[a-z(])/gi, '');
-    return peephole(v);
+    return flattenMathParens(peephole(v), prec);
   };
   root.walk((n) => {
     if (n.type === 'decl') {

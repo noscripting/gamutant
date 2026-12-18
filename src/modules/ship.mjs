@@ -10,7 +10,7 @@ import {
   colocateFitGradient, inlineSingleUse, inlineSingleUseFn, colocateShared,
   mergeReadbackContainers, coalesceSupports, mergeSameSelectorRules, pruneDeadPrivates, pruneDeadFunctions,
   hoistProperties, minifyAst, compactFnLocals, poolPrivateLocals, compactPrivates, startNamesAt, wrapInLayer, canonicalizeAtRules,
-  channelKeywordFirst,
+  channelKeywordFirst, stripRedundantAlpha,
 } from './build-passes.mjs';
 
 const req = createRequire(import.meta.url);
@@ -118,6 +118,7 @@ function finalStages(body, { link, recompact = true, outPrefix = '--gamut--', pi
   colocateShared(hopRoot);
   mergeSameSelectorRules(hopRoot);
   minifyAst(hopRoot);
+  stripRedundantAlpha(hopRoot);
   css = hopRoot.toString().replace(/\n\s*\n/g, '\n').trim();
   if (css === body || !recompact) return css;
   const finalMap = new Map();
@@ -147,12 +148,7 @@ export function shipFunctions(fnCss, { plain = false, hintMap = null, classProps
     // the class sheet's last pass too: it reorders sums, so without it a function rounds its sums in another order than
     // its class (cam16-fit's 4.9e-3 apart in Chrome)
     channelKeywordFirst(optRoot);
-    // Safe opaque /1 omission on absolute colors inside @function bodies only (smaller raw & br11 on fn.css).
-    optRoot.walkDecls((d) => {
-      if (d.value.includes('/1)')) {
-        d.value = d.value.replace(/\b(?:color|oklab|oklch|lab|lch|hsl|hwb)\((?!from\b)([^()]+)\/1\)/g, (m, inner) => m.slice(0, -3) + ')');
-      }
-    });
+    stripRedundantAlpha(optRoot);
     let bodyCss = optRoot.toString().replace(/\n\s*\n/g, '\n').trim();
     if (bodyFns?.size && hintMap) {
       bodyCss = bodyCss.replace(/(--gamut--[\w-]+)(?=\()/g, (m) => (bodyFns.has(m) && hintMap.has(m) ? `--gamut---_${hintMap.get(m)}` : m));

@@ -93,3 +93,35 @@ export const off = (s, w, t, rec2020) => {
     return NaN;
   }
 };
+
+// Same colors, markup and channel errors on SafariDriver and the three test engines.
+export function gradientFixture(N = 60) {
+  // At exactly 180 degrees, increasing and decreasing can disagree with
+  // shorter. An explicit zero chroma can still have a hue. A missing hue
+  // borrows the other endpoint before choosing the arc.
+  const pairs = gradientPairs(N).concat([
+    ['oklch(.5 .1 180)', 'oklch(.4 .1 0)', 'increasing'],
+    ['oklch(.5 .1 0)', 'oklch(.4 .1 180)', 'decreasing'],
+    ['oklch(.4 0 100)', '#f00', 'increasing'],
+    ['oklch(.4 .12 none)', '#f00', 'longer'],
+    ['oklch(.4 .12 none)', '#f00', 'decreasing'],
+    ['oklch(.5 .1 0)', 'oklch(.4 .1 0)', 'longer'],
+  ]);
+  const row = (style) => `<i style="display:block;height:2px;${style}"></i>`;
+  const html = (fn = false) => TARGETS.map((t) => `<div style="--gamut-target: ${t}">${pairs.map(([a, b, h]) => (fn
+    ? row(`background-image: linear-gradient(to right, --gamut-fit-gradient(${a}, ${b}, ${h}))`)
+    : row(`--gamut-gradient-from: ${a}; --gamut-gradient-to: ${b}; --gamut-gradient-hue: ${h}; background-image: linear-gradient(to right, var(--gamut-gradient-stops))`).replace('<i', '<i class="gamut-fit-gradient"'))).join('')}</div>`).join('');
+  const total = pairs.length * TARGETS.length * 9;
+  function check(images, rec2020) {
+    const bad = []; let worst = 0, good = 0;
+    images.forEach((img, i) => {
+      const t = TARGETS[Math.floor(i / pairs.length)], p = pairs[i % pairs.length], stops = colorsIn(img), w = want(p, t);
+      if (stops.length !== 9) return bad.push(`${t} ${p.join(' ')}: ${stops.length} stops in ${img.slice(0, 80)}`);
+      stops.forEach((s, k) => { const o = off(s, w[k], t, rec2020); worst = Math.max(worst, o || 0);
+        if (o <= 2) good++; else bad.push(`${t} ${p.join(' ')} stop ${k}: ${s}, want ${w[k].map((x) => (x * 255).toFixed(1)).join(' ')} (${o.toFixed(2)}/255)`); });
+    });
+    if (images.length * 9 !== total) bad.push(`Read ${images.length} gradients, expected ${total / 9}`);
+    return { bad, worst, good, total };
+  }
+  return { pairs, html, check };
+}

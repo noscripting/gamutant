@@ -10,15 +10,16 @@ export const GUARD = '(color: color(from red srgb-linear calc(mod(atan2(r, g) / 
 export const IF_SUPPORTS = '@supports (color: if(style(--a: b): red))';
 export const NOT_IF_SUPPORTS = '@supports not (color: if(style(--a: b): red))';
 
-// The Apple system font is available in WebKit (26.4 and 27.2), where Q3 (none-hue greying)
-// and scaled OKLab serialization still apply even after WebKit 27.2 shipped alpha() and if().
+// Safari 27.2 has alpha() but lacks the if() used by the WebKit hue repair.
+// It also clamps negative Rec. 2020 and ProPhoto channels during conversion.
 export const APPLE_SYSTEM_FONT = '(font: -apple-system-body)';
+export const WEBKIT_WITHOUT_IF = `${APPLE_SYSTEM_FONT} and (${NOT_IF_SUPPORTS.slice('@supports '.length)})`;
 
 // CSS Color 5 alpha() + non-WebKit — true in Chrome 159 and Firefox 162, false in WebKit 26.4/27.2
 
 export const ALPHA_SUPPORTS = `@supports (color: alpha(from red / 0.5)) and (not ${APPLE_SYSTEM_FONT})`;
 export const NOT_ALPHA_SUPPORTS = `@supports (not (color: alpha(from red / 0.5))) or ${APPLE_SYSTEM_FONT}`;
-export const NOT_NATIVE_ALPHA_SUPPORTS = '@supports not (color: alpha(from red / 0.5))';
+export const NOT_NATIVE_ALPHA_SUPPORTS = `@supports (not (color: alpha(from red / 0.5))) or (${WEBKIT_WITHOUT_IF})`;
 
 // Gecko/Firefox quirk isolation (-moz-orient: inline): isolates Firefox alpha rounding (Q4/Q77) and
 
