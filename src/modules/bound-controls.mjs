@@ -323,7 +323,7 @@ export function controlCall(part,got,decls,rules,reachable) {
 // Bind a fixed destination gamut on fit-screen. When fastInside is true,
 // preserve the built-in IF_SUPPORTS in-gamut shortcut with the fixed target;
 // when fastInside is false, strip the shortcut guard and search unconditionally.
-function fixedFit(m, { target, fastInside = true }) {
+function fixedFit(m, { target, fastInside = true }, extra = []) {
   m.delete(P + 'tgt');
   m.delete(P + 'cs0');
   if (!fastInside) {
@@ -339,19 +339,24 @@ function fixedFit(m, { target, fastInside = true }) {
   }
   // The full bundle shares its missing-hue repair with screen-edge. Once
   // split out, the repair can use fit-screen's existing seed binding, and
-  // the fixed-target sheet can factor the repeated clip expression.
+  // the fixed-target sheet can factor the repeated clip/hsc/hst expressions.
   const seed = m.get(P + 'cs2');
   const clip = target + ' clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)';
+  const hsc = 'calc(l/alpha/64) calc(a/alpha/alpha) calc(b/alpha/alpha)';
+  const hst = 'sign(.01998 - hypot(128*alpha*l - 1,(4*alpha - 2)*alpha*c))';
   const outRows = [...m].map(([p, v]) => {
     if (seed && p !== P + 'cs2') v = v.replaceAll(seed, value('cs2'));
     v = v.replaceAll(value('tgt'), target).replaceAll(value('cs0'), target);
     return [p, v];
   });
-  let clipHits = 0;
-  for (const [, v] of outRows) clipHits += v.split(clip).length - 1;
-  if (clipHits >= 4 && !m.has(P + 'cs4')) {
-    for (const row of outRows) row[1] = row[1].replaceAll(clip, value('cs4'));
-    outRows.unshift([P + 'cs4', clip]);
+  for (const [slug, expr, minHits] of [['cs4', clip, 2], ['cs3', hsc, 2], ['cs5', hst, 2]]) {
+    let hits = 0;
+    for (const [, v] of outRows) hits += v.split(expr).length - 1;
+    const refHits = extra.reduce((n, [, v]) => n + (v.split(value(slug)).length - 1), 0);
+    if ((hits >= minHits || refHits >= 1) && !m.has(P + slug)) {
+      for (const row of outRows) row[1] = row[1].replaceAll(expr, value(slug));
+      outRows.unshift([P + slug, expr]);
+    }
   }
   return outRows;
 }
@@ -454,25 +459,57 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       found.push(...entries(r));
       if (r.parent.name==='layer') layer ??= r.parent;
     } else if (part==='fit-screen' && r.parent.name==='supports' && (r.parent.params.trim()==='(-moz-orient:inline)' || r.parent.params.includes('font:-apple-system-body'))) {
+      const pStr = r.parent.params.trim();
       const fitSeed = baseMap.get(P + 'cs2');
+      const fitClip = o.target + ' clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)';
+      const fitHsc = 'calc(l/alpha/64) calc(a/alpha/alpha) calc(b/alpha/alpha)';
+      const fitHst = 'sign(.01998 - hypot(128*alpha*l - 1,(4*alpha - 2)*alpha*c))';
+      const isFfRule = pStr.includes('-moz-orient:inline') && pStr.includes('not (color:if(');
+      const isWkIfRule = pStr.includes('(color:if(style(--a:b):red))') && pStr.includes('font:-apple-system-body') && !pStr.includes('not (color:if(');
+      if (o.fastInside === false && isFfRule) {
+        r.walkDecls(d => {
+          let v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target).replaceAll(fitClip, value('cs4')).replaceAll(fitHsc, value('cs3')).replaceAll(fitHst, value('cs5'));
+          if (fitSeed) v = v.replaceAll(fitSeed, value('cs2'));
+          overrides.push([d.prop, v]);
+        });
+        remove.push(r);
+        return;
+      }
+      if (isWkIfRule && entries(r).some(([p]) => p === P + 'fm6')) {
+        if (o.fastInside === false || (o.target !== 'rec2020' && o.target !== 'prophoto-rgb')) {
+          remove.push(r);
+          return;
+        }
+        r.walkDecls(d => {
+          let v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+          const mWk = /^(var\(--gamut--[\w-]+\)\s+)if\(style\([^)]+\)\s+or\s+style\([^)]+\):([\s\S]+);else:[\s\S]+\)$/.exec(v);
+          if (mWk) v = `${mWk[1]}${mWk[2]}`;
+          d.value = v;
+        });
+        extra.push(...entries(r));
+        return;
+      }
       r.walkDecls(d => {
-        let v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+        let v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target).replaceAll(fitClip, value('cs4')).replaceAll(fitHsc, value('cs3')).replaceAll(fitHst, value('cs5'));
         if (fitSeed) v = v.replaceAll(fitSeed, value('cs2'));
         d.value = v;
       });
       extra.push(...entries(r));
       return;
     } else if (part==='fit-screen' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))') {
+      const fitClip = o.target + ' clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)';
+      const fitHsc = 'calc(l/alpha/64) calc(a/alpha/alpha) calc(b/alpha/alpha)';
       if (o.fastInside === false) {
-        r.walkDecls(d => {
-          const v = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
-          const mIf = /^(oklch\(from color-mix\(in oklch,var\(--gamut--v0\),)if\(style\(--gamut--v5:oklch\(0 0 0\)\):oklch\(from var\(--gamut--v3\) none none none\/l\);else:([\s\S]+)\)(\) l calc\(c\*alpha\) h\/1\))$/.exec(v);
-          if (mIf && !baseMap.has(d.prop)) overrides.push([d.prop, `${mIf[1]}${mIf[2]}${mIf[3]}`]);
-        });
         remove.push(r);
       } else {
         r.walkDecls(d => {
-          d.value = d.value.replaceAll(value('tgt'), o.target).replaceAll(value('cs0'), o.target);
+          if (d.prop === P + 'fm1') { d.remove(); return; }
+          d.value = d.value
+            .replaceAll(value('tgt'), o.target)
+            .replaceAll(value('cs0'), o.target)
+            .replaceAll(value('fm1'), value('cs4'))
+            .replaceAll(fitClip, value('cs4'))
+            .replaceAll(fitHsc, value('cs3'));
         });
         extra.push(...entries(r));
       }
@@ -611,7 +648,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   }
   let rows;
   if (part==='fit-screen') {
-    rows=fixedFit(new Map(decls),o);
+    rows=fixedFit(new Map(decls),o,extra);
   } else if (contrast.includes(part)) rows=normal(part,decls);
   else if (pressPart) rows=press(decls,o,patch);
   else rows=view(part,decls,o);

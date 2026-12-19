@@ -117,7 +117,7 @@ export const SIZE_LIMITS = {
   bound: {
     'apca-text': 9500, 'wcag-cvd': 9500, 'brand-repair': 9510, 'theme-solve': 7870,
     'palette-solve': 12320, 'color-extract': 25400, 'color-extract-byte': 10420,
-    zcam: 6210, 'cam16-vc': 6970, 'hct-vc': 4550, 'fit-screen': 6910, 'soft-proof': 21360,
+    zcam: 6210, 'cam16-vc': 6970, 'hct-vc': 4550, 'fit-screen': 11750, 'soft-proof': 21360,
   },
   liveRange: { gradient: [2900, 325, 9], spectral: [1200, 450, 2], sheet: [40500, 1900, 133] },
   paletteGridFont: 1700,

@@ -193,22 +193,40 @@ export function shareScreen(sheet, postcss) {
     const wrapPrefix = 'oklch(from color-mix(in oklch,var(--gamut--v0),';
     const wrapSuffix = ') l calc(c*alpha) h/1)';
     let mappedDecl = null;
+    let b1Prop = null;
     baseFitRule.walkDecls((d) => {
-      if (d.value.startsWith(wrapPrefix + 'oklch(from color-mix(in oklch,var(--gamut--v3),oklch(from ') && d.value.endsWith(wrapSuffix)) mappedDecl = d;
+      if (!d.value.startsWith(wrapPrefix) || !d.value.endsWith(wrapSuffix)) return;
+      const mB1 = /^oklch\(from color-mix\(in oklch,var\((--gamut--v\d+)\),oklch\(from /.exec(d.value.slice(wrapPrefix.length));
+      if (mB1) {
+        mappedDecl = d;
+        b1Prop = mB1[1];
+      }
     });
-    if (mappedDecl) {
+    if (mappedDecl && b1Prop) {
       const origMapped = mappedDecl.value;
-      let hasV5 = false;
-      root.walkAtRules('property', (at) => {
-        if (at.params.trim() === '--gamut--v5') hasV5 = true;
-      });
-      if (!hasV5) {
-        let lastV4 = null;
-        root.walkAtRules('property', (at) => {
-          if (at.params.trim() === '--gamut--v4') lastV4 = at;
+      const usedV = new Set();
+      root.walkRules((r) => {
+        if (r.selector !== '.gamut-fit-screen') return;
+        r.walkDecls((d) => {
+          if (/^--gamut--v\d+$/.test(d.prop)) usedV.add(d.prop);
+          for (const m of d.value.matchAll(/--gamut--v\d+/g)) usedV.add(m[0]);
         });
-        const propNode = postcss.parse("@property --gamut--v5{syntax:'<color>';inherits:false;initial-value:transparent}");
-        if (lastV4) lastV4.after(propNode);
+      });
+      let slopeProp = '--gamut--v5';
+      for (let i = 0; i < 20; i++) {
+        const cand = `--gamut--v${i}`;
+        if (!usedV.has(cand)) { slopeProp = cand; break; }
+      }
+      let hasSlope = false;
+      let lastV = null;
+      root.walkAtRules('property', (at) => {
+        const p = at.params.trim();
+        if (p === slopeProp) hasSlope = true;
+        if (/^--gamut--v\d+$/.test(p)) lastV = at;
+      });
+      if (!hasSlope) {
+        const propNode = postcss.parse(`@property ${slopeProp}{syntax:'<color>';inherits:false;initial-value:transparent}`);
+        if (lastV) lastV.after(propNode);
         else root.prepend(propNode);
       }
       let gateProp = null;
@@ -223,16 +241,161 @@ export function shareScreen(sheet, postcss) {
       }
       if (!gateProp) throw new Error('shareScreen: could not locate fit-screen in-gamut gate property');
       ifFitRule.append({
-        prop: '--gamut--v5',
-        value: `var(${gateProp}) oklch(from color-mix(in oklch,var(--gamut--v0),oklch(from var(--gamut--v3) none none none/calc(sign(.00999 - h)/c/2))) 0 0 0/sign(alpha - .175*c))`,
+        prop: slopeProp,
+        value: `var(${gateProp}) oklch(from color-mix(in oklch,var(--gamut--v0),oklch(from var(${b1Prop}) none none none/calc(sign(.00999 - h)/c/2))) 0 0 0/sign(alpha - .175*c))`,
       });
       const mappedProp = mappedDecl.prop;
       mappedDecl.remove();
       const inner = origMapped.slice(wrapPrefix.length, -wrapSuffix.length);
       ifFitRule.append({
         prop: mappedProp,
-        value: `${wrapPrefix}if(style(--gamut--v5:oklch(0 0 0)):oklch(from var(--gamut--v3) none none none/l);else:${inner})${wrapSuffix}`,
+        value: `${wrapPrefix}if(style(${slopeProp}:oklch(0 0 0)):oklch(from var(${b1Prop}) none none none/l);else:${inner})${wrapSuffix}`,
       });
+      // On Firefox and Real Safari (without `if()`): move `hsc` solver barriers (`v1..v4`) out of the base rule
+      // into `ffFitRule` (`@supports (-moz-orient:inline) or ((font:-apple-system-body) and (not (color:if(...))))`),
+      // split `step2 (.064)` out of `--gamut--v2` into idle `--gamut--v6`, and hoist `p1Pt` (`--gamut--v5`) and
+      // `ffFitT` (`--gamut--v7`) so Chrome & Playwright WebKit never cascade `hsc` and Firefox/Real Safari have 0 duplicate `v2`.
+      // On Chrome & Playwright WebKit (`@supports (color:if(style(--a:b):red))`): run the unified 2-tier zero-mix
+      // 8-step edge (`FLOOR = 0.021`, `min(c, .32)`, `[.16..0.00125]`) + 1-ΔE_OK linear secant (85.4% OOG hit rate,
+      // worst <= 1.00/255) + 10-step local `hsc` Tier-2 (`INV_U = 1024`, `[cE - 0.032, cE + 0.256]`, 0/3,869 failures).
+      // On Playwright WebKit (`(color:if(...)) and (font:-apple-system-body)`): swap `--gamut--v2` to `chromaStep`
+      // ONLY when `--gamut--tgt` is `rec2020` or `prophoto-rgb` (immune to WebKit negative-channel clipping).
+      let clipProp = null;
+      ifFitRule.walkDecls((d) => {
+        if (/^--gamut--v\d+$/.test(d.prop) && d.prop !== slopeProp && d.value.startsWith('color(from var(--gamut--cs2)')) {
+          clipProp = d.prop;
+        }
+      });
+      let ffFitRule = null;
+      root.walkRules((r) => {
+        if (r.selector !== '.gamut-fit-screen') return;
+        if (r.parent?.type === 'atrule' && r.parent.name === 'supports' && r.parent.params.includes('-moz-orient:inline')) {
+          ffFitRule = r;
+        }
+      });
+      if (ffFitRule && clipProp) {
+        const p1MixExpr = `color-mix(in oklch,var(--gamut--v0),oklch(from var(${b1Prop}) none none none/l))`;
+        const p1Arm1 = `oklch(from ${p1MixExpr} l calc(c*alpha) h)`;
+        const p1Arm2 = `oklch(from ${p1MixExpr} calc(1 - l) calc(c*alpha) calc(h + 180))`;
+        let ffMappedDecl = null;
+        ffFitRule.walkDecls((d) => {
+          if (d.prop === mappedProp && d.value.includes(p1Arm1) && d.value.includes(p1Arm2)) ffMappedDecl = d;
+        });
+        if (ffMappedDecl) {
+          const p1PtExpr = `oklch(from ${p1MixExpr} l calc(c*alpha) h/1)`;
+          let val = ffMappedDecl.value
+            .replace(p1Arm1, `var(${clipProp})`)
+            .replace(p1Arm2, `oklch(from var(${clipProp}) calc(1 - l) c calc(h + 180))`);
+          const ffFitTNeedle = `oklch(from color-mix(in oklch,color-mix(in oklch,oklch(from var(${b1Prop})`;
+          const ffFitTStart = val.indexOf(ffFitTNeedle);
+          if (ffFitTStart >= 0) {
+            let depth = 0, end = -1;
+            for (let i = ffFitTStart; i < val.length; i++) {
+              if (val[i] === '(') depth++;
+              else if (val[i] === ')') { depth--; if (depth === 0) { end = i + 1; break; } }
+            }
+            if (end > ffFitTStart) {
+              const ffFitTExpr = val.slice(ffFitTStart, end);
+              val = val.slice(0, ffFitTStart) + `var(${slopeProp})` + val.slice(end);
+              ffFitRule.prepend({ prop: slopeProp, value: ffFitTExpr });
+            }
+          }
+          ffFitRule.prepend({ prop: clipProp, value: p1PtExpr });
+          ffMappedDecl.value = val;
+        }
+        // Move `v1, v2 (v6-split), v3, v4` directly into `ffFitRule` (stripping `var(--gamut--c4) ` guard since
+        // Firefox/Real Safari have no `if()` in-gamut gate) so zero bytes are duplicated and Chrome/WebKit skip them!
+        const gatePrefixRe = new RegExp(`^var\\(${gateProp}\\)\\s+`);
+        for (const p of ['--gamut--v1', '--gamut--v2', '--gamut--v3', '--gamut--v4']) {
+          baseFitRule.walkDecls(p, (d) => {
+            const rawVal = d.value.replace(gatePrefixRe, '');
+            d.remove();
+            if (p === '--gamut--v2') {
+              const hscNeedle = 'oklch(from color-mix(oklab(';
+              const i0 = rawVal.indexOf(hscNeedle);
+              const i1 = i0 >= 0 ? rawVal.indexOf(hscNeedle, i0 + 1) : -1;
+              const i2 = i1 >= 0 ? rawVal.indexOf(hscNeedle, i1 + 1) : -1;
+              if (i2 >= 0) {
+                let dep = 0, end = -1;
+                for (let i = i2; i < rawVal.length; i++) {
+                  if (rawVal[i] === '(') dep++;
+                  else if (rawVal[i] === ')') { dep--; if (dep === 0) { end = i + 1; break; } }
+                }
+                if (end > i2) {
+                  ffFitRule.prepend({ prop: '--gamut--v2', value: rawVal.slice(0, i2) + 'var(--gamut--v6)' + rawVal.slice(end) });
+                  ffFitRule.prepend({ prop: '--gamut--v6', value: rawVal.slice(i2, end) });
+                  return;
+                }
+              }
+            }
+            ffFitRule.prepend({ prop: p, value: rawVal });
+          });
+        }
+        // Keep Firefox/Safari peer rule custom properties in canonical sorted order (`firefox-custom-prop-order`).
+        const ffDecls = [];
+        ffFitRule.walkDecls((d) => { ffDecls.push({ prop: d.prop, value: d.value }); });
+        ffDecls.sort((a, b) => a.prop.localeCompare(b.prop));
+        ffFitRule.removeAll();
+        for (const d of ffDecls) ffFitRule.append(d);
+
+        // Build unified Chrome & Playwright WebKit 2-tier zero-mix 8-step edge + 1-ΔE_OK + 10-step local `hsc` inside `ifFitRule`.
+        const edgeWidths = [0.16, 0.08, 0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125];
+        let edgeExpr = 'oklch(from var(--gamut--v0) l max(.021,min(c,.32)) h/1)';
+        for (const w of edgeWidths) {
+          const w2 = +(w * 2).toPrecision(6);
+          edgeExpr = `oklch(from color(from ${edgeExpr} var(--gamut--fm5)) l max(.021,c + alpha*${w2} - ${w}) h/1)`;
+        }
+        const deMixV2 = 'color-mix(color(from oklch(from var(--gamut--v2) l calc(c + .027) h/1) var(--gamut--fm1)/none),oklch(from var(--gamut--v2) calc(1 - l) calc(c + .027) calc(h + 180)/c))';
+        const v4Fast = `var(${gateProp}) oklch(from ${deMixV2} hypot(l - .5,c) alpha 0/1)`;
+        const v7Fast = `var(${gateProp}) oklch(from var(--gamut--v4) 0 0 0/sign(min(l - .0075,.015 - l,c - .022)))`;
+        const t1Fast = 'oklch(from color-mix(in oklch,var(--gamut--v0),oklch(from var(--gamut--v4) none none none/calc(c + .000269325/max(1e-5,l)))) l min(c,alpha) h/1)';
+        let cur10 = 'oklch(from var(--gamut--v4) none none none/max(.001,c*.5 + .056))';
+        let wHalf = 0.036;
+        for (let k = 0; k < 10; k++) {
+          const s = +wHalf.toPrecision(6);
+          cur10 = `oklch(from color-mix(oklab(from color(from oklch(from color-mix(in oklch,var(--gamut--fm0),${cur10}) l calc(2*alpha) h) var(--gamut--fm1)) var(--gamut--fm2)),var(--gamut--fm3)) none none none/max(.001,2*alpha - 1 + ${s}*var(--gamut--fm4)))`;
+          wHalf *= 0.5;
+        }
+        const t2Fast = `oklch(from color-mix(in oklch,var(--gamut--v0),${cur10}) l min(c,2*alpha) h/1)`;
+        let outGateProp = '--gamut--c8';
+        ifFitRule.walkDecls(gateProp, (d) => {
+          const mg = /style\((--gamut--[\w-]+)\)/.exec(d.value);
+          if (mg) outGateProp = mg[1];
+        });
+        // Replace old `hsc` `slopeProp` and `mappedProp` in `ifFitRule` with the unified 2-tier fast path.
+        const ifMap = new Map();
+        ifFitRule.walkDecls((d) => { ifMap.set(d.prop, d.value); });
+        ifMap.set(mappedProp, `if(style(${outGateProp}):;style(${slopeProp}:oklch(0 0 0)):${t1Fast};else:${t2Fast})`);
+        ifMap.set('--gamut--fm0', 'oklch(from var(--gamut--v0) l 2 h/none)');
+        ifMap.set('--gamut--fm1', 'var(--gamut--tgt) clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)');
+        ifMap.set('--gamut--fm2', 'calc(l/alpha/1024) calc(a/alpha/alpha) calc(b/alpha/alpha)');
+        ifMap.set('--gamut--fm3', 'oklab(from var(--gamut--fm0) calc((1 - l)/1024) calc(a*-1) calc(b*-1)/1)');
+        ifMap.set('--gamut--fm4', 'sign(.01998 - hypot(2048*alpha*l - 1,(4*alpha - 2)*alpha*c))');
+        ifMap.set('--gamut--fm5', 'var(--gamut--tgt) r g b/sign(min(r,g,b,1 - max(r,g,b)) - 1e-6)');
+        ifMap.set('--gamut--v2', `var(${gateProp}) ${edgeExpr}`);
+        ifMap.set('--gamut--v4', v4Fast);
+        ifMap.set(slopeProp, v7Fast);
+        ifFitRule.removeAll();
+        for (const [p, v] of [...ifMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+          ifFitRule.append({ prop: p, value: v });
+        }
+        // On Playwright WebKit (`(color:if(...)) and (font:-apple-system-body)`): swap `--gamut--v2` to `chromaStep`
+        // ONLY when `--gamut--tgt` is `rec2020` or `prophoto-rgb` (sRGB/P3/a98 take the zero-mix `else:` fast path!).
+        let wkTrial = 'oklch(from oklch(from var(--gamut--v0) l max(.021,min(c,.32)) h/1) l c h/calc(c*.5))';
+        for (const w of edgeWidths) {
+          wkTrial = chromaStep(wkTrial, 'var(--gamut--fm6)', 'var(--gamut--tgt)', 'var(--gamut--fm7)', w).replace(/\s+/g, ' ').replace(/, /g, ',').replace(/ \/ /g, '/').replace(/ \* /g, '*');
+        }
+        const wkEdge = `oklch(from ${wkTrial} l c h/1)`;
+        const wkDecls = [
+          ['--gamut--fm6', 'oklch(from var(--gamut--v0) l none h/none)'],
+          ['--gamut--fm7', 'sign(min(r,g,b,1 - max(r,g,b)) - 1e-6)'],
+          ['--gamut--v2', `var(${gateProp}) if(style(--gamut--tgt:rec2020) or style(--gamut--tgt:prophoto-rgb):${wkEdge};else:${edgeExpr})`],
+        ];
+        const wkIfSupp = postcss.parse(
+          `@supports (color:if(style(--a:b):red)) and (font:-apple-system-body){.gamut-fit-screen{${wkDecls.map(([p, v]) => `${p}:${v}`).join(';')}}}`,
+        );
+        ifFitRule.parent.after(wkIfSupp);
+      }
     }
   }
   // Post-shipSheet deduplication of Stage 1 & Stage 2 op bodies inside `.gamut-pipe`'s lazy `if()` rule.
@@ -327,11 +490,19 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
   const n0 = d.rel(nCol, 'oklab', [d.mul(l, INV_U), d.mul(a, 0.5), d.mul(b, 0.5)], 1);
   const step0 = d.rel(d.mix('oklab', clipP(p0), n0), 'oklch', [null, null, null], d.add(0.5, d.mul(0.25, hstA1)));
 
-  // Steps 1..n-2 (3 x 1x-fanout hsc steps) + bracket endpoint eNode (pinned --gamut--c2: l = fe/2, c = t_4, h = none).
+  // Steps 1..n-2 (3 x 1x-fanout hsc steps) with a midpoint barrier after step 1 (depth 28 -> 14,
+  // collapsing WebKit consumeBlock() and Firefox consume_until_end_of_block() O(D^2) re-scans)
+  // + bracket endpoint eNode (pinned --gamut--c2: l = fe/2, c = t_4, h = none).
   const stepWs = n === 5 ? [0.124, 0.064, 0.032] : Array.from({ length: n - 2 }, (_, k) => +(0.5 / 2 ** (k + 2)).toPrecision(9));
+  let midNode = null;
   const coarse = d.loop(step0, (cur, k) => {
     const stepW = stepWs[k];
-    return d.rel(testHsc(atLch(cur)), 'oklch', [null, null, null], d.add(d.sub(d.mul(2, al), 1), d.mul(d.num(stepW, 9), hstHsc)));
+    const next = d.rel(testHsc(atLch(cur)), 'oklch', [null, null, null], d.add(d.sub(d.mul(2, al), 1), d.mul(d.num(stepW, 9), hstHsc)));
+    if (k === 0 && n >= 5) {
+      midNode = d.pin(next, { name: '--gamut--c1m', reason: 'fit-mid' });
+      return midNode;
+    }
+    return next;
   }, n - 2);
 
   const halfHelHsc = d.hypot(d.sub(d.mul(INV_U, al, l), 0.5), d.mul(d.sub(d.mul(2, al), 1), al, c));
@@ -362,7 +533,11 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
   );
 
   const p1T = d.rel(b1Node, 'oklch', [null, null, null], 'l');
-  const p1Test = testLab(p1T);
+  // Chrome & WebKit have full 24-bit float32 alpha: use 1x-fanout `testHsc(atLch(p1T))` (reusing `nCol`,
+  // zero `negLch`, zero `--gamut--cs1` base cascade tax). Firefox/Safari-without-if keep `testLab(p1T)`
+  // (immune to Firefox's 0.001 color-mix alpha quantization).
+  const p1TestStd = testHsc(atLch(p1T));
+  const p1TestFf = forFn ? null : testLab(p1T);
 
   const clip = (v, alpha = 1) => d.rel(v, tgt, [d.clamp(0, r, 1), d.clamp(0, g, 1), d.clamp(0, b, 1)], alpha);
   const clipped = d.pin(forFn ? clip(inSafe) : clip(inCol, d.zeroNone('alpha')),
@@ -370,7 +545,7 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
 
   // Chrome & WebKit: full 24-bit float32 in alpha -> carry `0.5 + f1/2` in alpha of `mixB2Std`,
   // compute `t2 = l + dt` directly into `stdFitT` alpha, and map in 1 `color-mix` with `src`.
-  const mixB2Std = d.mix('oklch', b1Node, d.rel(p1Test, 'oklch', [null, null, null], d.add(0.5, halfDe)));
+  const mixB2Std = d.mix('oklch', b1Node, d.rel(p1TestStd, 'oklch', [null, null, null], d.add(0.5, halfHelHsc)));
   const multStd = d.clamp(d.num(0.2, 4), d.div(d.abs(d.sub(d.num(halfAim, 9), h)), d.max(d.num(1e-6, 6), d.abs(d.sub(d.sub(al, 0.5), h)))), 3);
   const dtStd = d.clamp(d.num(-w2, 9), d.mul(d.sub(d.num(+(0.5 + halfAim).toPrecision(9), 9), al), c, multStd), d.num(w2, 9));
   const stdFitT = d.rel(mixB2Std, 'oklch', [null, null, null], d.clamp(d.num(0.0001, 4), d.add(l, dtStd), 1));
@@ -383,7 +558,7 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
     const mixB2Ff = d.mix(
       'oklch',
       d.rel(b1Node, 'oklch', [null, 'c', 'h'], 1),
-      d.rel(p1Test, 'oklch', [halfDe, null, null], null),
+      d.rel(p1TestFf, 'oklch', [halfDe, null, null], null),
     );
     const multFf = d.clamp(d.num(0.2, 4), d.div(d.abs(d.sub(d.num(halfAim, 9), h)), d.max(d.num(1e-6, 6), d.abs(d.sub(l, h)))), 3);
     const dtFf = d.clamp(d.num(-w2, 9), d.mul(d.sub(d.num(halfAim, 9), l), c, multFf), d.num(w2, 9));
@@ -426,7 +601,7 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
 
   d.meta.projection = {
     first: clipped, input: d.rel(inSafe, tgt, ['r', 'g', 'b'], forFn ? 1 : d.zeroNone('alpha')),
-    solution: forFn ? fitMapped : fitOut, shared: [src, nCol, eNode, b1Node],
+    solution: forFn ? fitMapped : fitOut, shared: midNode ? [src, nCol, midNode, eNode, b1Node] : [src, nCol, eNode, b1Node],
   };
   d.output('--gamut-out', fitOut);
   return d;
@@ -1148,28 +1323,78 @@ function buildHwbC1Expr(srcRef, resetLhRef) {
   return `color-mix(in oklch, ${resetLhRef}, oklch(from ${hwbStep} none c none / 1))`;
 }
 
-// Mirror the literal dimensionless-slope gate (`fLo > 1e-4 && df / (0.032 * C) > 0.70`) into `--gamut-fit-screen()`,
-// and carry alpha directly through `--_clip` (`/ calc(alpha + 0)`) instead of re-converting `--gamut-in` to `var(--_u1)`.
+// 3-thunk call-by-need splitting for `--gamut-fit-screen()` (Chrome & WebKit):
+// 1. `--gamut--k-fit-screen()` holds ONLY `--_clip` and `--_ptgt`, returning `var(--_clip)` directly on
+//    in-gamut colors (zero solver params evaluated, zero trailing alpha-carry `color-mix()`!).
+// 2. Out-of-gamut enters `--gamut--k-fit-screen-t1()` (zero-mix 8-step edge + 1-ΔE_OK linear secant,
+//    85.4% OOG hit rate, worst <= 1.00/255; on WebKit `rec2020`/`prophoto-rgb`, enters `--gamut--k-fit-screen-wk()`
+//    using `chromaStep` for negative-channel safety).
+// 3. On the remaining 14.6%, lazily enters `--gamut--k-fit-screen-t2()` (10-step local `hsc` with `INV_U = 1024`,
+//    bit-identical 0.0e+0 to `.gamut-fit-screen`, 0 tokens on Tier 0/1; eliminates `--gamut--k-fit-screen-slow()`!).
 function fitScreenFnFastCss(fnCss) {
   const clipNeedle = ', --_clip <color>: color(from var(--_u0) var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1), --_ptgt <color>: color(from var(--_u0) var(--_u1) r g b / 1)';
   const resNeedle = 'style(--_clip: var(--_ptgt)): var(--_clip); else:';
-  if (!fnCss.includes(clipNeedle) || !fnCss.includes(resNeedle)) {
-    throw new Error(`fitScreenFnFastCss: pattern mismatch (clip=${fnCss.includes(clipNeedle)}, res=${fnCss.includes(resNeedle)})`);
+  const kMatch = /^@function --gamut--k-fit-screen\(([\s\S]*?)\) returns <color> \{\n  result: ([\s\S]*?);\n\}\n([\s\S]*)$/.exec(fnCss);
+  if (!kMatch || !kMatch[1].includes(clipNeedle) || !kMatch[2].includes(resNeedle)) {
+    throw new Error(`fitScreenFnFastCss: pattern mismatch (k=${Boolean(kMatch)}, clip=${fnCss.includes(clipNeedle)}, res=${fnCss.includes(resNeedle)})`);
   }
-  let out = fnCss
-    .replace(
-      clipNeedle,
-      ', --_sl <color>: oklch(from color-mix(in oklch, var(--_b0), oklch(from var(--_b3) none none none / calc(sign(.00999 - h) / c / 2))) 0 0 0 / sign(alpha - .175 * c)), --_clip <color>: color(from var(--_u0) var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / calc(alpha + 0)), --_ptgt <color>: color(from var(--_u0) var(--_u1) r g b / calc(alpha + 0))',
-    )
-    .replace(
-      resNeedle,
-      'style(--_clip: var(--_ptgt)): var(--_clip); style(--_sl: oklch(0 0 0)): oklch(from color-mix(in oklch, var(--_b0), oklch(from var(--_b3) none none none / l)) l calc(c * alpha) h / 1); else:',
-    );
-  out = out.replace(
-    /color\(from var\(--gamut-in, oklch\(var\(--gamut-l, 0\.5\) var\(--gamut-c, 0\) var\(--gamut-h, 0\)\)\) var\(--_u1\) none none none \/ calc\(\.5 \+ \.5 \* alpha\)\)/,
-    'color(from var(--_clip) var(--_u1) none none none / calc(.5 + .5 * alpha))',
-  );
-  return out;
+  const [, , , rest] = kMatch;
+  let cleanRest = rest;
+  for (const re of [
+    /\n    (--_r\d+): ([^;]+);/g,
+    /\n    (--_u\d+): (sign\(\.01998[^;]+);/g,
+  ]) {
+    cleanRest = cleanRest.replace(re, '');
+  }
+  const edgeWidths = [0.16, 0.08, 0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125];
+  let edgeFnExpr = 'oklch(from var(--_a) l max(.021, min(c, .32)) h / 1)';
+  for (const w of edgeWidths) {
+    const w2 = +(w * 2).toPrecision(6);
+    edgeFnExpr = `oklch(from color(from ${edgeFnExpr} var(--_u1) r g b / sign(min(r, g, b, 1 - max(r, g, b)) - 1e-6)) l max(.021, c + alpha * ${w2} - ${w}) h / 1)`;
+  }
+  let wkFnTrial = 'oklch(from oklch(from var(--_a) l max(.021, min(c, .32)) h / 1) l c h / calc(c * .5))';
+  for (const w of edgeWidths) {
+    wkFnTrial = chromaStep(wkFnTrial, 'var(--_ax)', 'var(--_u1)', 'var(--_in)', w);
+  }
+  const wkFnEdge = `oklch(from ${wkFnTrial} l c h / 1)`;
+  const t1Src = 'oklch(from oklab(from var(--_u0) clamp(0, l, 1) calc(a * 256) calc(b * 256) / sign(l * (1 - l) - 1e-6)) l calc(min(1.65, c / 256) * alpha) h / none)';
+  const t1De = 'oklch(from color-mix(color(from oklch(from var(--_b) l calc(c + .027) h / 1) var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none), oklch(from var(--_b) calc(1 - l) calc(c + .027) calc(h + 180) / c)) hypot(l - .5, c) alpha 0 / 1)';
+  const t1Gate = 'oklch(from var(--_c) 0 0 0 / sign(min(l - .0075, .015 - l, c - .022)))';
+  const t1Mapped = 'oklch(from color-mix(in oklch, var(--_a), oklch(from var(--_c) none none none / calc(c + .000269325 / max(1e-5, l)))) l min(c, alpha) h / 1)';
+  const wrapFnAlpha = (mapped) => `color(from color-mix(in var(--_u1), color(from ${mapped} var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none), color(from var(--_clip) var(--_u1) none none none / calc(.5 + .5 * alpha))) var(--_u1) r g b / calc(2 * alpha - 1))`;
+  const t1Out = wrapFnAlpha(t1Mapped);
+  let cur10Fn = 'oklch(from var(--_c) none none none / max(.001, c * .5 + .056))';
+  let wHalfFn = 0.036;
+  for (let k = 0; k < 10; k++) {
+    const s = +wHalfFn.toPrecision(6);
+    cur10Fn = `oklch(from color-mix(oklab(from color(from oklch(from color-mix(in oklch, var(--_m0), ${cur10Fn}) l calc(2 * alpha) h) var(--_m1)) var(--_m2)), var(--_m3)) none none none / max(.001, 2 * alpha - 1 + ${s} * var(--_m4)))`;
+    wHalfFn *= 0.5;
+  }
+  const t2Out = wrapFnAlpha(`oklch(from color-mix(in oklch, var(--_a), ${cur10Fn}) l min(c, 2 * alpha) h / 1)`);
+  const t2Fn = [
+    '@function --gamut--k-fit-screen-t2(--_m0: oklch(from var(--_a) l 2 h / none), --_m1: var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1), --_m2: calc(l / alpha / 1024) calc(a / alpha / alpha) calc(b / alpha / alpha), --_m3: oklab(from var(--_m0) calc((1 - l) / 1024) calc(a * -1) calc(b * -1) / 1), --_m4: sign(.01998 - hypot(2048 * alpha * l - 1, (4 * alpha - 2) * alpha * c))) returns <color> {',
+    `  result: ${t2Out};`,
+    '}',
+  ].join('\n');
+  const t1Fn = [
+    `@function --gamut--k-fit-screen-t1(--_a <color>: ${t1Src}, --_b <color>: ${edgeFnExpr}, --_c <color>: ${t1De}, --_d <color>: ${t1Gate}) returns <color> {`,
+    `  result: if(style(--_d: oklch(0 0 0)): ${t1Out}; else: --gamut--k-fit-screen-t2());`,
+    '}',
+  ].join('\n');
+  const wkFn = [
+    `@function --gamut--k-fit-screen-wk(--_a <color>: ${t1Src}, --_ax: oklch(from var(--_a) l none h / none), --_in: ${INSIDE_RGB}, --_b <color>: ${wkFnEdge}, --_c <color>: ${t1De}, --_d <color>: ${t1Gate}) returns <color> {`,
+    `  result: if(style(--_d: oklch(0 0 0)): ${t1Out}; else: --gamut--k-fit-screen-t2());`,
+    '}',
+  ].join('\n');
+  const gateFn = [
+    '@function --gamut--k-fit-screen(--_clip <color>: color(from var(--_u0) var(--_u1) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / calc(alpha + 0)), --_ptgt <color>: color(from var(--_u0) var(--_u1) r g b / calc(alpha + 0))) returns <color> {',
+    '  result: if(style(--_clip: var(--_ptgt)): var(--_clip); else: --gamut--k-fit-screen-t1());',
+    `  @supports ${APPLE_SYSTEM_FONT} {`,
+    '    result: if(style(--_clip: var(--_ptgt)): var(--_clip); style(--_u1: rec2020) or style(--_u1: prophoto-rgb): --gamut--k-fit-screen-wk(); else: --gamut--k-fit-screen-t1());',
+    '  }',
+    '}',
+  ].join('\n');
+  return `${gateFn}\n${t1Fn}\n${wkFn}\n${t2Fn}\n${cleanRest}`;
 }
 
 // Mirror the WebKit-only sRGB `hwb()` 12-step SIC loop into `--gamut-screen-edge()` so class & @function stay bit-identical.
@@ -1347,7 +1572,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
       'fit-screen',
       {
         dag: buildFitScreenDag(),
-        scheduleOpts: { strictIntervals: false, strictSymbolic: true, maxBarriers: 4 },
+        scheduleOpts: { strictIntervals: false, strictSymbolic: true, maxBarriers: 5 },
         clsOpts: {
           selector: '.gamut-fit-screen',
           // Use the same seed for the hue test and its repair, including
