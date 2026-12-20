@@ -189,7 +189,7 @@ function obs4Luminances(d, srcRef, sevRef, { apca = true, soft = false, pin = fa
   const obsNodes = OBSERVERS.map((m, i) => {
     const o = m ? machadoObserver(d, srcRef, m, sevRef, { clamp: true, alpha: 1, wideCtx, srgbSrc }) : srcRef;
     const enc = apca
-      ? d.rel(o, 'srgb', RGB.map((c) => d.clamp(0, d.sub(d.mul(1055, d.ch(c)), d.num(0.055, 4)), d.num(1054.945, 7))), 1)
+      ? d.rel(o, 'srgb', RGB.map((c) => d.max(0, d.sub(d.mul(1055, d.ch(c)), d.num(0.055, 4)))), 1)
       : o;
     return d.rel(enc, sp, masks[i], 1);
   });
@@ -284,7 +284,7 @@ function apcaPoleWithKeep(d, ys, q, want) {
 // dark pole, 0.325 under a light one (exact in the three decimals Firefox keeps), and everything else the side decides is
 // a line through those two.
 const halfPowerOf = (d, pole) => d.add(d.num(0.28, 3), d.mul(d.num(0.045, 4), pole));
-function apcaAimFromPole(d, srcWithHalfPower, q, lanes = 3) {
+function apcaAimFromPole(d, srcWithHalfPower, q, lanes = 3, { fuseLimCh = false } = {}) {
   const sp = 'srgb-linear';
   // A threshold may reference relative-color channels. Evaluate it on the
   // powered background, whose alpha is half the background exponent.
@@ -296,6 +296,17 @@ function apcaAimFromPole(d, srcWithHalfPower, q, lanes = 3) {
   const exponent = d.sub(d.num(2.635466667, 8), d.mul(d.num(3.146666667, 8), 'alpha'));
   const aimed = d.rel(powered, sp, active(c => d.pow(d.max(0, d.add(d.ch(c), d.mul(direction, q))), exponent)),
     d.add(0.75, d.mul(0.25, direction)));
+  if (fuseLimCh) {
+    // At pole=0 (alpha=0.5), 2*alpha-1=0 so only apcaLinRaw runs; at pole=1 (alpha=1), aimed >= 0.036 > 0.022 so apcaLinRaw(c) === c.
+    const fused = (c) => d.add(
+      apcaLinRaw(d, d.ch(c)),
+      d.mul(
+        d.sub(d.mul(2, 'alpha'), 1),
+        d.sub(1, d.add(d.mul(d.num(1.88, 4), d.ch(c)), d.mul(d.num(0.12, 3), d.sqrt(d.max(0, d.ch(c)))))),
+      ),
+    );
+    return d.rel(aimed, sp, active(fused), 1);
+  }
   return d.rel(aimed, sp, active(c => apcaLinRaw(d, d.ch(c))), 'alpha');
 }
 
@@ -770,16 +781,8 @@ function makeApcaTextEntry({ wide = true } = {}) {
 
   const pole = apcaPoleWithKeep(d, ys, q, lcIn);
   const pd = d.rel(pole, sp, [null, null, null], halfPowerOf(d, 'r'));
-  const limCh = (c) => d.add(
-    d.ch(c),
-    d.mul(
-      d.sub(d.mul(2, 'alpha'), 1),
-      d.sub(1, d.add(d.mul(d.num(1.88, 4), d.ch(c)), d.mul(d.num(0.12, 3), d.sqrt(d.max(0, d.ch(c)))))),
-    ),
-  );
   const limits = ys.map((v, i) => {
-    const raw = apcaAimFromPole(d, d.mix(sp, d.rel(v, sp, RGB, null), pd), q, i === 1 ? 1 : 3);
-    const lim = i === 1 ? d.rel(raw, sp, [limCh('r'), 0, 0], 1) : d.rel(raw, sp, RGB.map(limCh), 1);
+    const lim = apcaAimFromPole(d, d.mix(sp, d.rel(v, sp, RGB, null), pd), q, i === 1 ? 1 : 3, { fuseLimCh: true });
     return i === 0 ? d.pin(lim, { name: 'lim0', reason: 'apca-lim0' }) : lim;
   });
 
@@ -2779,26 +2782,71 @@ function parsePartMainDecls(outCss, selector) {
   return map;
 }
 
+// Exact 1-hop Machado 2009 slope pair [aSlope2, bSlope2] for default severity=1 on srgb-linear [0, 1/scale]^3.
+// Since M_o * x never exceeds 1 on [0, 0.5]^3 (scale=2), only negative rows clamp to 0;
+// convex rows never clamp and two rows cannot be simultaneously negative.
+function machadoDotPair(mat, { scale = 1, flip = false, isTritan = false } = {}) {
+  const fmt = (v) => String(+v.toFixed(5)).replace(/^(-?)0\./, '$1.');
+  const wDot = (u0, u1, u2) => [0, 1, 2].map((j) =>
+    scale * ((u0 ? WCAG_WEIGHTS[0] * mat[0][j] : 0) + (u1 ? WCAG_WEIGHTS[1] * mat[1][j] : 0) + (u2 ? WCAG_WEIGHTS[2] * mat[2][j] : 0)),
+  );
+  const lin = (ws) => {
+    const c0 = flip ? ws[0] + ws[1] + ws[2] : 0;
+    const parts = [];
+    if (Math.abs(c0) > 1e-6) parts.push(fmt(c0));
+    RGB.forEach((ch, j) => {
+      const v = flip ? -ws[j] : ws[j];
+      if (Math.abs(v) < 1e-6) return;
+      parts.push(`${fmt(v)} * ${ch}`);
+    });
+    return parts.join(' + ').replace(/\+ -/g, '- ');
+  };
+  const a11 = wDot(1, 1, 1);
+  const a01 = wDot(0, 1, 1);
+  const a3rd = isTritan ? wDot(1, 0, 1) : wDot(1, 1, 0);
+  const b2nd = isTritan ? wDot(0, 0, 1) : wDot(0, 1, 0);
+  return {
+    a: `max(${lin(a11)}, ${lin(a01)}, ${lin(a3rd)})`,
+    b: `max(${lin(a01)}, ${lin(b2nd)})`,
+  };
+}
+
 // Lazy `if(style())` pole / canKeep dispatch for `.gamut-apca-text` (Chrome 159 + WebKit 27.2)
-// with pinned t1..t3/t6, hoisted cold `else:` branches, alpha-in-`t6` unflip, and 3-arg color-mix() on `t7` + `u012`.
+// with pinned t1..t3/t6, 1-hop exact sev=1 Machado dot folding across all 3 engines, and 3-arg color-mix() on `t6`/`t7`/`u012`.
 function appendApcaFastCss(outCss) {
   const decls = parsePartMainDecls(outCss, '.gamut-apca-text');
   if (!decls) return outCss;
-  const t0V = decls.get('--gamut--t0'), t5V = decls.get('--gamut--t5');
-  const t6V = decls.get('--gamut--t6'), t7V = decls.get('--gamut--t7');
-  const outV = decls.get('--gamut-text');
-  if (!t0V || !t5V || !t6V || !t7V || !outV) return outCss;
+  const t0V = decls.get('--gamut--t0'), t1V = decls.get('--gamut--t1');
+  const t2V = decls.get('--gamut--t2'), t3V = decls.get('--gamut--t3');
+  const t5V = decls.get('--gamut--t5'), t6V = decls.get('--gamut--t6');
+  const t7V = decls.get('--gamut--t7'), outV = decls.get('--gamut-text');
+  if (!t0V || !t1V || !t2V || !t3V || !t5V || !t6V || !t7V || !outV) return outCss;
 
-  const uCandM = /srgb-linear (var\(--gamut--cs-h\w+\)) none none/.exec(t6V);
+  const uCandM = /srgb-linear none (var\(--gamut--cs-h\w+\)) none/.exec(t6V);
   if (!uCandM) return outCss;
   const uCandMacro = uCandM[1];
+  const u0Macro = 'clamp(0, b / max(1e-6, r), 1)';
   const qBar = 'max(10, var(--gamut-lc, 60) + 2.7) / 114';
   const rawCh = (c) => `max(0, ${c} - .2618 * max(0, .022 - ${c}))`;
   const limP1Ch = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(max(0, ${c})))`;
 
+  // Exact 1-hop sev=1 Machado dot folding on halfOff (scale=2, all 3 engines on default severity=1)
+  const mList = [
+    [MACHADO.protan, false, '--gamut--cs-m0', '--gamut--cs-m0s'],
+    [MACHADO.deutan, false, '--gamut--cs-m1', '--gamut--cs-m1s'],
+    [MACHADO.tritan, true, '--gamut--cs-m2', '--gamut--cs-m2s'],
+  ];
+  const baseQ = mList.map(([mat, isT], i) => {
+    const orig = [t1V, t2V, t3V][i];
+    const dyn = orig.replace(mList[i][2], mList[i][3]).replace(`, 0)`, ')');
+    const dp = machadoDotPair(mat, { scale: 2, flip: false, isTritan: isT });
+    return { dyn, fast: `var(--gamut--ta-q${i + 1}s, color(from var(--gamut--t0) srgb-linear ${dp.a} ${dp.b} none / 1))` };
+  });
+
   const t7M3 = collapseMixN(t7V);
   const uObs = (qExpr, limExpr, lane) => {
-    const ch = lane === 0 ? `${uCandMacro} none none` : lane === 1 ? `none ${uCandMacro} none` : `none none ${uCandMacro}`;
+    const uE = lane === 0 ? u0Macro : uCandMacro;
+    const ch = lane === 0 ? `${uE} none none` : lane === 1 ? `none ${uE} none` : `none none ${uE}`;
     return `color(from color-mix(in srgb-linear, ${qExpr}, ${limExpr}) srgb-linear ${ch})`;
   };
   const u0 = uObs('var(--gamut--ct-q0)', 'color(from var(--gamut--t5) srgb-linear none none r / 1)', 0);
@@ -2808,6 +2856,7 @@ function appendApcaFastCss(outCss) {
   const u012M3 = `color(from color-mix(in srgb-linear, ${u0}, ${u1}, ${u2}) srgb-linear min(r, g, b) none none)`;
 
   const t6Rewritten = t6V.includes(u012Base) ? t6V.replace(u012Base, 'var(--gamut--ct-u012, 0)') : t6V;
+  const t6M3 = collapseMixN(t6Rewritten);
   const mainRe = /^(\.gamut-apca-text\s*\{\s*)(.+?)(\s*\})$/m;
   const patched = outCss.replace(mainRe, (_m, h, body, tail) => {
     const items = splitTopDeclsC(body).map((d) => {
@@ -2820,9 +2869,13 @@ function appendApcaFastCss(outCss) {
       { k: '--gamut--ta-b5', v: t5V },
       { k: '--gamut--ta-b6', v: t6Rewritten },
       { k: '--gamut--ta-bo', v: outV },
+      ...baseQ.map((q, i) => ({ k: `--gamut--ta-q${i + 1}s`, v: q.dyn })),
     ];
     for (const d of items) {
       if (d.k === '--gamut--t0') d.v = 'var(--gamut--ta-b0, 0)';
+      else if (d.k === '--gamut--t1') d.v = baseQ[0].fast;
+      else if (d.k === '--gamut--t2') d.v = baseQ[1].fast;
+      else if (d.k === '--gamut--t3') d.v = baseQ[2].fast;
       else if (d.k === '--gamut--t5') d.v = 'var(--gamut--ta-b5, 0)';
       else if (d.k === '--gamut--t6') d.v = 'var(--gamut--ta-b6, 0)';
       else if (d.k === '--gamut-text') d.v = 'var(--gamut--ta-bo, 0)';
@@ -2849,7 +2902,7 @@ function appendApcaFastCss(outCss) {
   const wtCond = 'style(--gamut-target: display-p3) or style(--gamut-target: rec2020)';
   const f0 = 'style(--gamut--ta-p: 0)';
   const f1 = 'style(--gamut--ta-p: 1)';
-  const mix3Block = `${MIX3_SRGB_SUPPORTS} {\n  .gamut-apca-text, .gamut-wcag-cvd { --gamut--ct-u012: ${u012M3}; }\n  .gamut-apca-text { --gamut--t7: ${t7M3}; }\n}`;
+  const mix3Block = `${MIX3_SRGB_SUPPORTS} {\n  .gamut-apca-text, .gamut-wcag-cvd { --gamut--ct-u012: ${u012M3}; }\n  .gamut-apca-text { --gamut--t7: ${t7M3}; --gamut--ta-b6: ${t6M3}; }\n}`;
   const ifBlock = `${IF_SUPPORTS} {\n  .gamut-apca-text {\n`
     + `    --gamut--t0: if(${f0}: color(from var(--gamut--ct-fg) srgb-linear calc(r * .5) calc(g * .5) calc(b * .5) / 1); ${f1}: color(from var(--gamut--ct-fg) srgb-linear calc(.5 - r * .5) calc(.5 - g * .5) calc(.5 - b * .5) / 1); else: var(--gamut--ta-b0, 0));\n`
     + `    --gamut--t5: if(${f0}: ${lim0P0}; ${f1}: ${lim0P1}; else: var(--gamut--ta-b5, 0));\n`
@@ -3568,11 +3621,11 @@ function poolBankRegisters(partChunks) {
       outCss = lines.join('\n');
     }
 
-      // Align `yqs[0]` (`color(from var(--gamut--t0) var(--gamut--cs-rm...)/1)`) across apca-text & wcag-cvd
+      // Align `yqs[0]` across apca-text & wcag-cvd
       // so the entire 700-byte `u012` inside `--gamut--t6` matches verbatim and lifts across both parts!
       if (partName === 'apca-text' || partName === 'wcag-cvd') {
-        const q0Re = /color\(from var\(--gamut--t0\) var\(--gamut--cs-rm\w+\) \/ 1\)/;
-        const q0DeclRe = /(--gamut--ct-h\w+):\s*(color\(from var\(--gamut--t0\) var\(--gamut--cs-rm\w+\) \/ 1\));/;
+        const q0Re = /color\(from var\(--gamut--t0\) (?:var\(--gamut--cs-rm\w+\)|srgb-linear (?:var\(--gamut--cs-h\w+\)|calc\([^)]+\)) none none) \/ 1\)/;
+        const q0DeclRe = /(--gamut--ct-h\w+):\s*(color\(from var\(--gamut--t0\) (?:var\(--gamut--cs-rm\w+\)|srgb-linear (?:var\(--gamut--cs-h\w+\)|calc\([^)]+\)) none none) \/ 1\));/;
         const dm = q0DeclRe.exec(outCss);
         if (dm) {
           outCss = outCss.replaceAll(dm[1], '--gamut--ct-q0');
@@ -3798,7 +3851,7 @@ function poolBankRegisters(partChunks) {
     if (vs.length !== 1) continue;
     const v = vs[0];
     // Never add `,0` to IACVT sentinel macros, readable-text bgRound, or palette-solve/apca hot macros!
-    if (/var\(--gamut-(?:sep|lock|severity|ratio|lc|strength|amount)\)/.test(v) || /--gamut--(?:tp-(?:gap|g\d|gl0|sp|k1|severity|bga|fullstrength|f0)|cs-seva|tq-seva|od-k|tr-)/.test(k)) continue;
+    if (/var\(--gamut-(?:sep|lock|severity|ratio|lc|strength|amount)\)/.test(v) || /--gamut--(?:tp-(?:gap|g\d|gl0|sp|k1|severity|bga|fullstrength|f0)|cs-(?:seva|m\ds)|ta-q\ds|tq-seva|od-k|tr-)/.test(k)) continue;
     const u = classCssRaw.split(`var(${k})`).length - 1;
     const net = (u - 1) * v.length - (u + 1) * 18;
     if ((u >= 3 && net >= 160) || (u >= 2 && v.length >= 160 && net >= 120)) keepUnreg.add(k);

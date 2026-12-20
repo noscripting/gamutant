@@ -97,7 +97,7 @@ function normal(part, decls) {
   const lumProp = [...m].find(([,v])=>/^calc\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)$/.test(v))?.[0] ?? P+'k23';
   const apcaLumProp = [...m].find(([,v])=>/^calc\((?:\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)\*6\.30957e-8|r\*1\.34141e-8 \+ 4\.5126e-8\*g \+ 4\.55551e-9\*b)\)$/.test(v))?.[0];
   const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
-  const toeProp = [...m].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k33';
+  const toeProp = [...m].find(([,v])=>/^srgb (?:max|clamp)\(0,(?:r\*1055|1055\*r) - \.055/.test(v))?.[0] ?? P+'k33';
   const slopeProp = [...m].find(([,v])=>/^clamp\(0,max\(b\/max\(1e-6,(?:2\*)?r\),/.test(v))?.[0] ?? P+'k20';
   const pairProp = [...m].find(([,v])=>v.startsWith('srgb-linear var(') && v.endsWith(' none'))?.[0] ?? P+'k22';
   const k34Prop = [...m].find(([,v])=>v==='color(from var(--gamut--t4) srgb-linear none none none/calc(r*.5 + .5))')?.[0];
@@ -150,6 +150,7 @@ function press(decls,o,patch) {
   const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && effKRe.test(v))?.[0];
   const effKInline = !effKProp ? [...m.values()].map((v)=>effKRe.exec(v)?.[0]).find(Boolean) : null;
   const paperProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.startsWith('srgb-linear calc(r*(1 + var(--gamut-paper-sim,'))?.[0];
+  const bpcProp = [...m].find(([p, v]) => p.startsWith(P + 'v') && v.includes('--gamut-bpc'))?.[0] ?? P + 'v10';
   if (o.input) constants.set(G+'in', o.input);
   if (patch) {
     // The existing difference and alarm rows read effective K. Restore
@@ -158,7 +159,7 @@ function press(decls,o,patch) {
       throw Error('Missing effective black ink in soft-proof');
     // With black point compensation off the reference is the same
     // opaque input in Lab. Its clients convert it to Lab or LCH already.
-    if (!o.bpc) constants.set(P+'v10',o.input);
+    if (!o.bpc) constants.set(bpcProp, o.input);
     const effKRepl = 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))';
     m.set(G+'cmyk-cmy',patch.cmy);
     m.set(G+'cmyk-k',patch.black);
@@ -169,11 +170,36 @@ function press(decls,o,patch) {
   for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
   return [...m].map(([p,v])=>{
     if (!o.paperSim && p===paperProp) v='srgb-linear r g b';
-    if (!o.bpc && p===P+'v10') v=v.replace(/srgb-linear calc\(r \+ var\(--gamut-bpc.*?\)\/1\)/,'srgb-linear r g b/1)');
+    if (!o.bpc && p===bpcProp) v=v.replace(/srgb-linear calc\(r \+ var\(--gamut-bpc.*?\)\/1\)/,'srgb-linear r g b/1)');
     if (o.press==='fogra39') v=v.replaceAll('var('+unitGainProp+')*','').replaceAll('/var('+unitGainProp+')','');
     v=bind(v,constants).replaceAll('clamp(.5,'+o.tac+',4)',String(o.tac));
     return [p,v];
   });
+}
+
+function specializePressIf(ifDecls, decls, o) {
+  const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
+  for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
+  const outDecls = [];
+  for (let [p, v] of ifDecls) {
+    if (v.includes('--gamut-bpc')) continue;
+    if (p === out && v.startsWith('if((not style(--gamut-paper-sim))')) {
+      if (o.paperSim) continue;
+      const prefix = 'if((not style(--gamut-paper-sim)) or style(--gamut-paper-sim:0):';
+      if (!v.startsWith(prefix)) continue;
+      let depth = 1, splitAt = -1;
+      for (let i = prefix.length; i < v.length; i++) {
+        if (v[i] === '(') depth++;
+        else if (v[i] === ')') depth--;
+        else if (depth === 1 && v.startsWith(';else:', i)) { splitAt = i; break; }
+      }
+      if (splitAt < 0) continue;
+      v = v.slice(prefix.length, splitAt);
+    }
+    v = bind(v, constants).replaceAll('clamp(.5,' + o.tac + ',4)', String(o.tac));
+    outDecls.push([p, v]);
+  }
+  return outDecls;
 }
 
 // Evaluate the small, closed numeric subgraph of the viewing conditions.
@@ -312,9 +338,17 @@ export function controlCall(part,got,decls,rules,reachable) {
     if (validPress(profile)) rows=press(decls,profile);
   }
   if (!rows) return;
-  const keepRules = rules.filter((r) => !r.chain.some(([n, p]) =>
-    n === 'supports' && (isFastIfParams(p) || (part === 'zcam' && isNotFastIfParams(p))
-      || ((contrast.includes(part) || part === 'soft-proof' || part === 'cmyk-from') && isNaryMixParams(p)))));
+  const keepRules = rules.flatMap((r) => {
+    const isPressIf = (part === 'soft-proof' || part === 'cmyk-from') && r.chain.some(([n, p]) => n === 'supports' && isFastIfParams(p) && !p.includes('-apple-system-body'));
+    if (isPressIf) {
+      const next = specializePressIf(r.decls, decls, profile);
+      return next.length ? [{ ...r, decls: next }] : [];
+    }
+    if (r.chain.some(([n, p]) =>
+      n === 'supports' && (isFastIfParams(p) || (part === 'zcam' && isNotFastIfParams(p))
+        || ((contrast.includes(part) || part === 'soft-proof' || part === 'cmyk-from') && isNaryMixParams(p))))) return [];
+    return [r];
+  });
   const wide=wideRows(part,decls,rows);
   const atRules=wide.length ? [...keepRules,{chain:[['container','style(--gamut-target:display-p3) or style(--gamut-target:rec2020)']],decls:wide}] : keepRules;
   return {key:JSON.stringify(profile),decls:reachable(rows,atRules.flatMap(r=>r.decls)),atRules};
@@ -407,7 +441,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   const { sevProp, idMachado } = contrast.includes(part) ? findMachadoMeta(base) : { sevProp: null, idMachado: new Set() };
   const baseMap = new Map(base);
   let layer, found=[], hasWideContainer = false;
-  let unionRule = null, wcagIfRule = null;
+  let unionRule = null, wcagIfRule = null, pressIfRule = null;
   const unionRules = [], p3Rules = [], recRules = [];
   const effKReSheet = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/g;
   const patchEffK = patch ? 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))' : null;
@@ -517,6 +551,9 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     } else if (part==='wcag-cvd' && r.parent.name==='supports' && isFastIfParams(r.parent.params)) {
       wcagIfRule = r;
       return;
+    } else if (pressPart && !patch && r.parent.name==='supports' && isFastIfParams(r.parent.params) && !r.parent.params.includes('-apple-system-body')) {
+      pressIfRule = r;
+      return;
     } else if (r.parent.name==='supports' && (isFastIfParams(r.parent.params) || ((contrast.includes(part) || pressPart) && isNaryMixParams(r.parent.params)))) {
       remove.push(r);
       return;
@@ -580,7 +617,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       const lumProp = [...baseMap].find(([,v])=>/^calc\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)$/.test(v))?.[0] ?? P+'k21';
       const apcaLumProp = [...baseMap].find(([,v])=>/^calc\((?:\((?:var\(--gamut--[\w-]+\)\*r \+ var\(--gamut--[\w-]+\)\*g \+ var\(--gamut--[\w-]+\)\*b|r\*\.2126 \+ \.7152\*g \+ \.0722\*b)\)\*6\.30957e-8|r\*1\.34141e-8 \+ 4\.5126e-8\*g \+ 4\.55551e-9\*b)\)$/.test(v))?.[0];
       const apcaLum = apcaLumProp ? 'var('+apcaLumProp+',0)' : 'calc(var('+lumProp+',0)*6.30957e-8)';
-      const toeProp = [...baseMap].find(([,v])=>v.startsWith('srgb clamp(0,1055*r - .055,'))?.[0] ?? P+'k24';
+      const toeProp = [...baseMap].find(([,v])=>/^srgb (?:max|clamp)\(0,(?:r\*1055|1055\*r) - \.055/.test(v))?.[0] ?? P+'k24';
       const k79Prop = [...baseMap].find(([,v])=>v==='var(--gamut--v0)')?.[0] ?? P+'k79';
       const k22Prop = [...baseMap].find(([,v])=>v==='srgb-linear clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)')?.[0] ?? P+'k22';
       const lane = c => 'max(.00448,'+c+',.00448 + .741*'+c+',.00348 + .83*'+c+')';
@@ -688,6 +725,36 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     });
     extra.push(...entries(wcagIfRule));
   }
+  if (pressIfRule) {
+    const rowsMap = new Map(rows);
+    const next = specializePressIf(entries(pressIfRule), decls, o);
+    pressIfRule.removeAll();
+    for (let [prop, val] of next) {
+      if (prop !== out && val.startsWith('if(') && val.endsWith(')') && rowsMap.has(prop)) {
+        let depth = 1, splitAt = -1;
+        for (let i = 3; i < val.length; i++) {
+          if (val[i] === '(') depth++;
+          else if (val[i] === ')') depth--;
+          else if (depth === 1 && val.startsWith(';else:', i)) { splitAt = i; break; }
+        }
+        if (splitAt > 0 && val.length - splitAt > 40) {
+          const bk = prop + 'b';
+          rowsMap.set(bk, rowsMap.get(prop));
+          rowsMap.set(prop, `var(${bk})`);
+          val = `${val.slice(0, splitAt)};else:var(${bk}))`;
+        }
+      }
+      pressIfRule.append({ prop, value: val });
+    }
+    rows = [...rowsMap];
+    if (!pressIfRule.nodes.length) {
+      const parent = pressIfRule.parent;
+      pressIfRule.remove();
+      if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
+    } else {
+      extra.push(...entries(pressIfRule));
+    }
+  }
   const wide=hasWideContainer ? [] : wideRows(part,decls,rows);
   if (wide.length) {
     extra.push(...wide);
@@ -750,7 +817,7 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     const invAlpha = original.some(r => r.toString().includes('color(xyz 0 0 0)'));
     const opaqueVal = invAlpha ? 'color(xyz 0 0 0)' : 'color(xyz 0 1023 511)';
     const opaqueNoneVal = invAlpha ? 'color(xyz none 0 0)' : 'color(xyz none 1023 511)';
-    const alphaBitRe = p2Prop && new RegExp('style\\(' + p2Prop + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
+    const alphaBitRe = p2Prop && new RegExp('1 - y - z|style\\(' + p2Prop + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
     const notBytePrefix = p2Prop && '(not style(' + p2Prop + ':' + opaqueVal + ')) and ';
     const droppedAlphaBits = new Set();
     for (const r of actual) {

@@ -13,7 +13,7 @@ import { parts, filtersKit, PARTS } from '../src/parts.mjs';
 import { compilerBundles } from '../src/build-compiler.mjs';
 import { bankFixedAbi, isFixedAbi } from '../src/modules/bundle-abi.mjs';
 import { expandedCounts } from '../src/modules/expanded-counts.mjs';
-import { REGISTRY, BUNDLES, ALL, FN_SHEET } from '../src/registry.mjs';
+import { REGISTRY, BUNDLES, ALL, FN_SHEET, SIZE_LIMITS } from '../src/registry.mjs';
 
 const postcss = createRequire(import.meta.url)('postcss');
 const at = (f) => new URL(`../${f}`, import.meta.url);
@@ -125,6 +125,7 @@ for (const [file, text] of [[ALL, css], ...Object.entries(cuts)]) {
 
 const gz9 = gzipSync(css, { level: 9 }).length, br11 = brotliCompressSync(css, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
 const allProps = [...css.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]*)\}/g)];
+if (allProps.length > SIZE_LIMITS.allRegisters) bad.push(`${ALL}: ${allProps.length} registrations exceed ${SIZE_LIMITS.allRegisters}`);
 const inhProps = allProps.filter((m) => !/inherits\s*:\s*false/.test(m[2]));
 const privInh = inhProps.filter((m) => m[1].startsWith('--gamut--'));
 const pubNonInh = allProps.filter((m) => !m[1].startsWith('--gamut--') && /inherits\s*:\s*false/.test(m[2]));
@@ -194,6 +195,16 @@ const files = parts(cuts), names = Object.keys(files);
 for (const p of names) {
   same(`dist/parts/${p}.css`, files[p]);
   if (/@font-face\b/.test(files[p])) bad.push(`dist/parts/${p}.css: holds an @font-face`);
+}
+const mix = cuts[BUNDLES.mix.file];
+const mixBr = brotliCompressSync(mix, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+if (mixBr > SIZE_LIMITS.mixBr11) bad.push(`mix: ${mixBr} B br11 exceeds ${SIZE_LIMITS.mixBr11}`);
+for (const [name, text, max] of [
+  ['mix', mix, SIZE_LIMITS.mixRegisters],
+  ['palette-step', files['palette-step'], SIZE_LIMITS.paletteStepRegisters],
+]) {
+  const count = (text.match(/@property\s/g) ?? []).length;
+  if (count > max) bad.push(`${name}: ${count} registrations exceed ${max}`);
 }
 const core = cuts[BUNDLES.core.file];
 const coreRegs = (core.match(/@property\s/g) ?? []).length;

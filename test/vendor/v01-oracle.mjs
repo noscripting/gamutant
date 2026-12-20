@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+const REQ_STATUS = new Set(['PASS', 'FAIL', 'TIMEOUT', 'NOTRUN', 'PRECONDITION_FAILED']);
+const validReqs = (reqs) => reqs === undefined || (reqs && typeof reqs === 'object' && !Array.isArray(reqs) &&
+  Object.entries(reqs).every(([id, st]) => /^[A-Z]+\d+$/.test(id) && REQ_STATUS.has(st)));
+
 // For local oracles, identify the exact check file and count only its browser assertions.
 export function checkScores(url, name) {
   const engines = {};
   return {
-    add(engine, version, passed, total, skips = []) {
+    add(engine, version, passed, total, skips = [], reqs) {
       if (Object.hasOwn(engines, engine)) throw new Error('duplicate score for ' + engine);
-      engines[engine] = { version, passed, total, skips };
+      engines[engine] = reqs ? { version, passed, total, skips, reqs } : { version, passed, total, skips };
     },
     print(write = console.log) {
       if (!Object.keys(engines).length) return;
@@ -25,7 +29,8 @@ function valid({ name, version, engines } = {}) {
     Object.entries(engines).every(([engine, r]) => ['Chrome', 'WebKit', 'Firefox'].includes(engine) &&
       label(r?.version) && Number.isSafeInteger(r.passed) && r.passed >= 0 &&
       Number.isSafeInteger(r.total) && r.total > 0 && Array.isArray(r.skips) &&
-      r.skips.every((s) => label(s?.name) && label(s.reason)) && r.passed + r.skips.length <= r.total);
+      r.skips.every((s) => label(s?.name) && label(s.reason)) && r.passed + r.skips.length <= r.total &&
+      validReqs(r.reqs));
 }
 
 export function oracleFooter(result) {
@@ -61,9 +66,9 @@ export function oracleColumns(log) {
     try { result = JSON.parse(line.slice(prefix.length)); } catch { continue; }
     if (!result || !valid(result)) continue;
     const counts = {}, versions = {};
-    for (const [engine, { version, passed, total, skips }] of Object.entries(result.engines)) {
+    for (const [engine, { version, passed, total, skips, reqs }] of Object.entries(result.engines)) {
       versions[engine] = version;
-      counts[engine] = { passed, total, skips };
+      counts[engine] = reqs ? { passed, total, skips, reqs } : { passed, total, skips };
     }
     engines.push(versions);
     suites.push({ name: result.name, version: result.version, counts });

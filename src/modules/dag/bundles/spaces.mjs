@@ -3163,19 +3163,27 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         declMap.set('--gamut--z-slow', zSlow);
 
         // Build fused 7-hop, 0-barrier, 0-color-mix() J-only D65 fast-path (preserves alpha directly through all xyz hops!):
-        const pqEncBody = `xyz ${['x', 'y', 'z'].map((c) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${c}) / 10000, 1305 / 8192)), 42891 / 320)`).join(' ')}`;
+        // Pre-scale fD65 by 1/10000 and coneInvD65 by 10000/203, pre-fold iw0^n0 and 100^(1/n0), and use the exact
+        // OPP_INV * OPP = I identity (y' = Iz', x' = x - y + Iz', z' = z - y + Iz') to drop 12 muls + 8 divs!
+        const fD65Pq = fD65.map((row) => row.map((v) => v / 10000));
+        const coneInvD65Pq = coneInvD65.map((row) => row.map((v) => (v * 10000) / 203));
+        const n0R = +n0.toPrecision(7);
+        const invN0R = +(1 / n0).toPrecision(7);
+        const jFwdScale = 100 / (iw0 ** n0R);
+        const izInvScale = iw0 / (100 ** invN0R);
+        const pqEncBody = `xyz ${['x', 'y', 'z'].map((c) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${c}), 1305 / 8192)), 42891 / 320)`).join(' ')}`;
         const pqDec1 = `xyz ${['x', 'y', 'z'].map((c) => `calc(pow(max(0, ${c}), 320 / 42891) - 1)`).join(' ')}`;
-        const pqDec23 = `xyz ${['x', 'y', 'z'].map((c) => `calc(pow(max(0, ${c} + 21 / 128) / max(1e-9, 21 / 128 - 299 / 16 * ${c}), 8192 / 1305) * 10000 / 203)`).join(' ')}`;
-        const jFwd = `calc(100 * pow(max(0, y - 3.70352e-11) / ${fZ(iw0, 7)}, ${fZ(n0, 7)}))`;
+        const pqDec23 = `xyz ${['x', 'y', 'z'].map((c) => `pow(max(0, ${c} + 21 / 128) / max(1e-9, 21 / 128 - 299 / 16 * ${c}), 8192 / 1305)`).join(' ')}`;
+        const jFwd = `calc(${fZ(jFwdScale, 7)} * pow(max(0, y - 3.70352e-11), ${fZ(n0R, 7)}))`;
         const jEditFast = 'max(0, (var(--gamut-zcam-j, x) + var(--gamut-zcam-dj, 0)) * var(--gamut-zcam-j-scale, 1))';
-        const izInvFast = `calc(${fZ(iw0, 7)} * pow(${jEditFast} / 100, ${fZ(1 / n0, 7)}) + 3.70352e-11)`;
-        const s2Fast = `color(from var(--gamut--z-qg0) xyz ${fD65.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
+        const izInvFast = `calc(${fZ(izInvScale, 7)} * pow(${jEditFast}, ${fZ(invN0R, 7)}) + 3.70352e-11)`;
+        const s2Fast = `color(from var(--gamut--z-qg0) xyz ${fD65Pq.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
         const s3Fast = `color(from ${s2Fast} ${pqEncBody})`;
-        const s4Fast = `color(from ${s3Fast} xyz ${jFwd} calc((x - y) * 3.524 + .542708 * (z - y)) calc((x - y) * .199076 - 1.295875 * (z - y)))`;
+        const s4Fast = `color(from ${s3Fast} xyz ${jFwd} calc(x - y) calc(z - y))`;
         const s6Fast = `color(from ${s4Fast} xyz ${izInvFast} y z)`;
-        const s7Fast = `color(from ${s6Fast} xyz calc(x + .27721 * y + .1161 * z) x calc(x + .042586 * y - .75384 * z))`;
+        const s7Fast = `color(from ${s6Fast} xyz calc(x + y) x calc(x + z))`;
         const s8Fast = `color(from color(from ${s7Fast} ${pqDec1}) ${pqDec23})`;
-        const fastJOnly = `color(from ${s8Fast} xyz ${coneInvD65.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
+        const fastJOnly = `color(from ${s8Fast} xyz ${coneInvD65Pq.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
 
         const fullSc0 = declMap.get('--gamut--sc0');
         const fullSc1 = declMap.get('--gamut--sc1');

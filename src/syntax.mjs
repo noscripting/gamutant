@@ -611,7 +611,7 @@ const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls 
       });
       if (!list.length && !nestedContainers.length) return;
       const sels = r.selectors.map((s) => s.trim());
-      if (sels.includes(cls)) {
+      if (sels.includes(cls) || (cls === '.gamut-spectral-31' && sels.some((s) => s.startsWith(':where(:is(.gamut-spectral-31,')))) {
         if (!chain.length) {
           decls.push(...list);
           if (paintCls && !list.some(([p]) => p === '--gamut--mx-c1')) paintBase.push(...list);

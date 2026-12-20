@@ -1099,9 +1099,11 @@ export function minifyAst(root) {
     for (let p = n.parent; p; p = p.parent) {
       const s = p.type === 'rule' ? p.selector : p.type === 'atrule' && p.name === 'function' ? p.params : '';
       if (!s) continue;
-      if (s.includes('color-extract')) return 0;
+      // Rounding the blue and cyan double roots to six figures moves the
+      // decision across both sides of a split interval.
+      if (s.includes('color-extract') || s.includes('screen-edge')) return 0;
       if (s.includes('rec2100') || s.includes('bt2390') || s.includes('ictcp') || s.includes('jzazbz') || s.includes('jzczhz') || s.includes('contrast-score')) return 7;
-      if (s.includes('okhsl') || s.includes('okhsv') || s.includes('--gamut--ok-') || s.includes('fit-screen') || s.includes('screen-edge') || s.includes('--gamut--fit-') || s.includes('--gamut--ray-') || s.includes('--gamut--ad-') || s.includes('--gamut--step-')) return 6;
+      if (s.includes('okhsl') || s.includes('okhsv') || s.includes('--gamut--ok-') || s.includes('fit-screen') || s.includes('--gamut--fit-') || s.includes('--gamut--ray-') || s.includes('--gamut--ad-') || s.includes('--gamut--step-')) return 6;
     }
     if (n.value && (n.value.includes('.39633') || n.value.includes('-.10556'))) return 6;
     return 5;

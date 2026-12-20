@@ -779,8 +779,8 @@ export function buildFitGradientDag({ forFn = false, forClass = false, vSteps = 
       d.rel(quarter('oklch'), 'oklch', [null, d.div('h', 360), null], null));
     const turns = d.round(d.sub(d.mod(d.add(2, d.mul(4, d.sub('l', 'c'))), 4), 2), 1);
     const direction = d.rel(phases, 'oklch', [0, 0, 0], d.add(0.5, d.mul(0.125, d.sign('alpha'), turns)));
-    // RGB zero doubles as the comparison point for all nine gamut checks.
-    gdPin = d.pin(d.rel(direction, tgt, [0, 0, 0], 'alpha'), { name: '--gamut--fg-gd', reason: 'fg-hue-dir' });
+    // Oklab zero (alpha 0.5 on shorter hue) doubles as the comparison point for all nine ΔE_OK <= 0.02 pass checks.
+    gdPin = d.pin(d.rel(direction, 'oklab', [0, 0, 0], 'alpha'), { name: '--gamut--fg-gd', reason: 'fg-hue-dir' });
   }
 
   const buildVSrc = (k, a, b, q) => {
@@ -808,7 +808,7 @@ export function buildFitGradientDag({ forFn = false, forClass = false, vSteps = 
       return vPinned;
     }
     const baseMix = d.mix('oklch', a, b, { pB: q });
-    const hShifted = d.add('h', d.mul(d.sub(d.mul(2880, 'alpha'), 1440), d.clamp(0, q, 1)));
+    const hShifted = d.add('h', d.mul(d.sub(d.mul(2880, 'alpha'), 1440), q));
     const gdAlpha = d.rel(gdPin, 'oklch', [null, null, null], 'alpha');
     const okFused = d.rel(
       d.mix('oklch', d.rel(baseMix, 'oklch', ['l', 'c', 'h'], null), gdAlpha),
@@ -927,8 +927,9 @@ export function buildFitGradientDag({ forFn = false, forClass = false, vSteps = 
         src, held, pair, trial: `--gamut--fg-probe${k}`, fit });
     }
     const fc = d.rel(fit, tgt, clipped, null);
-    // Alpha interpolates independently of space. Reuse the class's OKLCH pair.
-    const alphaMix = d.mix(forClass ? 'oklch' : 'srgb', fromIn, toIn, { pB: qs[k] });
+    // Alpha interpolates independently of color space; mixing directly in `tgt` skips 9 oklch->tgt conversions
+    // and 9 polar-hue mixes in Firefox/Real Safari while keeping zero extra reads of `g0`.
+    const alphaMix = d.mix(forClass ? tgt : 'srgb', fromIn, toIn, { pB: qs[k] });
     const fa = d.rel(alphaMix, tgt, [null, null, null], d.add(0.5, d.div('alpha', 2)));
     stops.push(d.rel(d.mix(tgt, fc, fa), tgt, ['r', 'g', 'b'], d.sub(d.mul(2, 'alpha'), 1)));
   }
@@ -945,17 +946,17 @@ function buildFitGradientExtraRules() {
   const animList = ks.map((k) => `gamut-q${k} var(--gamut--fg-ae)${k ? ` ${-k / (GRAD_STOPS - 1)}s` : ''}`).join(', ');
   const spaceInput = '--gamut-gradient-interpolation';
   const spaceIs = (sp) => `style(${spaceInput}: ${sp})`;
-  const nativeCond = ['oklab', 'oklch', 'srgb-linear', 'lab', 'lch', 'xyz-d50']
+  const nativeCond = `style(${spaceInput}) and (` + ['oklab', 'oklch', 'srgb-linear', 'lab', 'lch', 'xyz-d50']
     .map(spaceIs)
     .concat(['srgb', 'display-p3'].map((s) => `(${spaceIs(s)} and style(--gamut--gradient-native-${s}: 1))`))
-    .join(' or ');
+    .join(' or ') + ')';
   const nativeEase = ks.map((k) => `color-mix(var(--gamut--fg-na, 0) calc(100% * var(--gamut--q${k})))`).join(', ');
   return [
     // Use the easing registers for the second trial only on the plain class.
     // With easing their initial values already give the nine linear positions.
-    `.fit-gradient:not(.gradient-ease) { ${ks.map(k => `--gamut--q${k}: var(--gamut--fg-probe${k});`).join(' ')} }`,
+    `.fit-gradient:not(.gradient-ease) { ${ks.map(k => `--gamut--q${k}: var(--gamut--fg-sk${k}, var(--gamut--fg-probe${k}));`).join(' ')} }`,
     `.fit-gradient { ${ks.map(k => `--gamut--fg-pct${k}: ${(k / (GRAD_STOPS - 1)) * 100}%; --gamut--fg-pos${k}: ${k / (GRAD_STOPS - 1)}; --gamut--fg-val${k}: var(--gamut--q${k});`).join(' ')} }`,
-    `.fit-gradient.gradient-ease { ${ks.map(k => `--gamut--fg-pct${k}: calc(var(--gamut--q${k}) * 100%); --gamut--fg-pos${k}: var(--gamut--q${k}); --gamut--fg-val${k}: var(--gamut--fg-probe${k});`).join(' ')} }`,
+    `.fit-gradient.gradient-ease { ${ks.map(k => `--gamut--fg-pct${k}: calc(var(--gamut--q${k}) * 100%); --gamut--fg-pos${k}: clamp(0, var(--gamut--q${k}), 1); --gamut--fg-val${k}: var(--gamut--fg-probe${k});`).join(' ')} }`,
     `${CHROME_FN_SUPPORTS} { :root { --gamut--gradient-native-srgb: 1; --gamut--gradient-native-display-p3: 1; } }`,
     `@supports (-moz-orient: inline) { :root { --gamut--gradient-native-display-p3: 1; } }`,
     `.fit-gradient { --gamut--fg-tgt: var(${spaceInput}, var(--gamut-target, var(--gamut--fg-scr, srgb))); --gamut-gradient-space: var(--gamut--fg-tgt); }`,
@@ -1508,10 +1509,15 @@ function buildPaletteStepExtraRules() {
   const parentCone = `color(from ${parentSeed} var(--gamut--ps-cn))`;
   const parentAd = `color(from ${parentCone} var(--gamut--ps-ad))`;
   const parentHueR = 'atan2((r + g - 2 * b) * 11 / 9, 11 * r - 12 * g + b) / 1rad';
+  // Reuse the tone-99 flag. At other tones the alpha clamp doubles as
+  // the threshold. Only opaque green skips the interior solve. For r ≥ g ≥ 0
+  // the length is at most r + (√2 - 1)g. In blue, |r| < .15|g|.
+  // See palette-step-warm-sector-float32-guard.mjs for the inverse bounds.
+  const outside = `color(from var(${MIX_COLOR_BANK[0]}) srgb-linear 0 1 0 / min(max(min(g, r - g, 426 - r - .42 * g), min(-1 * r, r - .15 * g, g + 830)), var(${MIX_NUM_BANK[2]}) - 62))`;
   const parentYf = `color(from color(from ${parentAd} srgb-linear calc(${parentHueR}) 0 0 / 1) srgb-linear calc(clamp(0, sign(r - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - r), 1)) 0 0 / 1)`;
   return [
     `:where(:has(> .palette-step)), .palette-step { --gamut--ps-ad: ${adBody}; --gamut--ps-cn: ${cnBody}; }`,
-    `${IF_SUPPORTS} {\n  .palette-step { --gamut--mt-yf: if(style(${MIX_NUM_BANK[2]}: 99): color(from var(${MIX_COLOR_BANK[0]}) srgb-linear calc(clamp(0, sign(b - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - b), 1)) 0 0 / 1); else: initial); }\n  .palette-step, .hct { ${MIX_NUM_BANK[5]}: if(style(${MIX_NUM_BANK[2]}: 99): calc(var(${MIX_NUM_BANK[2]}) - var(${MIX_NUM_BANK[3]})); else: var(${MIX_NUM_BANK[2]})); }\n}`,
+    `${IF_SUPPORTS} {\n  .palette-step { --gamut--mt-yf: if(style(${MIX_NUM_BANK[2]}: 99): color(from var(${MIX_COLOR_BANK[0]}) srgb-linear calc(clamp(0, sign(b - 1.8326) + 1, 1) * clamp(0, sign(2.1817 - b), 1)) 0 0 / 1); else: ${outside}); }\n  .palette-step, .hct { ${MIX_NUM_BANK[5]}: if(style(${MIX_NUM_BANK[2]}: 99): calc(var(${MIX_NUM_BANK[2]}) - var(${MIX_NUM_BANK[3]})); else: var(${MIX_NUM_BANK[2]})); }\n}`,
     `${NOT_IF_SUPPORTS} {\n  :where(:has(> .palette-step)) { --gamut--mt-yf: ${parentYf}; }\n  .palette-step { --gamut--ps-yl: 0; }\n  @container style(--gamut--mt-yf: color(srgb-linear 1 0 0)) { .palette-step { --gamut--ps-yl: 1; } }\n}`,
     `@container style(--gamut-palette-from) and style(--gamut-palette-to) {\n  .palette-step { --gamut--range-t: clamp(0, var(--gamut-step, calc((sibling-index() - 1) / max(1, sibling-count() - 1))), 1); --gamut-out: oklab(from color-mix(in oklab, ${rangeA}, ${rangeB}) l a b / 1); }\n}`,
     `${NOT_FIREFOX_SUPPORTS} {\n  .palette-step.current { animation: gamut-current-in 1s linear paused; --gamut--ps-sd: var(--gamut--res); }\n  :where(.palette-step.current) { color: inherit; }\n}`,
@@ -2066,10 +2072,12 @@ function safariGradientCss() {
 // Chrome 159 / WebKit 27.2 zero-register `if()` fast paths for `.fit-gradient`:
 // 1. Direct `if(style(--gamut-gradient-hue: ...))` space token (`--gamut--fg-hi`) replaces the 2-quarter-mix
 //    hue-direction detector (`g0/g1/g2`, -5 color-mix) and 7 interior hue-shift mixes (`v1..v7`, -7 color-mix, -14 oklch).
-// 2. Zero-mix non-negative in-gamut tests in `--gamut--fg-pass0..8` (-9 color-mix, WebKit rec2020/prophoto safe).
+// 2. Per-stop `--gamut--fg-sk0..8` (`if(style(--gamut--fg-pass<k>): transparent; else: initial)`) wraps base
+//    `p0..8`, `n0..8`, and `:not(.gradient-ease)` `q0..8` with zero solver duplication, aborting boundary search,
+//    `de1`, `probe`, `de2`, and secant on every in-gamut / ΔE_OK <= 0.02 stop (4/9 census, 9/9 interior).
 // 3. Reuses freed `--gamut--fg-gp` register for opaque `from`/`to` detection, skipping all 9 `alphaMix` + 9 `fa` +
 //    9 `mix(fc, fa)` + 9 `2*alpha - 1` ops (-18 color-mix, -18 color(from)) on opaque gradients.
-// Placed BEFORE `@container style(--gamut-gradient-interpolation: ...)` so native-interpolation overrides still win.
+// Placed BEFORE `@container style(--gamut-gradient-interpolation)` so native-interpolation overrides still win.
 function patchFitGradientIfFastCss(css) {
   const mBase = /^\.fit-gradient \{ ([\s\S]+?) \}$/m.exec(css);
   if (!mBase) return css;
@@ -2084,10 +2092,7 @@ function patchFitGradientIfFastCss(css) {
   const v0Expr = baseDecls.get('--gamut--fg-v0');
   if (!origStops || !v0Expr) return css;
 
-  // Build 9 opaque stops directly from `origStops` by stripping the `color-mix(..., fc, fa)` wrapper per stop.
-  // Each stop in `origStops` has the exact shape:
-  //   color(from color-mix(in var(--gamut--fg-tgt), color(from <fit_k> var(--gamut--fg-tmX, 0)), color(from color-mix(...) var(--gamut--fg-tmY, 0))) var(--gamut--fg-tmZ, 0))
-  // Find which `--gamut--fg-tm*` holds `clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none`.
+  // Find hoisted `--gamut--fg-tm*` macro for clipped target (`/ none`).
   let clipTm = null;
   for (const [k, v] of baseDecls) {
     if (k.startsWith('--gamut--fg-tm') && v.includes('clamp(0, r, 1)') && v.endsWith('/ none')) {
@@ -2098,8 +2103,7 @@ function patchFitGradientIfFastCss(css) {
   if (!clipTm) throw new Error('patchFitGradientIfFastCss: missing clipped target macro');
   const clipBody = baseDecls.get(clipTm).replace(/\/ none$/, '/ 1');
 
-  // Extract the 9 `<fit_k>` stop expressions and factor each into `--gamut--fg-f<k>` (used by both translucent
-  // base stops and opaque `if()` fast-path stops -> zero raw duplication across Chrome/WebKit/Firefox).
+  // Extract the 9 `<fit_k>` stop expressions and factor each into `--gamut--fg-f<k>`.
   const fitExprs = [];
   const opaqueStops = [];
   const fitMarker = 'color(from color-mix(in var(--gamut--fg-tgt), color(from ';
@@ -2129,9 +2133,7 @@ function patchFitGradientIfFastCss(css) {
     factoredOrigStops = factoredOrigStops.replace(expr, `var(${name})`);
   }
 
-  // Split `factoredOrigStops` at top-level commas into 9 individual stop strings so we can wrap them in 2 chunks
-  // (`var(--gamut--fg-oa, <0..4>), var(--gamut--fg-ob, <5..8>)`), keeping each `var()` fallback safely below
-  // WebKit 27.2's 65,536-token substitution limit under `currentColor`.
+  // Split `factoredOrigStops` at top-level commas into 9 individual stop strings so we can wrap them in 2 chunks.
   const origStopList = [];
   {
     let d = 0, st = 0;
@@ -2150,30 +2152,30 @@ function patchFitGradientIfFastCss(css) {
     throw new Error(`patchFitGradientIfFastCss: expected ${GRAD_STOPS} orig stops, got ${origStopList.length}`);
   }
 
-  // Extract `<capL> <capC> h / <srcAlpha>)` tail from `--gamut--fg-v0` so v1..v7 match bit-for-bit without extra `var()` hops.
-  const srcRefEnd = v0Expr.indexOf(') ');
+  // Extract ` round(l, 1e-6) ... / <srcAlpha>)` tail from `--gamut--fg-v0` so v1..v7 match bit-for-bit without extra `var()` hops.
+  const srcRefEnd = v0Expr.indexOf(' round(');
   if (srcRefEnd < 0) throw new Error(`patchFitGradientIfFastCss: unexpected --gamut--fg-v0: ${v0Expr}`);
-  const vTail = v0Expr.slice(srcRefEnd + 1); // ` round(l, 1e-6) ... / ...)`
+  const vTail = v0Expr.slice(srcRefEnd);
 
-  // Case-insensitive 1-word & 2-word CSS Color 4 hue keyword validator (0 extra @property, 0 nested var() on v1..v7):
-  //   1. Unset `--gamut-gradient-hue`: returns `oklch` immediately (0 color-mix probes).
-  //   2. 1-word (`longer`, `LONGER`, ...): `--gamut--fg-gw` parses non-transparent -> `oklch var(--gamut-gradient-hue) hue`.
-  //   3. 2-word (`Longer Hue`, ...): `--gamut--fg-gd` matches `color(from color-mix(in oklch <h>, #000, #000) tgt 0 0 0)` -> `oklch var(--gamut-gradient-hue)`.
-  //   4. Invalid (`sideways`, `longer longer`): falls back to `oklch`.
-  const hiExpr = 'if(not style(--gamut-gradient-hue): oklch; not style(--gamut--fg-gw: transparent): oklch var(--gamut-gradient-hue) hue; style(--gamut--fg-gd: color(from color-mix(in oklch var(--gamut-gradient-hue), #000, #000) var(--gamut--fg-tgt) 0 0 0)): oklch var(--gamut-gradient-hue); else: oklch)';
+  // Case-insensitive 1-word & 2-word CSS Color 4 hue keyword validator (0 extra @property, 0 nested var() on v1..v7).
+  const hiExpr = 'if(not style(--gamut-gradient-hue): oklch; not style(--gamut--fg-gw: transparent): oklch var(--gamut-gradient-hue) hue; style(--gamut--fg-gd: oklab(from color-mix(in oklch var(--gamut-gradient-hue), #000, #000) 0 0 0 / .5)): oklch var(--gamut-gradient-hue); else: oklch)';
   const vFastDecls = [];
   for (let k = 1; k < GRAD_STOPS - 1; k++) {
     vFastDecls.push(`--gamut--fg-v${k}: oklch(from color-mix(in var(--gamut--fg-hi), var(--gamut-gradient-from, black), var(--gamut-gradient-to, white) var(--gamut--fg-pct${k}))${vTail};`);
   }
+  const skDecls = Array.from(
+    { length: GRAD_STOPS },
+    (_, k) => `--gamut--fg-sk${k}: if(style(--gamut--fg-pass${k}): transparent; else: initial);`,
+  );
 
   const ifDecls = [
-    `--gamut--fg-c1: ${clipBody};`,
-    '--gamut--fg-gd: color(var(--gamut--fg-tgt) 0 0 0);',
+    '--gamut--fg-gd: oklab(0 0 0 / .5);',
     '--gamut--fg-gp: color(from color-mix(in srgb, var(--gamut-gradient-from, black), var(--gamut-gradient-to, white)) srgb 0 0 0);',
     '--gamut--fg-gw: if(not style(--gamut-gradient-hue): initial; else: color-mix(in oklch var(--gamut-gradient-hue) hue, #000, #000));',
     `--gamut--fg-hi: ${hiExpr};`,
     `--gamut--fg-oa: if(style(--gamut--fg-gp: color(srgb 0 0 0)): ${opaqueStops.slice(0, 5).join(', ')}; else: initial);`,
     `--gamut--fg-ob: if(style(--gamut--fg-oa): ${opaqueStops.slice(5, 9).join(', ')}; else: initial);`,
+    ...skDecls,
     ...vFastDecls,
   ].sort();
 
@@ -2184,22 +2186,65 @@ function patchFitGradientIfFastCss(css) {
     `var(--gamut--fg-ob, ${origStopList.slice(5, 9).join(', ')})`,
   ].join(', ');
 
-  // Add `--gamut--fg-f0..8` to base `.fit-gradient` rule alongside wrapped `--gamut-gradient-stops`.
+  // Add shared ΔE_OK <= 0.02 pass macros (`c1`, `dp`, `mp`) and `--gamut--fg-f0..8` to base `.fit-gradient` rule,
+  // and wrap base `p0..8` and `n0..8` with `var(--gamut--fg-sk<k>, ...)` so passing stops skip all solver stages in `if()`.
+  const passMacros = `--gamut--fg-c1: ${clipBody}; --gamut--fg-dp: 0 0 0 / calc(.5 * sign(.00998 - hypot(l - .5, a, b))); --gamut--fg-mp: calc(1 - l) calc(-1 * a) calc(-1 * b) / 1;`;
   const fitDeclsStr = fitExprs.map(({ name, expr }) => `${name}: ${expr};`).join(' ');
   let out = css
-    .replace(`--gamut-gradient-stops: ${origStops};`, `${fitDeclsStr} --gamut-gradient-stops: ${wrappedStops};`)
+    .replace(`--gamut-gradient-stops: ${origStops};`, `${passMacros} ${fitDeclsStr} --gamut-gradient-stops: ${wrappedStops};`)
     .replace(/calc\(var\(--gamut--fg-pos(\d+)\) \* 100%\)/g, 'var(--gamut--fg-pct$1)')
     .replace(
       /color-mix\(in var\(--gamut--fg-tgt\), var\(--gamut--fg-gd\), color\(from (var\(--gamut--fg-v\d+\)) var\(--gamut--fg-tgt\) 0 0 min\(0, r, g, b, 1 - max\(r, g, b\)\) \/ none\)\)/g,
-      'color(from $1 var(--gamut--fg-tgt) 0 0 calc(0 - min(0, r, g, b, 1 - max(r, g, b))) / 1)',
+      'oklab(from color-mix(in oklab, color(from $1 var(--gamut--fg-c1, 0)), oklab(from $1 var(--gamut--fg-mp, 0))) var(--gamut--fg-dp, 0))',
     );
 
-  // Splice `ifRule` right BEFORE `@container style(--gamut-gradient-interpolation:` so native interpolation still wins!
-  const containerAnchor = '@container style(--gamut-gradient-interpolation:';
+  for (let k = 0; k < GRAD_STOPS; k++) {
+    for (const reg of [`--gamut--fg-p${k}`, `--gamut--fg-n${k}`]) {
+      const expr = baseDecls.get(reg);
+      if (!expr) throw new Error(`patchFitGradientIfFastCss: missing ${reg}`);
+      out = out.replace(`${reg}: ${expr};`, `${reg}: var(--gamut--fg-sk${k}, ${expr});`);
+    }
+  }
+
+  // Splice `ifRule` right BEFORE `@container style(--gamut-gradient-interpolation)` so native interpolation still wins!
+  const containerAnchor = '@container style(--gamut-gradient-interpolation)';
   const cIdx = out.indexOf(containerAnchor);
   if (cIdx < 0) throw new Error('patchFitGradientIfFastCss: missing @container interpolation anchor');
   out = `${out.slice(0, cIdx)}${ifRule}\n${safariGradientCss()}\n${out.slice(cIdx)}`;
   return out;
+}
+
+// Standalone call-by-need `@function --gamut-fit-gradient()` sharing the exact same ΔE_OK <= 0.02 pass +
+// 3-step analytic-start edge + 2-secant math as `.gamut-fit-gradient` (0/255 class-vs-function parity, lazy pass skip).
+function buildFitGradientFnCss() {
+  const clipNone = 'var(--t) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none';
+  const clipOne = 'var(--t) clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1';
+  const inG = 'var(--t) r g b / min(r, g, b, 1 - max(r, g, b))';
+  const x0 = `oklch(from color(from var(--v) ${inG}) l max(c * sign(alpha), min(c * .5, .23, l, 2.5 - 2.5 * l), .021) h)`;
+  const x1 = `oklch(from color(from ${x0} ${inG}) l max(c + sign(alpha) * .14 - .07, .021) h)`;
+  const x2 = `oklch(from color(from ${x1} ${inG}) l max(c + sign(alpha) * .07 - .035, .021) h)`;
+  const bnd = `oklch(from color(from ${x2} ${inG}) none none none / calc(c * 1.6 + sign(alpha) * .0576 + .0608))`;
+  const pExpr = `oklch(from color-mix(in oklch, var(--v), ${bnd}) l calc(c - max(0, .625 - 1.25 * alpha)) h)`;
+  const de1 = `color-mix(in oklab, color(from var(--_p) ${clipNone}), oklch(from var(--_p) calc(1 - l) c calc(h + 180)))`;
+  const nExpr = `oklch(from ${de1} hypot(l - .5, c) min(max(.056, .681 - 1.25 * alpha), .336, .00054208 / hypot(l - .5, c, 1e-6)) none / 1)`;
+  const qExpr = 'oklch(from color-mix(in oklch, var(--_p), oklch(from var(--_n) none c none / none)) l calc(2 * c - .056) h)';
+  const de2 = `color-mix(in oklab, color(from var(--_q) ${clipNone}), oklch(from var(--_q) calc(1 - l) c calc(h + 180)))`;
+  const both = `color-mix(in oklch, var(--_n), oklch(from ${de2} none none hypot(l - .5, c)))`;
+  const step = `oklch(from ${both} none min((.009975 - h) * max((c - .056) * (h - l), 0) / ((h - l) * (h - l) + 1e-10) + .1, max(.156, 2.031 - 2.5 * alpha) - c) none / none)`;
+  const fitOut = `oklch(from color-mix(in oklch, var(--_q), ${step}) l calc(2 * c - .1) h / 1)`;
+  const passExpr = `oklab(from color-mix(in oklab, color(from var(--_v) ${clipOne}), oklab(from var(--_v) calc(1 - l) calc(-1 * a) calc(-1 * b) / 1)) 0 0 0 / sign(max(0, hypot(l - .5, a, b) - .00998)))`;
+
+  const stops = Array.from({ length: GRAD_STOPS }, (_, k) => {
+    const pct = `${(k / (GRAD_STOPS - 1)) * 100}%`;
+    const sp = (k === 0 || k === GRAD_STOPS - 1) ? 'oklch' : 'var(--_h)';
+    return `--gamut--fg-s(var(--gamut-gradient-from, black), var(--gamut-gradient-to, white), ${sp}, var(--_t), ${pct})`;
+  }).join(', ');
+
+  return [
+    `@function --gamut--fg-m(--v <color>, --t, --_p <color>: ${pExpr}, --_n <color>: ${nExpr}, --_q <color>: ${qExpr}) returns <color> {\n  result: ${fitOut};\n}`,
+    `@function --gamut--fg-s(--a <color>, --b <color>, --sp, --t, --q <percentage>, --_r <color>: color-mix(in var(--sp), var(--a), var(--b) var(--q)), --_v <color>: oklch(from var(--_r) round(l, 1e-6) calc(min(4, c) * max(0, sign(l * (1 - l)))) h / calc(1 - 1.6 * c * max(0, sign(l * (1 - l))))), --_g <color>: ${passExpr}) returns <color> {\n  --_m: if(style(--_g: oklab(0 0 0 / 0)): var(--_v); else: --gamut--fg-m(var(--_v), var(--t)));\n  result: color(from color-mix(in var(--t), color(from var(--_m) ${clipNone}), color(from var(--_r) var(--t) none none none / calc(alpha * .5 + .5))) var(--t) r g b / calc(alpha * 2 - 1));\n}`,
+    `@function --gamut-fit-gradient(--gamut-gradient-from: initial, --gamut-gradient-to: initial, --gamut-gradient-hue: shorter, --_t: var(--gamut-target, srgb)) returns type(*) {\n  result: var(--gamut-gradient-from), var(--gamut-gradient-to);\n  ${FN_SUPPORTS} {\n    --_h: if(style(--gamut-gradient-hue: longer) or style(--gamut-gradient-hue: longer hue): oklch longer hue; style(--gamut-gradient-hue: increasing) or style(--gamut-gradient-hue: increasing hue): oklch increasing hue; style(--gamut-gradient-hue: decreasing) or style(--gamut-gradient-hue: decreasing hue): oklch decreasing hue; else: oklch);\n    result: ${stops};\n  }\n}`,
+  ].join('\n');
 }
 
 function wirePctGateInFn(fnCss, dag, sched) {
@@ -2305,18 +2350,25 @@ function mergeSharedPaletteHct(psCss, hcCss, sharedMacros = []) {
   const fmt = (entries) => [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((d) => `${d.name}: ${d.expr};`).join(' ');
   const toArr = (map) => [...map.entries()].map(([name, expr]) => ({ name, expr }));
-  // Only `.hct` sets `--gamut--ph-sk` / `--gamut--ph-fo` (in-gamut secant skip via `MIX_COLOR_BANK[6]`),
-  // while shared `p0Col` (`MIX_COLOR_BANK[7]`) and `--gamut-out` stay in the single `.palette-step, .hct` rule!
+  // Each class sets `--gamut--ph-sk` / `--gamut--ph-fo` from the already-computed interior.
+  // The shared `p0Col` (`MIX_COLOR_BANK[7]`) and `--gamut-out` then avoid the secant solver for in-gamut inputs.
   const secantRegs = new Set([MIX_COLOR_BANK[7], MIX_COLOR_BANK[4], MIX_COLOR_BANK[5]]);
   const wrapSecant = (arr) => arr.map(({ name, expr }) => (
     secantRegs.has(name) ? { name, expr: `var(--gamut--ph-sk, ${expr})` }
+      : name === MIX_COLOR_BANK[1] ? { name, expr: `var(--gamut--ph-edge, ${expr})` }
       : name === '--gamut-out' ? { name, expr: `var(--gamut--ph-fo, ${expr})` }
       : { name, expr }
   ));
   const sharedRule = `.palette-step, .hct { ${fmt(wrapSecant(shared))} }`;
-  const hctInGamutRule = `${IF_SUPPORTS} {\n  .palette-step { --gamut--ph-fo: initial; --gamut--ph-sk: initial; }\n  .hct { ${MIX_COLOR_BANK[6]}: color(from var(${MIX_COLOR_BANK[1]}) srgb-linear 0 0 0 / alpha); --gamut--ph-fo: if(style(--gamut--ph-sk): if(style(${MIX_NUM_BANK[2]}: 99): color-mix(in srgb, color(from var(${MIX_COLOR_BANK[1]}) srgb-linear r g b / 1), color(srgb 1 1 1) calc(var(${MIX_NUM_BANK[3]}) * 50%)); else: color(from var(${MIX_COLOR_BANK[1]}) srgb r g b / 1)); else: initial); --gamut--ph-sk: if(style(${MIX_COLOR_BANK[6]}: color(srgb-linear 0 0 0)): transparent; else: initial); }\n}`;
+  const interiorGuard = (cls, probe) => `.${cls} { ${probe}: color(from var(${MIX_COLOR_BANK[1]}) srgb-linear 0 0 0 / alpha); --gamut--ph-fo: if(style(--gamut--ph-sk): if(style(${MIX_NUM_BANK[2]}: 99): color-mix(in srgb, color(from var(${MIX_COLOR_BANK[1]}) srgb-linear r g b / 1), color(srgb 1 1 1) calc(var(${MIX_NUM_BANK[3]}) * 50%)); else: color(from var(${MIX_COLOR_BANK[1]}) srgb r g b / 1)); else: initial); --gamut--ph-sk: if(style(${probe}: color(srgb-linear 0 0 0)): transparent; else: initial); }`;
+  const hctInGamutRule = `${IF_SUPPORTS} {
+    .palette-step { --gamut--ph-edge: if(style(--gamut--mt-yf: color(srgb-linear 0 1 0)): color(srgb-linear 0 0 0 / 0); else: initial); }
+    .hct { --gamut--ph-edge: initial; }
+    ${interiorGuard('palette-step', MIX_COLOR_BANK[6])}
+    ${interiorGuard('hct', MIX_COLOR_BANK[6])}
+  }`;
   // Unset `--gamut-chroma-scale` IACVT-aborts `pow()` in all 3 engines, falling back to `--gamut--n0`'s initial `0` (`scale = 1`).
-  const psBody = fmt(toArr(ps.decls))
+  const psBody = fmt(wrapSecant(toArr(ps.decls)))
     .replaceAll(adInline, 'var(--gamut--ps-ad)')
     .replaceAll(cnInline, 'var(--gamut--ps-cn)')
     .replace('var(--gamut-chroma-scale, 1)', 'var(--gamut-chroma-scale)');
@@ -2469,10 +2521,7 @@ export function compileMixBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
       const hcFn = lowerFn(hcFnDag, hcFnSched, pool, spec.fnOpts);
       fnByPart.set(name, hcFn.css);
     } else if (name === 'fit-gradient') {
-      const fgFnDag = buildFitGradientDag({ forFn: true });
-      const fgFnSched = scheduleDag(fgFnDag, spec.scheduleOpts);
-      const fnOut = lowerFn(fgFnDag, fgFnSched, pool, spec.fnOpts);
-      fnByPart.set(name, fnOut.css);
+      fnByPart.set(name, buildFitGradientFnCss());
     } else {
       const fnOut = lowerFn(spec.dag, sched, pool, spec.fnOpts);
       fnByPart.set(name, fnOut.css);

@@ -156,25 +156,28 @@ export function buildCiede2000FitDag({
   };
 
   // Pass 0 local CIEDE2000 metric evaluated once at p1 (scaled by SL1, effective chroma 0.85 * C1').
-  // Factor the 2x2 opponent metric Q = M^T M into upper-triangular Cholesky U = diag(u11, u22) * [[1, sh], [0, 1]]:
-  // U^T U = M^T M so all Pass 0 norms and dot products match the full rotated CIEDE2000 metric with zero trig per sample.
-  // Store l = 50 + 25*sh (in [24, 76]), a = 0.25*u11 (in [0.04, 0.44]), b = 0.25*u22 (in [0.02, 0.43]) in full float32
-  // so applyM1 transfers each scalar via unpinned alpha with zero `packed` hop and zero channel rescaling.
+  // Hoist SL into `m1Pre` and `sqrt(q11)` into `m1p` so neither is expanded multiple times, and store
+  // `0.5 + 0.25*sh` directly in `m1`'s alpha alongside `a = 0.25*u11`, `b = 0.25*u22`.
   const sc1 = d.add(1, d.mul(0.003825, d.max(0, 'c')));
   const sh1 = d.add(1, d.mul(0.001275, d.max(0, 'c'), T));
-  const m1k = d.rel(p1, 'lch', [d.div(d.mul(50, SL), sc1), d.div(d.mul(50, SL), sh1), 'h'], rtAl);
+  const m1Pre = d.rel(p1, 'lch', [SL, 'c', 'h'], rtAl);
+  const m1k = d.rel(m1Pre, 'lch', [d.div(d.mul(4, 'l'), sc1), d.div(d.mul(4, 'l'), sh1), 'h'], 'alpha');
   const c2h = d.cos(d.mul(PI90, 'h')), s2h = d.sin(d.mul(PI90, 'h'));
   const l2 = d.mul('l', 'l'), c2 = d.mul('c', 'c');
   const lcR = d.mul(d.sub(1, 'alpha'), 'l', 'c');
   const q11 = d.max(1e-9, d.add(d.mul(0.5, d.add(l2, c2)), d.mul(0.5, d.sub(l2, c2), c2h), d.mul(lcR, s2h)));
   const q12 = d.sub(d.mul(0.5, d.sub(l2, c2), s2h), d.mul(lcR, c2h));
-  const sQ11 = d.sqrt(q11);
-  const m1q = d.rel(m1k, 'lch', [
-    d.add(50, d.mul(25, d.div(q12, q11))),
-    d.mul(0.005, sQ11),
+  const m1p = d.rel(m1k, 'lch', [
+    d.sqrt(q11),
+    d.add(200, q12),
+    d.mul('l', 'c', d.sqrt(d.max(1e-12, d.mul('alpha', d.sub(2, 'alpha'))))),
+  ], 1);
+  const m1q = d.rel(m1p, 'lch', [
+    d.add(50, d.mul(25, d.div(d.sub('c', 200), d.max(1e-9, d.mul('l', 'l'))))),
+    d.mul(0.0625, 'l'),
     0,
-  ], d.div(d.mul(0.005, 'l', 'c', d.sqrt(d.max(1e-12, d.mul('alpha', d.sub(2, 'alpha'))))), sQ11));
-  const m1 = pin(lab(m1q, ['l', 'a', 'alpha'], 1), 'm1', true);
+  ], d.div(d.mul(0.0625, 'h'), d.max(1e-5, 'l')));
+  const m1 = pin(lab(m1q, [0, 'a', 'alpha'], d.mul(0.01, 'l')), 'm1', true);
 
   // Pick one face of the target RGB cube by weighted overflow, storing its code (1/4, 1/2, 3/4) in alpha.
   const scoreCh = (x, i) => {
@@ -191,7 +194,7 @@ export function buildCiede2000FitDag({
   // Apply Pass 0 local Cholesky metric U to a half-difference lab color (50 + dL, da, db / none).
   const negSeedLab = lab(seed, [d.sub(100, 'l'), d.neg('a'), d.neg('b')], null);
   const applyM1 = (diffLab, { double = false } = {}) => {
-    const s1 = lab(mix(diffLab, lab(m1, empty, d.mul(0.01, 'l'))), ['l', d.add('a', d.mul(4, d.sub('alpha', 0.5), 'b')), 'b'], null);
+    const s1 = lab(mix(diffLab, lab(m1, empty, 'alpha')), ['l', d.add('a', d.mul(4, d.sub('alpha', 0.5), 'b')), 'b'], null);
     const k = double ? 8 : 4;
     const s2 = lab(mix(s1, lab(m1, empty, 'a')), ['l', d.mul(k, 'alpha', 'a'), 'b'], null);
     return lab(mix(s2, lab(m1, empty, 'b')), [
@@ -315,7 +318,7 @@ export function buildCam16FitDag({ coeff = FACE_COEFFICIENTS, asFunction = false
   // Test the encoded input against its clip. Both sides agree inside
   // the cube and the outside path reuses the unclipped coordinates.
   const e0 = encoded(inSafe);
-  const target = d.pin(ucs(guarded), { name: 'ut', reason: 'target-ucs' });
+  const target = d.pin(ucs(e0), { name: 'ut', reason: 'target-ucs' });
 
   // Encode the fixed channel as 1/4, 1/2 or 3/4 in alpha. Adding its
   // signed mask before clipping holds it at zero or one on that face.
@@ -765,8 +768,10 @@ function buildColorExtractReadbackRules() {
   // colors hit color(xyz 0 0 0). Keep @container rules FLAT with `(not opaque) and ...`
   // on the left so Firefox Stylo short-circuits all 59 non-opaque bit queries before
   // parsing their relative color expressions (nested @container evaluates inner rules first!).
+  // `alphaOpaque` tests y + z == 0 so ALL opaque float/wide-gamut colors skip all 19 alpha queries.
   const opaque = 'style(--gamut--cx-p2: color(xyz 0 0 0))';
   const s8Cond = 'style(--gamut--cx-p2: color(from var(--gamut--cx-q2) / calc(1 - x)))';
+  const alphaOpaque = 'style(--gamut--cx-p2: color(from var(--gamut--cx-q2) / calc(1 - y - z)))';
   const short = 'style(--gamut--cx-is8: 1)';
   const containerRules = [];
   const readNoIfLow = [], readNoIfHi = [], readIf = [];
@@ -778,7 +783,7 @@ function buildColorExtractReadbackRules() {
     const qSrc = src === '--gamut--cx-p1' ? '--gamut--cx-q1' : '--gamut--cx-q2';
     return `style(${src}:color(from var(${qSrc}) / ${bit}))`;
   };
-  const bitsRange = (prefix, src, kw, count) => {
+  const bitsRange = (prefix, src, kw, count, { gate = null } = {}) => {
     const varTerms = [], ifTerms = [];
     for (let j = 0; j < count; j++) {
       const name = `--gamut--cx-b${prefix}${j}`;
@@ -786,6 +791,8 @@ function buildColorExtractReadbackRules() {
       const cond = bitCond(src, kw, j, j === count - 1);
       if (prefix[0] === '1' && j < 8) {
         containerRules.push(`@container ${cond} { ${name}: ${val}; }`);
+      } else if (gate) {
+        containerRules.push(`@container (not ${opaque}) and ${gate} and ${cond} { ${name}: ${val}; }`);
       } else {
         containerRules.push(`@container (not ${opaque}) and ${cond} { ${name}: ${val}; }`);
       }
@@ -808,8 +815,8 @@ function buildColorExtractReadbackRules() {
     readIf.push(`--gamut--cx-p1${c}: calc(${bits.low} + if(${short}: 0; else: ${bits.high}));`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
   }
   const eBits = bitsRange('2e', '--gamut--cx-p2', 'x', 10);
-  const al0Bits = bitsRange('a0', '--gamut--cx-p2', 'y', 10);
-  const al1Bits = bitsRange('a1', '--gamut--cx-p2', 'z', 9);
+  const al0Bits = bitsRange('a0', '--gamut--cx-p2', 'y', 10, { gate: `(not ${alphaOpaque})` });
+  const al1Bits = bitsRange('a1', '--gamut--cx-p2', 'z', 9, { gate: `(not ${alphaOpaque})` });
   readNoIfLow.push(
     '--gamut--cx-re: var(--gamut--cx-p2e);',
     '--gamut--cx-p2e: 0;',
@@ -820,7 +827,7 @@ function buildColorExtractReadbackRules() {
   readIf.push(
     '--gamut--cx-re: var(--gamut--cx-p2e);',
     `--gamut--cx-p2e: if(${short}: 0; else: calc(${eBits.ifSum}));`,
-    `--gamut-alpha: if(${opaque}: 1; else: calc(1 - (${al0Bits.ifSum} + 1024 * (${al1Bits.ifSum})) / ${ALPHA_P}));`,
+    `--gamut-alpha: if(${opaque}: 1; ${alphaOpaque}: 1; else: calc(1 - (${al0Bits.ifSum} + 1024 * (${al1Bits.ifSum})) / ${ALPHA_P}));`,
   );
 
   // Exact sRGB 8-bit decode (continuous join at c = 10.3143002506624)
@@ -937,7 +944,7 @@ function buildColorExtractReadbackRules() {
     `--gamut--cx-q${i}: ${readbackSource(`var(--gamut--cx-p${i})`, 'xyz')};`).join(' ')} }`;
   const sharedRule = `:is(.gamut-color-extract, .gamut-color-extract-read) {\n  ${spaceBlocks.join('\n  ')}\n}`;
   const ifBlock = `${IF_SUPPORTS} {\n  .gamut-color-extract { ${[...readIf, ...l8Decls, ...ifPartsDecls].join(' ')} }\n  :is(.gamut-color-extract, .gamut-color-extract-read):is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: if(${short}: var(--gamut--cx-e8${c},0); else: var(--gamut--cx-sl${c},0));`).join(' ')} }\n}`;
-  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${readNoIfLow.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) { ${alphaNoIfDecl} }\n    @container (not ${opaque}) and (not ${s8Cond}) { ${readNoIfHi.join(' ')} ${floatNoIfDecls.join(' ')} }\n    ${containerRules.join('\n    ')}\n  }\n  .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  @container (not ${opaque}) and (not ${s8Cond}) {\n    .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }\n  }\n}`;
+  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${readNoIfLow.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) and (not ${alphaOpaque}) { ${alphaNoIfDecl} }\n    @container (not ${opaque}) and (not ${s8Cond}) { ${readNoIfHi.join(' ')} ${floatNoIfDecls.join(' ')} }\n    ${containerRules.join('\n    ')}\n  }\n  .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  @container (not ${opaque}) and (not ${s8Cond}) {\n    .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }\n  }\n}`;
 
   return [hostProbe, sharedRule, ifBlock, noIfBlock];
 }

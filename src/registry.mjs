@@ -112,6 +112,10 @@ export const SVG_FILTERS = [
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
+  allRegisters: 141,
+  mixRegisters: 65,
+  mixBr11: 9300,
+  paletteStepRegisters: 14,
   // Compiled declarations. Limits are raw bytes, Brotli 11 bytes, registrations.
   // Maximum raw bytes per trimmed bound class, including wide target overrides.
   bound: {

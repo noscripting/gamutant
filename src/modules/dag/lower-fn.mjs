@@ -395,7 +395,8 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       }
       const isOkhsl = dag.name === 'okhsl-from' && prop === '--gamut-target';
       const isSoftProof = dag.name === 'soft-proof' && prop === '--gamut-press';
-      if (!isOkhsl && !isSoftProof) continue;
+      const isSpectral = dag.name === 'spectral-31' && prop === '--gamut-illuminant';
+      if (!isOkhsl && !isSoftProof && !isSpectral) continue;
       const score = info.count * 10000 + coldCost;
       if (score > bestScore) { bestScore = score; bestProp = prop; bestVals = [...info.vals]; }
     }
@@ -972,6 +973,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
 
   // Emit result expression (with native if() for readback / projection).
   let resultExpr;
+  let projMeta = null;
   const projectionRecords = [];
   if (opts.overrideResultExpr) {
     resultExpr = opts.overrideResultExpr(mkRef(-1), { localName, dag, resolveSupports });
@@ -1001,6 +1003,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (useDirectKernel) {
       projectionRecords.push({ id: -1, name: '--_ptgt', kind: 'barrier', syntax: '<color>', expr: substAll(target) });
       rhs = 'var(--_ptgt)';
+      projMeta = { point, rhs, search: substAll(search) };
     }
     const pick = `if(style(${point}: ${rhs}): var(${point}); else: ${search})`;
     resultExpr = emitColorOrAny(dag, resolveSupports(outId), id => id === solution.id ? pick : ref(id), emitOpts);
@@ -1321,6 +1324,91 @@ export function lowerFn(dag, sched, pool, opts = {}) {
         slowFnCss,
         `@function ${kernelName}(${fastParams.join(', ')})${leafRetClause} {`,
         `  result: if(style(--_kf: oklab(0 0 0 / 0)): ${outDirect}; else: ${slowCall});`,
+        `}`,
+      ].join('\n');
+    }
+  }
+  // Call-by-need projection-guard lazy thunk splitting for `dag.meta.projection`
+  // (`fit-screen`, `minde-3d`, `cam16-fit`, `ciede2000-fit`):
+  // Evaluates ONLY the in-gamut gate (`point` + `--_ptgt` + prerequisites) in the fast kernel,
+  // deferring all 5-14 out-of-gamut solver barriers into a private lazy `--gamut--kp-<slug>()` thunk!
+  if (!kernelCss && projMeta && dag.name !== 'fit-screen' && !opts._noProjSplit && resultExpr.includes(projMeta.search)) {
+    const orderedK = topoOrderParams(kernelParamItems);
+    const byName = new Map(orderedK.map((it) => [it.name, it]));
+    const bodyDeclMap = new Map();
+    for (const ln of kernelBodyLines) {
+      const m = /^\s*(--[\w-]+):\s*([\s\S]+);$/.exec(ln);
+      if (m) bodyDeclMap.set(m[1], m[2]);
+    }
+    const outerNoSearch = resultExpr.replace(projMeta.search, '');
+    const fastNeeded = new Set([projMeta.point, '--_ptgt']);
+    const scanFast = (txt) => {
+      for (const m of txt.matchAll(/(?:var|style)\(\s*(--[\w-]+)/g)) {
+        if (!fastNeeded.has(m[1])) {
+          fastNeeded.add(m[1]);
+          if (byName.has(m[1])) scanFast(byName.get(m[1]).expr);
+          if (bodyDeclMap.has(m[1])) scanFast(bodyDeclMap.get(m[1]));
+        }
+      }
+    };
+    scanFast(outerNoSearch);
+    for (const nm of [...fastNeeded]) {
+      if (byName.has(nm)) scanFast(byName.get(nm).expr);
+      if (bodyDeclMap.has(nm)) scanFast(bodyDeclMap.get(nm));
+    }
+    const fastItems = orderedK.filter((it) => fastNeeded.has(it.name));
+    const slowItems = orderedK.filter((it) => !fastNeeded.has(it.name));
+    if (slowItems.length >= 2) {
+      const slowNames = new Set(slowItems.map((it) => it.name));
+      const fastBodyLines = [];
+      const slowBodyLines = [];
+      for (const ln of kernelBodyLines) {
+        const m = /^\s*(--[\w-]+):/.exec(ln);
+        if (m && fastNeeded.has(m[1])) fastBodyLines.push(ln);
+        else slowBodyLines.push(ln);
+      }
+      const slowName = `--gamut--kp-${slug}`;
+      const slowBlob = [...slowItems.map((it) => it.expr), ...slowBodyLines, projMeta.search].join(' ');
+      const slowExplicit = [];
+      const slowExplicitParams = [];
+      for (const it of fastItems) {
+        if (!slowNames.has(it.name) && slowBlob.includes(it.name)) {
+          slowExplicit.push(it.name);
+          slowExplicitParams.push(it.syntax ? `${it.name} ${it.syntax}` : it.name);
+        }
+      }
+      for (const d of noneSentinelDecls) {
+        if (!slowNames.has(d.name) && !slowExplicit.includes(d.name) && slowBlob.includes(d.name)) {
+          slowExplicit.push(d.name);
+          slowExplicitParams.push(d.name);
+        }
+      }
+      for (const ln of fastBodyLines) {
+        const m = /^\s*(--[\w-]+):/.exec(ln);
+        if (m && !slowNames.has(m[1]) && !slowExplicit.includes(m[1]) && slowBlob.includes(m[1])) {
+          slowExplicit.push(m[1]);
+          slowExplicitParams.push(m[1]);
+        }
+      }
+      const slowParamList = [
+        ...slowExplicitParams,
+        ...slowItems.map((it) => (it.syntax ? `${it.name} ${it.syntax}: ${it.expr}` : `${it.name}: ${it.expr}`)),
+      ];
+      const slowRet = returnType === '<color>' ? ' returns <color>' : '';
+      const slowCall = `${slowName}(${slowExplicit.map((nm) => `var(${nm})`).join(', ')})`;
+      const slowFnCss = [
+        `@function ${slowName}(${slowParamList.join(', ')})${slowRet} {`,
+        ...slowBodyLines,
+        `  result: ${projMeta.search};`,
+        `}`,
+      ].join('\n');
+      const fastParams = fastItems.map((it) => (it.syntax ? `${it.name} ${it.syntax}: ${it.expr}` : `${it.name}: ${it.expr}`));
+      const fastResult = resultExpr.replace(projMeta.search, slowCall);
+      kernelCss = [
+        slowFnCss,
+        `@function ${kernelName}(${fastParams.join(', ')})${leafRetClause} {`,
+        ...fastBodyLines,
+        `  result: ${fastResult};`,
         `}`,
       ].join('\n');
     }

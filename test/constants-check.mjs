@@ -202,11 +202,18 @@ const MACHADO_LIST = [
   ['Machado 2009 deutan', [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]]],
   ['Machado 2009 tritan', [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.3039]]],
 ];
+const WCAG_W = [0.2126, 0.7152, 0.0722];
 for (const [kind, mat] of MACHADO_LIST) {
   mat.forEach((r, i) => {
     REF.push([`${kind}, row ${i + 1}`, r]);
     REF.push([`${kind}, row ${i + 1} less the identity's`, r.map((x, j) => +(x - (i === j ? 1 : 0)).toFixed(6))]);
   });
+  // Exact sev=1 WCAG luminance dot combinations WCAG_W^T · diag(u) · M_cvd (1-hop Machado ray folding in .gamut-apca-text)
+  for (const [u0, u1, u2] of [[1, 1, 1], [0, 1, 1], [1, 1, 0], [1, 0, 1], [0, 1, 0], [0, 0, 1]]) {
+    const row = [0, 1, 2].map((j) => (u0 ? WCAG_W[0] * mat[0][j] : 0) + (u1 ? WCAG_W[1] * mat[1][j] : 0) + (u2 ? WCAG_W[2] * mat[2][j] : 0));
+    REF.push([`${kind} WCAG dot (${u0}${u1}${u2})`, row]);
+    REF.push([`${kind} 2x WCAG dot (${u0}${u1}${u2})`, row.map((v) => 2 * v)]);
+  }
   for (const sp of ['display-p3', 'rec2020']) {
     const OUT = combine(X2S_M, LINEAR_TO_XYZ[sp]), IN = inv(OUT);
     const MD = combine(IN, combine(mat, OUT));

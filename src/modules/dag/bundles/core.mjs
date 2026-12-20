@@ -2,7 +2,7 @@
 //
 // Ports all 9 parts of `gamutant.css` (`BUNDLES.core`) onto the clean-sheet Typed Color-Math DAG:
 //   1. `fit-screen`  — 6-step chord + secant hardware-ALU GMA, same-element `--gamut-target`, `.current`, `--gamut-fit-screen()`
-//   2. `screen-edge` — 7-step midpoint bisection edge finder, FL5 `--gamut-rel`, Chrome none-hue guard, `.current`, `--gamut-screen-edge()`
+//   2. `screen-edge` — first crossing by bisection, outer crossing by fitted RGB faces, FL5 `--gamut-rel`, Chrome none-hue guard, `.current`, `--gamut-screen-edge()`
 //   3. `pipe`        — 64-combo (8x8) zero-@container zero-if() 2-stage runtime stage mux
 //   4. `check`       — 0-calc() same-element 6-target perceptual in-gamut detector (`--gamut-in-gamut`)
 //   5. `alpha`       — CSS Color 5 `alpha()` via `select(supports: 'not-alpha')` + HDR-safe Q3 guard, `--gamut-alpha()`
@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: MIT
 
 import { brotliCompressSync, constants as zlibConst } from 'node:zlib';
+import { edgeFaces } from '../edge-faces.mjs';
 import { Dag, SPACE_CHANNELS } from '../ir.mjs';
 import { scheduleDag } from '../schedule.mjs';
 import { lowerClass } from '../lower-class.mjs';
@@ -608,7 +609,8 @@ export function buildFitScreenDag({ n = 5, aim = 0.01998, forFn = false } = {}) 
 }
 
 // ---------------------------------------------------------------------------
-// 2. screen-edge — bisection of the first and possible second exit
+// 2. screen-edge. Static evaluation keeps the two bisections. The class
+// and function emitters replace the outer search with edgeFaces().
 // ---------------------------------------------------------------------------
 const EDGE_WIDTHS = Array.from({ length: 14 }, (_, k) => 0.768 / 2 ** (k + 1));
 const EDGE_COARSE = EDGE_WIDTHS.slice(0, 7);
@@ -760,7 +762,7 @@ export function buildScreenEdgeDag({ edgeL = 0.15, forFn = false } = {}) {
   const b1Node = d.pin(d.mix('oklch', c2Res, c1), { name: '--gamut--c3', reason: 'se-b1' });
 
   // In-gamut lower bound (alpha in {0.5, 1} -> 2*al - 1 in {0, 1}: never alpha=0, never negative hue wrap!)
-  const margin = forFn ? d.num(0.0002, 1) : d.input('--gamut--se-margin', { kind: 'num', defaultVal: 0.0002 });
+  const margin = d.num(0.0002, 1);
   const inFlag = d.rel(
     d.rel(seSd, tgt, [0, 0, 0], d.add(0.75, d.mul(0.25, d.sign(d.add(inCube, margin))))),
     'oklch',
@@ -1415,39 +1417,58 @@ function screenEdgeFnHwbCss(fnCss) {
     .replace(mCall[0], `\n    @supports ${APPLE_SYSTEM_FONT} { --_wk: 1; }${mCall[0]}`);
 }
 
-// Keep the same two searches when a wide RGB trip would move the trial.
-// A zero channel may be a clipped negative, so it cannot prove that the
-// input is in gamut. The outer search still allows .004 above the ceiling.
-function safariEdgeCss() {
-  const start = 'oklch(from var(--gamut--c0) l .768 h / .384)';
-  const target = 'var(--gamut--tgt)';
-  const search = (seed, widths, direction, oneSided = false) => widths.reduce((trial, width, i) => {
-    const last = oneSided && i === widths.length - 1;
-    return chromaStep(trial, 'var(--gamut--se-axis)', target, last ? `min(0, ${direction})` : direction, last ? 2 * width : width);
-  }, seed);
-  const first = search(start, EDGE_WIDTHS, 'var(--gamut--se-in)');
-  const outer = search(start, EDGE_COARSE, 'var(--gamut--se-outer)');
-  const fine = search('oklch(from var(--gamut--c2) l calc(c + .0256) h / calc((c + .0256) / 2))', EDGE_FINE, 'var(--gamut--se-fine)', true);
-  const candidate = `oklch(from ${fine} l max(0, c - .00004) h / calc(max(0, c - .00004) * max(0, sign(c - .0211)) / 1.5))`;
+// Replace the second search in the function with the same fitted faces.
+// The first search remains live for the high-lightness yellow sliver.
+function screenEdgeFnFaces(css) {
+  const faces = edgeFaces(SEED, '--_u3', 'var(--_edge-h,264.05201)');
+  const outer = /color-mix\(in oklch, (oklch\(from color\(from oklch\(from oklch\(from color\(from [^;]+?alpha none none \/ 1\)), oklch\(from color-mix\(in oklch, oklch\(from var\(--_b2\)/;
+  const old = css.match(outer)?.[1];
+  if (!old || !old.includes('var(--_u5)')) throw Error('Missing screen-edge function outer exit');
+  // A coarse first search can cross the gap. Ignore that result whenever
+  // the outer point was accepted, except next to the white roof.
+  const start = css.indexOf('color-mix(in oklch, ' + old);
+  const end = css.indexOf(', oklch(from color-mix(in oklch, oklch(from var(--_u1) l c none', start);
+  if (end < 0) throw Error('Missing screen-edge function input guard');
+  const pair = css.slice(start, end).replace(old, 'var(--_outer)');
+  return (css.slice(0, start) + 'var(--_pair)' + css.slice(end))
+    .replace('max(c, l * 1.5, h / 100)', 'max(c * if(style(--_tag: oklch(.5 1 0)): 1; else: (1 - sign(l))), l * 1.5, h / 100)')
+    .replace('--_b4 <number>:', `--_pair <color>: ${pair}, --_axis <color>: var(--_u1), --_b4 <number>:`)
+    // Match the class's storage boundary. Rounding the axis an extra
+    // time in WebKit, or one time less in Blink, moves the cyan root.
+    .replace(/^  result: oklch.*$/m, line => line.replaceAll('var(--_u1)', 'if(style(--_wk: 1): var(--_u1); else: var(--_axis))'))
+    .replace('--_b2 <color>: ', `--_tag <color>: ${faces.flag('var(--_b0)')}, --_outer <color>: ${faces.fn}, --_b2 <color>: `)
+    .replace('--_wk: 1;', '--_wk: 1; --_edge-h: 264.05204;')
+    .replace(/^    --_u[45]: [^;]+;\n/gm, '');
+}
+
+// Safari can clip negative RGB channels. Keep its first search on the
+// original hue and lightness axis. The outer fit uses the unrounded input.
+function safariEdgeCss(out) {
+  // A zero channel can mean either clipping or a true boundary color such
+  // as #00f. Compare the clipped target against the original in XYZ.
+  // The mix stores half the difference. Test all three coordinates.
+  const axis = 'var(--gamut--se-m0)';
+  const clipped = `color(from ${axis} var(--gamut--tgt) clamp(0,r,1) clamp(0,g,1) clamp(0,b,1)/1)`;
+  const negated = `color(from ${axis} xyz-d65 calc(-1*x) calc(-1*y) calc(-1*z)/1)`;
+  const half = `color-mix(in xyz-d65,${clipped},${negated})`;
+  const same = `color(from ${half} xyz-d65 0 0 0/calc(.75 + .25*sign(1e-6 - max(abs(x),abs(y),abs(z)))))`;
+  const test = /color\(from var\(--gamut--se-m0\) var\(--gamut--tgt\) 0 0 0 \/ calc\([^;]*?\)\)(?= none none none\))/;
+  if (!test.test(out)) throw Error('Missing screen-edge in-gamut check');
+  const first = EDGE_WIDTHS.reduce((trial, width) =>
+    chromaStep(trial, 'var(--gamut--se-axis)', 'var(--gamut--tgt)', 'var(--gamut--se-in)', width),
+    'oklch(from var(--gamut--c0) l .768 h / .384)');
   return `@supports ${WEBKIT_WITHOUT_IF} {
   .gamut-screen-edge {
     --gamut--se-axis: oklch(from var(--gamut--c0) l none h / none);
     --gamut--se-in: ${INSIDE_RGB};
-    --gamut--se-outer: sign(min(g, b, 1.004 - max(r, g, b)) - 1e-6);
-    --gamut--se-fine: sign(min(g, b, 1 - max(r, g, b)) - 1e-6);
-    --gamut--se-margin: -1e-6;
+    --gamut--se-pack: min(.499999,c/3) + .5*max(0,sign(h - 240));
+    --gamut--se-accept: mod(2*alpha,1)*max(0,sign(min(r + .0001*round(alpha),g,b,1 - max(r,g,b)) - 1e-6));
+    --gamut-out: ${out.replace(test, same)};
     --gamut--c1: oklch(from ${first} l c h / 1);
-    --gamut--c2: oklch(from ${outer} l max(0, c - .03) h / 1);
-    --gamut--gma-pass: oklch(from color(from ${candidate} ${target} 0 0 0 / calc(alpha * max(0, var(--gamut--se-in)))) alpha none none / 1);
   }
 }`;
 }
 
-// Zero-duplication target-aware Chrome/WebKit if() gates for .gamut-screen-edge:
-// 1. WebKit-only sRGB `hwb()` 12-step SIC loop (`hwb(from ... h w b / sign(min(w, b) - 1e-4))`, -9% WebKit; avoids Blink if() token-scan penalty).
-// 2. Skips the 2 wide-gamut coarse prefix steps (0.768 -> 0.384 -> 0.192) on sRGB and Display P3 (bit-exact `0.192`).
-// 3. Skips Exit 2 (c2, 15 steps) outside concave wedges (~95.6% of non-ProPhoto colors), checking common `oklch(0 0.5 0)` first.
-// 4. Skips the white-roof secant (`roofFrac`, 6 color(from) + 2 color-mix) whenever L < 0.94 (94%+ of all colors).
 function screenEdgeConcaveGateCss(partCss) {
   const mC1 = partCss.match(/--gamut--c1:\s*([^;]+);/);
   const mC2 = partCss.match(/--gamut--c2:\s*([^;]+);/);
@@ -1455,14 +1476,12 @@ function screenEdgeConcaveGateCss(partCss) {
   if (!mC1 || !mC2 || !mC3) throw new Error('screenEdgeConcaveGateCss: missing --gamut--c1, --gamut--c2, or --gamut--c3');
   const c1Decl = mC1[0];
   const c1ExprFull = mC1[1].trim();
-  const c2Expr = mC2[1].trim();
   const c3Expr = mC3[1].trim();
   const splitMarker = ', oklch(from color-mix(in oklch, oklch(from var(--gamut--c1)';
   const idx = c3Expr.indexOf(splitMarker);
   if (idx < 0 || !c3Expr.startsWith('color-mix(in oklch, ') || !c3Expr.endsWith(')')) {
     throw new Error('screenEdgeConcaveGateCss: unexpected --gamut--c3 shape');
   }
-  const c2ResExpr = c3Expr.slice('color-mix(in oklch, '.length, idx);
   const c1Expr = c3Expr.slice(idx + 2, -1);
   // Splice 2-step 0.768->0.192 wide-gamut prefix in --gamut--c1 behind var(--gamut--se-s0, <prefix>) with zero duplication
   const mStart = c1Decl.match(/oklch\(from color\(from oklch\(from color\(from oklch\(from var\(--gamut--c0\) l 0?\.768 h/);
@@ -1477,16 +1496,41 @@ function screenEdgeConcaveGateCss(partCss) {
   const preSub = c1Decl.slice(preStart, mEnd.index + mEnd[0].length);
   const hwbC1 = buildHwbC1Expr('var(--gamut--c0)', 'oklch(from var(--gamut--c0) l none h / 1)');
   const c1Patched = c1ExprFull.replace(preSub, `var(--gamut--se-s0, ${preSub})`);
+  const faces = edgeFaces(`var(--gamut--sd, ${SEED})`, '--gamut--tgt', 'var(--gamut--edge-h,264.05204)');
+  const out = partCss.match(/--gamut-out:\s*([^;]+);/)[1];
   const patched = partCss
-    .replace(mC1[0], `--gamut--c1: var(--gamut--se-hwb, ${c1Patched});`)
-    .replace(mC2[0], `--gamut--fs-run: ; --gamut--c2: var(--gamut--fs-run) ${c2Expr};`)
-    .replace(mC3[0], `--gamut--c3: color-mix(in oklch, var(--gamut--gma-pass, ${c2ResExpr}), var(--gamut--se-rf, ${c1Expr}));`);
-  // Encode concave wedge in l ({0, 0.5, 1}) and roof need (L >= 0.94) in c ({0.5, 1}) — 0 extra registers!
-  const flagExpr = 'oklch(from var(--gamut--c0) calc(max(0, sign(8 - abs(h - 264))) + 0.5 * max(0, sign(max(22 - abs(h - 210), min(l - 0.95, 8 - abs(h - 103)))))) calc(0.5 + 0.5 * max(0, sign(l - 0.94))) 0 / 1)';
-  const skipC2 = 'style(--gamut--c4: oklch(0 0.5 0)) or style(--gamut--c4: oklch(0 1 0)) or ((style(--gamut--c4: oklch(0.5 0.5 0)) or style(--gamut--c4: oklch(0.5 1 0))) and (not style(--gamut--tgt: prophoto-rgb)))';
-  const skipRoof = 'style(--gamut--c4: oklch(0 0.5 0)) or style(--gamut--c4: oklch(0.5 0.5 0)) or style(--gamut--c4: oklch(1 0.5 0))';
-  const gate = `${IF_SUPPORTS} {\n  .gamut-screen-edge {\n    --gamut--c4: ${flagExpr};\n    --gamut--se-s0: if(style(--gamut--tgt: srgb) or style(--gamut--tgt: display-p3): oklch(from var(--gamut--c0) l 0.192 h / 1); else: initial);\n    --gamut--gma-pass: if(${skipC2}: oklch(0 none none / 1); else: initial);\n    --gamut--fs-run: if(style(--gamut--gma-pass): initial; else: );\n    --gamut--se-rf: if(${skipRoof}: oklch(from var(--gamut--c1) none c none / none); else: initial);\n  }\n}\n@supports ${APPLE_SYSTEM_FONT} and ${IF_SUPPORTS.replace(/^@supports\s*/, '')} {\n  .gamut-screen-edge {\n    --gamut--se-hwb: if(style(--gamut--tgt: srgb): ${hwbC1}; else: initial);\n  }\n}`;
-  return `${patched}\n${gate}\n${safariEdgeCss()}`;
+    .replace(mC1[0], `--gamut--c1: var(--gamut--edge-first, var(--gamut--se-hwb, ${c1Patched}));`)
+    .replace(mC2[0], `--gamut--c2: ${faces.eager};`)
+    .replace(mC3[0], `--gamut--c3: color-mix(in oklch, var(--gamut--c2), var(--gamut--se-rf, ${c1Expr}));`);
+  // The base rule also serves Firefox and shipping Safari. With if(),
+  // evaluate only the relevant face. Blink can store the normalized
+  // input once for three reads. WebKit needs the original near grey.
+  // A second OKLab rounding moves hue 140 to 140.2677 at C=.0001.
+  const skipRoof = ['0', '.75', '.5', '1'].map(l => `style(--gamut--c4: oklch(${l} .5 0))`).join(' or ');
+  // An unresolved currentColor matches no literal tag. Only skip the
+  // first crossing on a positive match for a resolved split interval.
+  const split = ['.75', '1', '.5'].map(l => `style(--gamut--c4: oklch(${l} .5 0))`).join(' or ');
+  const gate = `${IF_SUPPORTS} {
+  .gamut-screen-edge {
+    --gamut--c4: ${faces.flag('var(--gamut--c0)')};
+    --gamut--se-s0: if(style(--gamut--tgt: srgb) or style(--gamut--tgt: display-p3): oklch(from var(--gamut--c0) l 0.192 h / 1); else: initial);
+    --gamut--gma-pass: ${faces.dispatch('--gamut--c4', 'initial')};
+    --gamut--c2: var(--gamut--gma-pass, ${faces.lazy});
+    --gamut--edge-first: if(style(--gamut--c2: oklch(0 none none)): initial; ${split}: oklch(0 0 0); else: initial);
+    --gamut--se-rf: if(${skipRoof}: oklch(from var(--gamut--c1) none c none / none); else: initial);
+  }
+}
+@supports ${APPLE_SYSTEM_FONT} and ${IF_SUPPORTS.replace(/^@supports\s*/, '')} {
+  .gamut-screen-edge { --gamut--se-hwb: if(style(--gamut--tgt: srgb): ${hwbC1}; else: initial); }
+}
+@supports (not ${APPLE_SYSTEM_FONT}) and ${IF_SUPPORTS.replace(/^@supports\s*/, '')} {
+  .gamut-screen-edge {
+    --gamut--edge-h: 264.05201;
+    --gamut--c5: var(--gamut--se-m0);
+    --gamut-out: ${out.replaceAll('var(--gamut--se-m0)', 'var(--gamut--c5)')};
+  }
+}`;
+  return `${patched}\n${gate}\n${safariEdgeCss(out)}`;
 }
 
 // Single-register zero-duplication two-stage fast-path for .gamut-color-equal on Chrome 159 / WebKit 27.2:
@@ -1608,6 +1652,7 @@ export function buildCoreDags({ sharedGuard = false } = {}) {
           publicRegisters: [PUBLIC_OUT],
           extraRegisters: [
             ...CURRENT_REGISTERS,
+            { name: '--gamut--c5', syntax: '<color>', inherits: false, initial: 'transparent' },
             { name: '--gamut--c4', syntax: '<color>', inherits: false, initial: 'transparent' },
           ],
           targetDispatchCss: td.cssHead,
@@ -1848,7 +1893,7 @@ export function compileCoreBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
       const fSched = fnOpts.fnDag ? scheduleDag(fDag, scheduleOpts) : sched;
       fnOut = lowerFn(fDag, fSched, pool, fnOpts);
       const fnCss = partName === 'screen-edge'
-        ? screenEdgeFnHwbCss(fnOut.css)
+        ? screenEdgeFnFaces(screenEdgeFnHwbCss(fnOut.css))
         : partName === 'fit-screen'
           ? fitScreenFnFastCss(fnOut.css)
           : fnOut.css;

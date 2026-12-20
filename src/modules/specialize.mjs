@@ -537,19 +537,20 @@ function bindSpectrum(sheet, canonical, profile) {
   const { banks, illuminant, mode = 'reflectance' } = profile;
   if (banks !== 11 || mode !== 'reflectance' || !SPECTRAL_31_ILLUMINANT_IDS.includes(illuminant)) return;
   const selector = '.gamut-spectral-31', originals = [];
+  const ownsSpectral = (s) => s === selector || s.startsWith(':where(:is(.gamut-spectral-31,');
   canonical.walkRules(rule => {
-    if (rule.selectors.includes(selector)) originals.push(rule.toString());
+    if (rule.selectors.some(ownsSpectral)) originals.push(rule.toString());
   });
   let base;
   sheet.walkRules(rule => {
-    if (!rule.selectors.includes(selector)) return;
+    if (!rule.selectors.some(ownsSpectral)) return;
     const at = originals.indexOf(rule.toString());
     if (at < 0) throw Error('Modified gamutant rule ' + selector);
     originals.splice(at, 1);
-    if (rule.parent.name === 'layer') base = rule;
+    if (rule.parent.name === 'layer' && rule.selectors.includes(selector)) base = rule;
     // The camera modifier needs all of the general graph. Other
     // materials already appear separately in these selector lists.
-    rule.selectors = rule.selectors.map(s => s === selector ? '.gamut-spectral-camera:where(' + s + ')' : s);
+    rule.selectors = rule.selectors.map(s => ownsSpectral(s) ? '.gamut-spectral-camera:where(' + s + ')' : s);
   });
   if (originals.length || !base) throw Error('Missing gamutant rule ' + selector);
   base.cloneBefore({ selector }).removeAll().append({ prop: OUT, value: packedLight(illuminant) });
@@ -591,14 +592,51 @@ function bindGradient(sheet, canonical, profile) {
   const shorterMixRe=mixMacro ? new RegExp('color-mix\\(in oklch,oklch\\(from (color-mix\\(var\\(' + mixMacro + ',0\\) (?:calc\\([.\\d]+\\*100%\\)|[.\\d]+%|var\\(--gamut--m[\\da-z]+\\))\\)) l c h\\/none\\),oklch\\(from var\\(--gamut--g0\\) none none none\\)\\)') : null;
   const weights=new Map(base.nodes.filter(d=>/^--gamut--m[\da-z]+$/.test(d.prop) &&
     /^(0|1|\.\d+)$/.test(d.value)).map(d=>[d.prop,d.value]));
+  const arcSpace = hue === 'shorter' ? 'oklch' : `oklch ${hue} hue`;
   for (const rule of owned) {
     if (rule===plain) rule.selector=selector;
+    const isIfSupports = rule.parent.name==='supports' && /^\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)/.test(rule.parent.params);
+    const isWkIf = isIfSupports && rule.parent.params.includes('-apple-system-body');
     if (rule.selector!==selector || ['media','container'].includes(rule.parent.name) ||
-        (rule.parent.name==='supports' && /^\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)/.test(rule.parent.params))) {
+        (isWkIf && target!=='rec2020' && target!=='prophoto-rgb')) {
       rule.walkDecls('animation',d=>d.value.split(',').forEach(item=>names.add(item.trim().split(' ')[0])));
       const parent=rule.parent;
       rule.remove();
       if (!parent.nodes.length) parent.remove();
+      continue;
+    }
+    if (isWkIf) {
+      rule.walkDecls(d=>{
+        d.value = d.value.includes('oklab(0 0 0/0)') ? 'oklab(0 0 0/0)' : 'transparent';
+      });
+      continue;
+    }
+    if (isIfSupports) {
+      let hiProp = null, gpProp = null, oaProp = null;
+      rule.walkDecls(d=>{
+        if (d.value.includes('--gamut-gradient-hue')) {
+          if (d.value.includes('not style(--gamut-gradient-hue):oklch')) hiProp = d.prop;
+          d.remove();
+        } else if (d.value.startsWith('color(from color-mix(in srgb,var(--gamut-gradient-from')) {
+          gpProp = d.prop;
+          d.remove();
+        }
+      });
+      if (gpProp) {
+        rule.walkDecls(d=>{
+          if (d.value.includes(`style(${gpProp}:`)) { oaProp = d.prop; d.remove(); }
+        });
+        if (oaProp) {
+          rule.walkDecls(d=>{
+            if (d.value.includes(`style(${oaProp})`)) d.remove();
+          });
+        }
+      }
+      rule.walkDecls(d=>{
+        if (hiProp) d.value = d.value.replaceAll(`var(${hiProp})`, arcSpace);
+        d.value = d.value.replace(/var\((--gamut--\w+)\)/g,(ref,p)=>weights.get(p) ?? ref)
+          .replaceAll('var(--gamut--fg-tgt)',target);
+      });
       continue;
     }
     rule.walkDecls(d=>{
@@ -609,9 +647,9 @@ function bindGradient(sheet, canonical, profile) {
         .replaceAll('var(--gamut--fg-tgt)',target);
       if (hue==='shorter') {
         if (shorterMixRe) d.value=d.value.replace(shorterMixRe,'$1');
-        d.value=d.value.replace(/calc\(h \+ \(2880\*alpha - 1440\)\*clamp\(0,[.\d]+,1\)\)/,'h');
+        d.value=d.value.replace(/calc\(h \+ \(2880\*alpha - 1440\)\*(?:clamp\(0,[.\d]+,1\)|[.\d]+)\)/,'h');
       }
-      if (hue==='shorter' && d.prop==='--gamut--g0') d.value='color('+target+' 0 0 0/.5)';
+      if (hue==='shorter' && d.prop==='--gamut--g0') d.value='oklab(0 0 0/.5)';
     });
   }
   sheet.walkAtRules('keyframes',a=>{ if (names.has(a.params) && stops.has(a.first.first.prop)) a.remove(); });
@@ -623,10 +661,6 @@ function fastInside(sheet, part, canonical, postcss, bound) {
   const press=part==='soft-proof', selector='.gamut-'+part;
   const marker='--gamut--inside-'+part;
   const test='style('+marker+':'+(press?'lab(0 0 0)':'color(srgb 0 0 0)')+')';
-  const first='var(--gamut--v17)';
-  const flag=press
-    ? 'lab(from color-mix(in lab,var(--gamut--v12),lab(from var(--gamut--v10) calc(45 + .1*l) a b)) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,.1*a,.1*b) - .0025))))'
-    : 'color(from var(--gamut--v1) srgb 0 0 0)';
   const owns=r=>r.parent.name==='layer' && r.selectors.includes(selector);
   const signature=r=>r.nodes.filter(d=>d.type==='decl').map(d=>d.prop+':'+d.value).join(';');
   let expected,base;
@@ -634,25 +668,47 @@ function fastInside(sheet, part, canonical, postcss, bound) {
   canonical.walkRules(r=>{if(owns(r)) expected=signature(r);});
   sheet.walkRules(r=>{if(owns(r)) { base=r; bases.push(r); }});
   if (!base || !bound && signature(base)!==expected) throw Error('Missing or modified gamutant rule '+selector);
+  let first='var(--gamut--v17)', lTProp='--gamut--v10', nL0Prop='--gamut--v12', k1Prop='--gamut--v3', cmy1Prop='--gamut--v4', k0Prop='--gamut--v11', yn0Prop=null, pressStage2Max=9;
+  if (press) {
+    const byProp = new Map(base.nodes.filter(d=>d.type==='decl').map(d=>[d.prop, d.value]));
+    const cmyVal = byProp.get('--gamut-cmyk-cmy') ?? '';
+    const kVal = byProp.get('--gamut-cmyk-k') ?? '';
+    cmy1Prop = cmyVal.match(/color-mix\(in srgb-linear,var\((--gamut--v\d+)\),/)?.[1] ?? cmy1Prop;
+    k1Prop = kVal.match(/color\(from var\((--gamut--v\d+)\)/)?.[1] ?? k1Prop;
+    k0Prop = (byProp.get(k1Prop) ?? '').match(/color-mix\(in srgb-linear,var\((--gamut--v\d+)\),/)?.[1] ?? k0Prop;
+    const cmy0Prop = (byProp.get(cmy1Prop) ?? '').match(/color\(from var\((--gamut--v\d+)\) srgb-linear r g b\/1\)/)?.[1];
+    if (cmy0Prop) first = `var(${cmy0Prop})`;
+    for (const [p, v] of byProp) {
+      if (p.startsWith('--gamut--v') && v.includes('--gamut-bpc')) lTProp = p;
+      if (p.startsWith('--gamut--v') && v.startsWith('lab(from color(from var(') && v.includes('calc(55 - .1*l)')) nL0Prop = p;
+    }
+    yn0Prop = (byProp.get(nL0Prop) ?? '').match(/color\(from var\((--gamut--v\d+)\)/)?.[1] ?? null;
+    const ltIdx = Number(lTProp.slice('--gamut--v'.length));
+    if (Number.isFinite(ltIdx)) pressStage2Max = ltIdx - 1;
+  }
+  const yn0InStage2 = press && yn0Prop && /^--gamut--v(\d+)$/.test(yn0Prop) && Number(yn0Prop.slice('--gamut--v'.length)) <= pressStage2Max;
+  const flag=press
+    ? 'lab(from color-mix(in lab,var('+nL0Prop+'),lab(from var('+lTProp+') calc(45 + .1*l) a b)) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,.1*a,.1*b) - .0025))))'
+    : 'color(from var(--gamut--v1) srgb 0 0 0)';
   const guard=(yes,no)=>'if('+test+':'+yes+';else:'+no+')';
   const guardDecls = (rule) => {
     const out = [];
     rule.walkDecls(({prop,value})=>{
       if (press && prop==='--gamut-cmyk-cmy') {
-        const a=value.indexOf('color(from color-mix(in srgb-linear,var(--gamut--v4),');
+        const a=value.indexOf('color(from color-mix(in srgb-linear,var('+cmy1Prop+'),');
         const bm=a>=0 ? value.slice(a).match(/ var\(--gamut--e\w+\)\/none\)/) : null;
         const b=bm ? a+bm.index : -1;
         if(a<0 || b<=a) throw Error('Missing press update');
         out.push(prop+':'+value.slice(0,a)+guard(first,value.slice(a,b))+value.slice(b));
-      } else if ((press?/^--gamut--v[0-9]$/:/^--gamut--v[23467]$/).test(prop)) {
-        const fallback=press && prop==='--gamut--v3'?'var(--gamut--v11)':press && prop==='--gamut--v4'?first:'transparent';
+      } else if (press ? (prop !== yn0Prop && /^--gamut--v(\d+)$/.test(prop) && Number(prop.slice('--gamut--v'.length)) <= pressStage2Max) : /^--gamut--v[23467]$/.test(prop)) {
+        const fallback=press && prop===k1Prop?'var('+k0Prop+')':press && prop===cmy1Prop?first:'transparent';
         out.push(prop+':'+guard(fallback,value));
       }
     });
     return out;
   };
   const overrides=[marker+':'+flag,...(press ? guardDecls(base) : bases.flatMap(guardDecls))];
-  if (overrides.length!==(press?12:part==='palette-step'?3:4)) throw Error('Unexpected interior registers for '+part);
+  if (overrides.length!==(press?pressStage2Max+3-(yn0InStage2?1:0):part==='palette-step'?3:4)) throw Error('Unexpected interior registers for '+part);
   const blocks=[selector+'{'+overrides.join(';')+'}'];
   if (press) {
     sheet.walkRules(r=>{
