@@ -1,5 +1,5 @@
-// Checks .gamut-fit-gradient and --gamut-fit-gradient(), mapped gradient stops: 9 stops, each the OkLCh interpolation of --gamut-gradient-from
-// and --gamut-gradient-to at t = 0, 1/8 ... 1 with --gamut-gradient-hue's method (css-color-4 §13, premultiplied as §13.4 says), mapped as
+// Checks .gamut-fit-gradient and --gamut-fit-gradient(), mapped gradient stops: 5 stops, each the OkLCh interpolation of --gamut-gradient-from
+// and --gamut-gradient-to at t = 0, 1/4 ... 1 with --gamut-gradient-hue's standard CSS Color 4 <hue-interpolation-method> (css-color-4 §13, premultiplied as §13.4 says), mapped as
 // .gamut-fit-screen maps (css-color-4 §14.2.1) to the gamut --gamut-target names on an ancestor. Against Color.js 0.7.1 (range()
 // in oklch, then toGamut() with method css), each stop within 2/255 a channel in the target's own channels (in linear light for rec2020, a98-rgb and prophoto-rgb), alpha within
 // 2/255: the pairs posted in csswg-drafts #9449 and random pairs (every hue method, some translucent, some with lightness
@@ -8,7 +8,7 @@
 // it doesn't, a declaration before the call keeps its value. ONLY=function checks the function alone.
 // Usage: node test/fit-gradient-check.mjs [pairs=60]   (SHEET= for another sheet, ONLY=class for a class-only build)
 import { readFileSync } from 'node:fs';
-import { gradientFixture, TARGETS, colorsIn, off, rec2020ReferenceSpace, stopChannels } from './ref/gradient-cases.mjs';
+import { gradientFixture, GRADIENT_STOPS, TARGETS, colorsIn, off, rec2020ReferenceSpace, stopChannels } from './ref/gradient-cases.mjs';
 import { pick, open } from './engines.mjs';
 import { withFunctions } from './ref/classes.mjs';
 const sheet = withFunctions(readFileSync(process.env.SHEET ?? new URL('../dist/mix.css', import.meta.url), 'utf8'));
@@ -32,22 +32,19 @@ for (const e of pick()) {
           for (const el of rows) el.style.setProperty(key, value);
           return rows.map(image);
         };
-        const single = rows.map(image);
-        for (const el of rows) el.style.setProperty(key, el.style.getPropertyValue(key) + ' hue');
-        const spelling = rows.filter((el, i) => image(el) !== single[i]).length;
-        const explicit = set('shorter');
+        const explicit = set('shorter hue');
         const longer = set('longer hue');
         const implicit = set('');
-        return { total: rows.length, spelling, changed: longer.some((x, i) => x !== explicit[i]),
+        return { total: rows.length, changed: longer.some((x, i) => x !== explicit[i]),
           bad: implicit.filter((x, i) => x === 'none' || x !== explicit[i]).length };
       })(),
       fallback: getComputedStyle(document.getElementById('fallback')).backgroundImage }));
     await browser.close();
     const what = `${e[0]} ${fn ? '--gamut-fit-gradient()' : '.gamut-fit-gradient'}`;
     if (!fn) {
-      const { total, spelling, changed, bad } = r.defaults;
-      if (!changed || spelling || bad || total !== PAIRS.length * TARGETS.length) fail++;
-      console.log(`${what}: removing longer hue matches shorter in ${total - bad}/${total} gradients, ${spelling} spelling differences, live change ${changed}`);
+      const { total, changed, bad } = r.defaults;
+      if (!changed || bad || total !== PAIRS.length * TARGETS.length) fail++;
+      console.log(`${what}: removing longer hue matches shorter hue in ${total - bad}/${total} gradients, live change ${changed}`);
     }
     if (fn && !r.fn) {
       const ok = /^linear-gradient\(rgb\(255, 0, 0\), rgb\(0, 0, 255\)\)$/.test(r.fallback);
@@ -57,14 +54,14 @@ for (const e of pick()) {
     }
     const { bad, worst, good } = check(r.v, rec2020);
     if (bad.length) fail++;
-    console.log(`${what}: ${bad.length ? 'FAIL' : 'PASS'}: ${good} of ${PAIRS.length * TARGETS.length * 9} stops within 2/255, worst ${worst.toFixed(2)}/255${bad.length ? `\n  ${bad.slice(0, 5).join('\n  ')}` : ''}`);
+    console.log(`${what}: ${bad.length ? 'FAIL' : 'PASS'}: ${good} of ${PAIRS.length * TARGETS.length * GRADIENT_STOPS} stops within 2/255, worst ${worst.toFixed(2)}/255${bad.length ? `\n  ${bad.slice(0, 5).join('\n  ')}` : ''}`);
   }
 }
 // the function maps its stops by the css method, as the class does, whatever --gamut-method an ancestor sets (left
 // out, it took the ancestor's: adaptive gave stops 5.66/255 off, a review, 2026-10-28); where @function parses
 for (const e of only === 'class' ? [] : pick()) {
   const { browser, page } = await open(e), name = e[0] ?? e.name, o = 'oklch(0.75 0.4 60)';
-  await page.setContent(`<style>${sheet}</style>${['css', 'adaptive', 'ray-trace', 'edge-seeker'].map((m) => `<div style="--gamut-target: srgb; --gamut-method: ${m}"><i class="gamut-fit-gradient" style="--gamut-gradient-from: ${o}; --gamut-gradient-to: ${o}; background-image: linear-gradient(var(--gamut-gradient-stops))"></i><b style="background-image: linear-gradient(--gamut-fit-gradient(${o}, ${o}, shorter, srgb))"></b></div>`).join('')}`);
+  await page.setContent(`<style>${sheet}</style>${['css', 'adaptive', 'ray-trace', 'edge-seeker'].map((m) => `<div style="--gamut-target: srgb; --gamut-method: ${m}"><i class="gamut-fit-gradient" style="--gamut-gradient-from: ${o}; --gamut-gradient-to: ${o}; background-image: linear-gradient(var(--gamut-gradient-stops))"></i><b style="background-image: linear-gradient(--gamut-fit-gradient(${o}, ${o}, shorter hue, srgb))"></b></div>`).join('')}`);
   const { r, fn } = await page.evaluate(() => ({ r: [...document.querySelectorAll('div')].map((d) => [getComputedStyle(d.children[0]).backgroundImage, getComputedStyle(d.children[1]).backgroundImage]),
     fn: [...document.styleSheets[0].cssRules].some(function has(x) { return x.constructor.name === 'CSSFunctionRule' || [...(x.cssRules ?? [])].some(has); }) }));
   // whether @function parses, asked of the sheet: a function that gives no gradient where it parses is a failure
@@ -75,7 +72,7 @@ for (const e of only === 'class' ? [] : pick()) {
   const same = r.filter(([cls, fn]) => {
     if (cls !== baseClass || fn !== baseFn) return false;
     const classStops = colorsIn(cls), fnStops = colorsIn(fn);
-    return classStops.length === 9 && fnStops.length === 9 && classStops.every((s, k) =>
+    return classStops.length === GRADIENT_STOPS && fnStops.length === GRADIENT_STOPS && classStops.every((s, k) =>
       off(fnStops[k], stopChannels(s, 'srgb'), 'srgb') <= 255 * 1e-4);
   }).length;
   if (same !== r.length) fail++;

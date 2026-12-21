@@ -37,7 +37,7 @@ const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve
 
 const PINNED_BANK_EXACT = new Set([
   '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt',
-  '--gamut--q0', '--gamut--q1', '--gamut--q2', '--gamut--q3', '--gamut--q4', '--gamut--q5', '--gamut--q6', '--gamut--q7', '--gamut--q8',
+  '--gamut--q0', '--gamut--q1', '--gamut--q2', '--gamut--q3', '--gamut--q4', '--gamut--q5', '--gamut--q6',
 ]);
 
 export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {
@@ -93,7 +93,7 @@ export function bundleRaw(name) {
   const ml = ({ contrast: 250, spectral: 48, analysis: 128, mix: 144 })[name] ?? 80;
   let folded = classCss;
   if (!PLAIN) {
-    folded = share(across(classCss, { prefix: `${tag}_`, minLength: name === 'spectral' ? 64 : ml, scope: true }).css, { prefix: `${tag}_`, minLength: ml }).css
+    folded = share(across(classCss, { prefix: `${tag}_`, minLength: name === 'spectral' ? 64 : ml, scope: true, noWrapWhole: true }).css, { prefix: `${tag}_`, minLength: ml }).css
       .replaceAll('--_s-', '--gamut--s-').replaceAll('--_x-', '--gamut--x-');
   }
   const flat = [folded];

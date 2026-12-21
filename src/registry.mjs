@@ -37,7 +37,7 @@ export const REGISTRY = [
   { part: 'pipe', module: 'core', file: 'modules/stage-mux.mjs', checks: ['stage-mux-check.mjs'] },
   { part: 'check', module: 'core', file: 'modules/hw-alu.mjs', checks: ['hw-alu-check.mjs'] },
   { part: 'system', module: 'contrast', file: 'modules/design-system.mjs', more: ['card', 'system-dark', 'system-light', 'system-hc', 'system-srgb', 'system-p3', 'system-rec2020', 'system-analogous', 'system-complementary', 'system-triadic', 'system-split'], checks: ['design-system-check.mjs'] },
-  { part: 'palette-solve', module: 'contrast', file: 'modules/palette-solve.mjs', more: ['palette-lock', 'palette-audit'], checks: ['palette-solve-check.mjs'] },
+  { part: 'palette-solve', module: 'contrast', file: 'modules/palette-solve.mjs', more: ['palette-lock', 'palette-audit', 'palette-cvd'], checks: ['palette-solve-check.mjs'] },
   { part: 'palette-step', module: 'mix', file: 'modules/palette.mjs', more: ['current'], from: [['2021 Google LLC', 'Ported to CSS from material-color-utilities 0.4.0 (Apache-2.0) and changed: TonalPalette.tone(), HctSolver, Cam16', 'Apache-2.0']],
     fn: { args: ['--gamut-in gate', '--gamut-chroma-scale', '--gamut-step none', '--gamut-tone none'], defer: true }, checks: ['material-check.mjs', 'mappers-check.mjs', 'current-parts-check.mjs'] },
   { part: 'alpha', module: 'core', file: 'modules/core.mjs', fn: { args: ['--gamut-in', '--gamut-alpha-value none'] }, checks: ['alpha-check.mjs'] },
@@ -72,14 +72,14 @@ export const REGISTRY = [
   { part: 'hk-match', module: 'spaces', file: 'modules/zcam.mjs', fn: { args: ['--gamut-in', '--gamut-hk-ref none', '--gamut-hk-j none', '--gamut-hk-strength none'] }, checks: ['zcam-direct-check.mjs'] },
   { part: 'cam16-vc', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(to-(?:d65|d50|a)|white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-in', '--gamut-to-surround none', '--gamut-to-la none', '--gamut-to-white none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
   { part: 'hct-vc', module: 'spaces', file: 'modules/zcam.mjs', more: all(/\.gamut-(white-[a-z0-9-]+)\b/g), fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none', '--gamut-surround none', '--gamut-hdr-la none', '--gamut-white none'] }, checks: ['zcam-direct-check.mjs'] },
-  { part: 'color-extract', module: 'analysis', file: 'modules/extract.mjs', more: (sheet) => ['color-extract-read', ...all(/\.gamut-(extract-[a-z0-9-]+)/g)(sheet)], from: [COLOR4], checks: ['extract-check.mjs'] },
+  { part: 'color-extract', module: 'analysis', file: 'modules/extract.mjs', more: (sheet) => ['color-extract-read', 'color-extract-hdr', ...all(/\.gamut-(extract-[a-z0-9-]+)/g)(sheet)], from: [COLOR4], checks: ['extract-check.mjs'] },
   { part: 'minde-3d', module: 'analysis', file: 'modules/gma.mjs', from: [MAPPING], fn: { args: ['--gamut-in', '--gamut-wl none'] }, checks: ['gma-parts-check.mjs'] },
   { part: 'ciede2000-fit', module: 'analysis', file: 'modules/ciede2000-hw.mjs', fn: { args: ['--gamut-in'] }, checks: ['gma-parts-check.mjs'] },
   { part: 'cam16-fit', module: 'analysis', file: 'modules/cam16-fit-hw.mjs', fn: { args: ['--gamut-in'] }, checks: ['v003-core-check.mjs'] },
-  { part: 'apca-text', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
+  { part: 'apca-text', module: 'contrast', file: 'modules/solve.mjs', more: ['apca-cvd'], fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-lc none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'wcag-cvd', module: 'contrast', file: 'modules/solve.mjs', fn: { out: '--gamut-text', args: ['--gamut-bg', '--gamut-fg none', '--gamut-ratio none', '--gamut-severity none'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
-  { part: 'brand-repair', module: 'contrast', file: 'modules/solve.mjs', fn: { args: ['--gamut-in', '--gamut-bg none', '--gamut-peer none', '--gamut-lc none', '--gamut-sep none', '--gamut-severity none'], drop: ['--gamut-dl', '--gamut-dh'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
-  { part: 'theme-solve', module: 'contrast', file: 'modules/solve.mjs', checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
+  { part: 'brand-repair', module: 'contrast', file: 'modules/solve.mjs', more: ['brand-cvd'], fn: { args: ['--gamut-in', '--gamut-bg none', '--gamut-peer none', '--gamut-lc none', '--gamut-sep none', '--gamut-severity none'], drop: ['--gamut-dl', '--gamut-dh'] }, checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
+  { part: 'theme-solve', module: 'contrast', file: 'modules/solve.mjs', more: ['theme-cvd'], checks: ['solve-parts-check.mjs', 'solve-projection-check.mjs'] },
   { part: 'paint-unmix', module: 'analysis', file: 'modules/solve.mjs', fn: { args: ['--gamut-in', '--gamut-1 none', '--gamut-2 none', '--gamut-3 none', '--gamut-4 none'], drop: ['--gamut-w1', '--gamut-w2', '--gamut-w3', '--gamut-w4'] }, checks: ['solve-parts-check.mjs'] },
   { part: 'lut-filmic', module: 'spaces', file: 'modules/lut.mjs', fn: { args: ['--gamut-in'] }, checks: ['lut-spectral-photo-check.mjs', 'lut-crush-check.mjs'] },
   { part: 'lut-cine', module: 'spaces', file: 'modules/lut.mjs', more: ['lut-cine-65'], fn: { args: ['--gamut-in'] }, checks: ['lut-spectral-photo-check.mjs', 'residual-lut-check.mjs', 'lut-crush-check.mjs'] },
@@ -94,7 +94,7 @@ export const REGISTRY = [
   { part: 'hct', module: 'mix', file: 'modules/palette.mjs', from: [['2021 Google LLC', 'Ported to CSS from material-color-utilities 0.4.0 (Apache-2.0) and changed: HctSolver, Cam16', 'Apache-2.0']], fn: { args: ['--gamut-hct-h none', '--gamut-hct-c none', '--gamut-hct-t none'], defer: true }, checks: ['v004-api-check.mjs'] },
   { part: 'delta-e', module: 'analysis', file: 'modules/metrics.mjs', fn: { out: '--gamut-de2000', args: ['--gamut-de-a', '--gamut-de-b', '--gamut-metric: de2000'], result: 'if(style(--gamut-metric: ok): var(--gamut-deok); style(--gamut-metric: 76): var(--gamut-de76); else: var(--gamut-de2000))', number: true }, checks: ['v004-api-check.mjs'] },
   { part: 'contrast-score', module: 'contrast', file: 'modules/metrics.mjs', fn: { out: '--gamut-wcag', args: ['--gamut-fg', '--gamut-bg', '--gamut-metric: wcag'], result: 'if(style(--gamut-metric: apca): var(--gamut-apca); else: var(--gamut-wcag))', number: true }, checks: ['v004-api-check.mjs'] },
-  { part: 'soft-proof', module: 'spectral', file: 'modules/soft-proof.mjs', more: ['cmyk-from', 'press-uncoated', 'press-newsprint', 'soft-proof-alarm', 'soft-proof-heatmap', 'cmyk-plate-c', 'cmyk-plate-m', 'cmyk-plate-y', 'cmyk-plate-k', 'soft-proof-ecg', 'ecg-orange', 'ecg-green', 'ecg-violet'], fn: { args: ['--gamut-in', '--gamut-gcr none', '--gamut-tac none', '--gamut-bpc none', '--gamut-paper-sim none', '--gamut-press: fogra39'], container: { '--gamut-press': '--gamut-press' } }, checks: ['soft-proof-check.mjs'] },
+  { part: 'soft-proof', module: 'spectral', file: 'modules/soft-proof.mjs', more: ['cmyk-from', 'soft-proof-exact', 'soft-proof-bpc', 'soft-proof-paper', 'press-uncoated', 'press-newsprint', 'soft-proof-alarm', 'soft-proof-heatmap', 'cmyk-plate-c', 'cmyk-plate-m', 'cmyk-plate-y', 'cmyk-plate-k', 'soft-proof-ecg', 'ecg-orange', 'ecg-green', 'ecg-violet'], fn: { args: ['--gamut-in', '--gamut-gcr none', '--gamut-tac none', '--gamut-bpc none', '--gamut-paper-sim none', '--gamut-press: fogra39'], container: { '--gamut-press': '--gamut-press' } }, checks: ['soft-proof-check.mjs'] },
   { part: 'spectral-31', module: 'spectral', file: 'modules/spectral-31.mjs', more: all(/\.gamut-(metamer[a-z0-9-]*|spectral-(?:km|glaze|thin-film|fluoresce|camera|kelvin)|pigment2?-[a-z0-9-]+|illuminant-[a-z0-9-]+)\b/g), from: [['2019 International Commission on Illumination (CIE)', 'CIE 1931 2-deg 31-band observer & illuminant weights, DOI 10.25039/CIE.DS.xvudnb9b', 'CC-BY-SA-4.0']], fn: { args: ['--gamut-in', '--gamut-illuminant: d65', '--gamut-metamer-1 none', '--gamut-metamer-2 none', '--gamut-metamer-3 none'] }, checks: ['spectral-31-check.mjs'] },
 ];
 
@@ -112,16 +112,16 @@ export const SVG_FILTERS = [
 export const ALL = 'dist/all.css';
 export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
-  allRegisters: 141,
-  mixRegisters: 65,
-  mixBr11: 9300,
+  allRegisters: 122,
+  mixRegisters: 48,
+  mixBr11: 9100,
   paletteStepRegisters: 14,
   // Compiled declarations. Limits are raw bytes, Brotli 11 bytes, registrations.
   // Maximum raw bytes per trimmed bound class, including wide target overrides.
   bound: {
-    'apca-text': 9500, 'wcag-cvd': 9500, 'brand-repair': 9510, 'theme-solve': 7870,
-    'palette-solve': 12320, 'color-extract': 25400, 'color-extract-byte': 10420,
-    zcam: 6210, 'cam16-vc': 6970, 'hct-vc': 4550, 'fit-screen': 11750, 'soft-proof': 21360,
+    'apca-text': 8800, 'wcag-cvd': 9500, 'brand-repair': 7500, 'theme-solve': 4700,
+    'palette-solve': 25600, 'color-extract': 25400, 'color-extract-byte': 10420,
+    zcam: 6210, 'cam16-vc': 6970, 'hct-vc': 4550, 'fit-screen': 11750, 'soft-proof': 10600,
   },
   liveRange: { gradient: [2900, 325, 9], spectral: [1200, 450, 2], sheet: [40500, 1900, 133] },
   paletteGridFont: 1700,

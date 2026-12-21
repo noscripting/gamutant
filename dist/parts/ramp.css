@@ -1,4 +1,4 @@
-/*! gamutant.css 0.5.9, ramp.css: the ramp part alone
+/*! gamutant.css 0.6.0, ramp.css: the ramp part alone
    SPDX-License-Identifier: MIT */
 @layer gamutant-anim,gamutant,gamutant-s1,gamutant-s2,gamutant-s3,gamutant-s4;
 @property --gamut--t0{syntax:'<color>';inherits:false;initial-value:transparent}

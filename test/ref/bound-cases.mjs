@@ -20,7 +20,9 @@ const colors=Array.from({length:256},()=>[rgb(),rgb()]);
 const input=(a,b)=>'--gamut-in:'+a+';--gamut-bg:'+b+';--gamut-fg:'+a+';--gamut-peer:'+a+';--gamut-c1:'+a+';--gamut-c2:'+b;
 const palette=Array.from({length:6},(_,i)=>'out-'+(i+1));
 function add(part,opts,controls,props,inputs,settings={}) {
-  const html='<main><i class="gamut-'+part+'">'+(settings.child?'<b class="gamut-color-extract-read '+settings.child+'"></b>':'')+'</i></main>';
+  const hostCls = settings.hdr ? 'gamut-'+part+' gamut-color-extract-hdr' : 'gamut-'+part;
+  const childCls = settings.child ? 'gamut-color-extract-read '+(settings.hdr?'gamut-color-extract-hdr ':'')+settings.child : '';
+  const html='<main><i class="'+hostCls+'">'+(childCls?'<b class="'+childCls+'"></b>':'')+'</i></main>';
   const sheets=[trimmed(part,html),trimmed(part,html,opts)];
   const outputs=props.map(p=>'--gamut-'+p);
   const sinks=outputs.map((p,i)=>'--result'+i);
@@ -37,7 +39,7 @@ for(const space of ['srgb','srgb-linear','xyz-d65','oklab','oklch']) {
   const props=space==='xyz-d65'?[...'xyz']:[...(space==='oklab'?'lab':space==='oklch'?'lch':'rgb')].map(k=>space+'-'+k);
   for(const bytes of [true,false]) add('color-extract',{space,alpha:false,hdr:false,bytes},'',props,
     colors.slice(0,128).map(([a],i)=>'--gamut-in:'+(!bytes && i%2?'color(srgb '+[rnd(),rnd(),rnd()].join(' ')+')':a)),
-    {name:space+(bytes?'-byte':'-float'),child:'gamut-extract-'+space});
+    {name:space+(bytes?'-byte':'-float'),child:'gamut-extract-'+space,hdr:!bytes});
 }
 for (const p of ['zcam','cam16-vc','hct-vc']) {
   const la=p==='zcam'?100:p==='cam16-vc'?31.831:11.726;

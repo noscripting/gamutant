@@ -738,7 +738,7 @@ function fitStops(path) {
   const grid=[];
   function sample(x,y) {
     const values=path.at(x,y);
-    if(values.length!==9 || values.some(c=>c.space!=='srgb'))skip('stops');
+    if(values.length!==5 || values.some(c=>c.space!=='srgb'))skip('stops');
     grid.push([x,y,values.flatMap(c=>c.rgb)]);
     return grid.at(-1)[2];
   }
@@ -800,8 +800,8 @@ function fitStops(path) {
     }
     skip('accuracy');
   });
-  const stops=Array.from({length:9},(_,i)=>'color(srgb '+fields.slice(i*3,i*3+3).join(' ')+')');
-  return {...path,value:stops.join(','),samples:grid.length,worst,knots:[9],animations:[],prelude:''};
+  const stops=Array.from({length:5},(_,i)=>'color(srgb '+fields.slice(i*3,i*3+3).join(' ')+')');
+  return {...path,value:stops.join(','),samples:grid.length,worst,knots:[5],animations:[],prelude:''};
 }
 
 const paint = /^(?:background|background-color|color|(?:border(?:-(?:top|right|bottom|left))?|outline|text-decoration|column-rule)-color|fill|stroke|stop-color|flood-color)$/i;
@@ -979,7 +979,7 @@ export function pressSurfaces(o, paths) {
     const key=x+' '+y;
     if (!samples.has(key)) {
       const gcr=lo+x*(hi-lo), tac=secondRange[0]+y*(secondRange[1]-secondRange[0]);
-      const {lin,cmyk,sum}=solveSoftProofJs(input,{...o,gcr,tac});
+      const {lin,cmyk,sum}=solveSoftProofJs(input,{...o,gcr,tac,exact:false});
       // The solver caps ink exactly. Leave a reserve larger than the
       // four channel errors. Never approximate an active constraint.
       if (!(tac-sum>.005)) skip('ink-limit');

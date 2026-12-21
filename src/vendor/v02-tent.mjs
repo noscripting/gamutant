@@ -10,7 +10,8 @@ export const TENT_CHARS = Object.freeze([
   0x30, 0x6c34,
   ...Array.from({ length: 26 }, (_, i) => 0x41 + i),
   ...Array.from({ length: 26 }, (_, i) => 0x61 + i),
-  ...Array.from({ length: 80 }, (_, i) => 0xe000 + i),
+  ...Array.from({ length: 12 }, (_, i) => 0xa1 + i),
+  ...Array.from({ length: 68 }, (_, i) => 0xae + i),
 ]);
 export const TENT_UPM = 1000;
 const fmt = (n) => (Object.is(n, -0) ? '0' : String(+Number(n).toFixed(9)));

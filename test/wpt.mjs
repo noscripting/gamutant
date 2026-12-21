@@ -252,13 +252,14 @@ const SIX = ['bisque', 'darkgoldenrod', 'olive', 'sienna', 'darkgreen', 'maroon'
 });
 
 // color-extract(): a channel as a number, checked in CSS against the value Color.js gives (within 1e-4 of its range)
-[['#ff3366', 'oklch', 'l', 1], ['#ff3366', 'oklch', 'h', 360], ['rgb(30 144 255 / 0.4)', 'srgb', 'g', 1], ['color(display-p3 0.2 0.8 0.3)', 'hsl', 's', 100],
-  ['lab(60 40 -30)', 'lab', 'b', 250]].forEach(([c, sp, ch, range], i) => {
+[['#ff3366', 'oklch', 'l', 1, false], ['#ff3366', 'oklch', 'h', 360, false], ['rgb(30 144 255 / 0.4)', 'srgb', 'g', 1, false], ['color(display-p3 0.2 0.8 0.3)', 'hsl', 's', 100, true],
+  ['lab(60 40 -30)', 'lab', 'b', 250, true]].forEach(([c, sp, ch, range, hdr], i) => {
   const col = new Color(c);
   const idx = ({ oklch: ['l', 'c', 'h'], srgb: ['r', 'g', 'b'], hsl: ['h', 's', 'l'], lab: ['l', 'a', 'b'] })[sp].indexOf(ch), w = col.to(sp).coords[idx];
+  const hdrCls = hdr ? ' gamut-color-extract-hdr' : '';
   tests.push({ id: `color-extract-${n3(i + 1)}`, name: `color-extract(${sp} ${ch} from ${c})`, help: 'https://github.com/w3c/csswg-drafts/issues/6937',
     assert: `The ${sp} ${ch} of ${c}, taken out as a number, is ${+w.toFixed(4)}.`,
-    html: () => `<div class="gamut-color-extract" style="--gamut-in: ${c}"><i class="sq gamut-color-extract-read gamut-extract-${sp}" style="--ok: color(srgb 0 0 0 / calc(1 + 1000000 * (${range * 1e-4} - abs(var(--gamut-${sp}-${ch}) - ${f6(w)}))))"></i></div>` });
+    html: () => `<div class="gamut-color-extract${hdrCls}" style="--gamut-in: ${c}"><i class="sq gamut-color-extract-read${hdrCls} gamut-extract-${sp}" style="--ok: color(srgb 0 0 0 / calc(1 + 1000000 * (${range * 1e-4} - abs(var(--gamut-${sp}-${ch}) - ${f6(w)}))))"></i></div>` });
 });
 
 const filterSvg = (file) => readFileSync(new URL(`../dist/filters/${file}.svg`, import.meta.url), 'utf8');

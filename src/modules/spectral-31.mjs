@@ -133,34 +133,24 @@ function projNullD65(v) {
   return v.map((x, i) => x - (lam[0] * OP_D65[0][i] + lam[1] * OP_D65[1][i] + lam[2] * OP_D65[2][i]));
 }
 
-// Construct block-sparse, strictly-in-[0,1], sum-to-1, exact-D65 (2.2e-16) 31-band sRGB reflectance basis:
-//   - Banks 0,1 (400-450nm): pure B; banks 4,5 (520-570nm): pure G; banks 7..10 (610-700nm): pure R (0 basis math!)
-//   - Only transition banks 2,3,6 (9 bands) carry weights, collapsing 22 b0..10 + v0..10 decls to 12!
+// Construct 1-triple-sparse, strictly-in-[0,1], sum-to-1, exact-D65 (1.1e-16) 31-band sRGB reflectance basis:
+//   - 28 of 31 bands are pure primary plateaus: 0..6,8 = B; 9,11..17,19 = G; 20..30 = R (0 basis math!)
+//   - Only 3 transition wavelengths [470, 500, 580] nm (indices [7, 10, 18]) carry exact analytical 3x3 weights,
+//     collapsing Kubelka-Munk default RGB mixing from 4 banks (12 ch) to 2 banks (6 ch: 1 flat RGB + 1 transition triple)!
+export const SPECTRAL_31_TRANS_IDX = Object.freeze([7, 10, 18]);
 const BASIS_FREE_BANKS = Object.freeze([2, 3, 6]);
 const BASIS_31 = (() => {
-  const freeIdx = [];
-  for (const k of BASIS_FREE_BANKS) for (let j = 0; j < 3; j++) freeIdx.push(3 * k + j);
-  const freeSet = new Set(freeIdx);
+  const freeSet = new Set(SPECTRAL_31_TRANS_IDX);
   const B = [0, 1, 2].map(() => Array(31).fill(0));
   for (let i = 0; i < 31; i++) {
-    if (!freeSet.has(i)) B[i < 9 ? 2 : i < 18 ? 1 : 0][i] = 1;
-    else B[0][i] = B[1][i] = B[2][i] = 1 / 3;
+    if (!freeSet.has(i)) B[i < 9 ? 2 : i < 20 ? 1 : 0][i] = 1;
   }
-  const G = [0, 1, 2].map((r) => [0, 1, 2].map((c) => freeIdx.reduce((s, i) => s + OP_D65[r][i] * OP_D65[c][i], 0)));
-  const Ginv = inv3(G);
-  for (let it = 0; it < 400; it++) {
-    for (let c = 0; c < 3; c++) {
-      const cur = [0, 1, 2].map((r) => SPECTRAL_31_WL.reduce((s, _, i) => s + OP_D65[r][i] * B[c][i], 0));
-      const err = [0, 1, 2].map((r) => SRGB_TO_XYZ[r][c] - cur[r]);
-      const lam = mv(Ginv, err);
-      for (const i of freeIdx) B[c][i] += lam[0] * OP_D65[0][i] + lam[1] * OP_D65[1][i] + lam[2] * OP_D65[2][i];
-    }
-    for (const i of freeIdx) {
-      const avg = (B[0][i] + B[1][i] + B[2][i] - 1) / 3;
-      for (let c = 0; c < 3; c++) B[c][i] = Math.max(0, Math.min(1, B[c][i] - avg));
-      const s = B[0][i] + B[1][i] + B[2][i];
-      if (s > 0) for (let c = 0; c < 3; c++) B[c][i] /= s;
-    }
+  const M = [0, 1, 2].map((r) => SPECTRAL_31_TRANS_IDX.map((i) => OP_D65[r][i]));
+  const Minv = inv3(M);
+  for (let ch = 0; ch < 3; ch++) {
+    const fixed = [0, 1, 2].map((r) => SPECTRAL_31_WL.reduce((s, _, i) => s + (freeSet.has(i) ? 0 : OP_D65[r][i] * B[ch][i]), 0));
+    const w = mv(Minv, [0, 1, 2].map((r) => SRGB_TO_XYZ[r][ch] - fixed[r]));
+    for (let k = 0; k < 3; k++) B[ch][SPECTRAL_31_TRANS_IDX[k]] = w[k];
   }
   for (let i = 0; i < 31; i++) B[2][i] = 1 - B[0][i] - B[1][i];
   return Object.freeze(B.map((row) => Object.freeze(row)));

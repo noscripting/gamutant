@@ -555,7 +555,7 @@ function fitGradient(args) {
   // Fill missing/powerless hue from the other end (matches modules/mix.mjs stopsPart() and avoids WebKit Q71 on `longer`)
   const ga = `color-mix(in oklch, ${from} 100%, ${to} 0%)`;
   const gb = `color-mix(in oklch, ${to} 100%, ${from} 0%)`;
-  const stops = Array.from({ length: 9 }, (_, k) => (k === 0 ? ga : k === 8 ? gb : `color-mix(in oklch ${hue} hue, ${ga}, ${gb} ${k * 12.5}%)`));
+  const stops = Array.from({ length: 5 }, (_, k) => (k === 0 ? ga : k === 4 ? gb : `color-mix(in oklch ${hue} hue, ${ga}, ${gb} ${+(k * 100 / 4).toFixed(4)}%)`));
   return { gradient: { from, to, hue, target, stops } };
 }
 const fitTemplates = () => loadFold('fit-call.mjs');
@@ -581,11 +581,11 @@ const isRootRule = (rule) => rule.type === 'rule' && /^(:root|html)$/i.test(rule
 // a part loaded from parts/<file>.css: its base declarations, nested @supports/@media/@container overrides,
 // optional modifier variants (such as .gamut-mix-paint or .gamut-hdr-aces), optional child readback rules for
 // :root -> body / :has(> sel) @container style() numeric outputs on non-if() engines, and @property registrations
-const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls = null, variants = null, targetVariants = false, drop = [], childReadback = false, outs = null, dropIfOnVariant = false } = {}) => { let got;
+const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls = null, variants = null, targetVariants = false, drop = [], childReadback = false, outs = null, dropIfOnVariant = false, keepContainers = false } = {}) => { let got;
   const dropSet = new Set(drop);
   const allOuts = outs ?? [out];
   const outSet = new Set(allOuts);
-  return { out, outs: allOuts, read, ambient, hoistable, dropIfOnVariant, get text() { return got ??= (() => {
+  return { out, outs: allOuts, read, ambient, hoistable, dropIfOnVariant, keepContainers, get text() { return got ??= (() => {
     const root = postcss.parse(readPartCss(file));
     const decls = [], paintBase = [], paintDecls = [], atRules = [], variantDecls = {}, variantAt = {};
     const childBase = [], childAtRaw = [];
@@ -641,10 +641,13 @@ const part = (file, cls, out, read, { ambient = [], hoistable = false, paintCls 
         }
       } else if (paintCls && !chain.length && sels.includes(paintCls)) {
         paintDecls.push(...list);
-      } else if (variants && !chain.length) {
+      } else if (variants) {
         for (const [vk, vSel] of Object.entries(variants)) {
           const targets = Array.isArray(vSel) ? vSel : [vSel];
-          if (targets.some((ts) => sels.includes(ts))) (variantDecls[vk] ??= []).push(...list);
+          if (targets.some((ts) => sels.includes(ts))) {
+            if (!chain.length) (variantDecls[vk] ??= []).push(...list);
+            else (variantAt[vk] ??= []).push({ chain, decls: list });
+          }
         }
       }
     });
@@ -911,12 +914,25 @@ function gamutSoftProof(args) {
   const set = [['--gamut-in', items[0]]];
   if (!isOmitted(items[1])) set.push(['--gamut-gcr', items[1]]);
   if (!isOmitted(items[2])) set.push(['--gamut-tac', items[2]]);
+  const hasBpc = !isOmitted(items[3]) && items[3].trim() !== '0';
+  const hasPaper = !isOmitted(items[4]) && items[4].trim() !== '0';
   if (!isOmitted(items[3])) set.push(['--gamut-bpc', items[3]]);
   if (!isOmitted(items[4])) set.push(['--gamut-paper-sim', items[4]]);
   const press = isOmitted(items[5]) ? 'fogra39' : items[5].trim().toLowerCase();
   if (!PRESS_SET.has(press)) return { refuse: `"${items[5]}" is not a press profile (fogra39, uncoated, newsprint)` };
-  return { set, variants: press === 'fogra39' ? ['fogra39'] : [press], meta: { press } };
+  const variants = [press === 'fogra39' ? 'fogra39' : press];
+  if (hasBpc) variants.push('bpc');
+  if (hasPaper) variants.push('paper');
+  return { set, variants, meta: { press } };
 }
+const gamutApcaText = positional('--gamut-apca-text', ['--gamut-bg', ['--gamut-fg', 'none'], ['--gamut-lc', 'none'], ['--gamut-severity', 'none']], 1, (raw, set) => {
+  const hasCvd = !isOmitted(raw[3]) && raw[3].trim() !== '0';
+  return hasCvd ? { set, variants: ['cvd'] } : { set };
+});
+const gamutBrandRepair = positional('--gamut-brand-repair', ['--gamut-in', ['--gamut-bg', 'none'], ['--gamut-peer', 'none'], ['--gamut-lc', 'none'], ['--gamut-sep', 'none'], ['--gamut-severity', 'none']], 1, (raw, set) => {
+  const hasCvd = !isOmitted(raw[5]) && raw[5].trim() !== '0';
+  return hasCvd ? { set, variants: ['cvd'] } : { set };
+});
 
 const SPECTRAL_ILL_ALIAS = { ledb1: 'led-b1', hps: 'sodium-hps' };
 const SPECTRAL_ILL_SET = new Set([...SPECTRAL_31_ILLUMINANT_IDS, 'ledb1', 'hps', 'kelvin', 'uv']);
@@ -953,6 +969,8 @@ const softProofVariants = {
   fogra39: [],
   uncoated: '.gamut-soft-proof.gamut-press-uncoated',
   newsprint: '.gamut-soft-proof.gamut-press-newsprint',
+  bpc: ['.gamut-soft-proof-bpc', '.gamut-soft-proof.gamut-soft-proof-bpc'],
+  paper: ['.gamut-soft-proof-paper', '.gamut-soft-proof.gamut-soft-proof-paper'],
 };
 const spectralVariants = {
   d65: '.gamut-illuminant-d65',
@@ -1003,6 +1021,8 @@ const REGISTRY_OVERRIDES = {
   'cam16-fit': { ambient: ['--gamut-target'], hoistable: false },
   'minde-3d': { ambient: ['--gamut-target'], hoistable: false },
   'ciede2000-fit': { ambient: ['--gamut-target'], hoistable: false },
+  'apca-text': { read: gamutApcaText, variants: { cvd: '.gamut-apca-text.gamut-apca-cvd' }, keepContainers: true },
+  'brand-repair': { read: gamutBrandRepair, variants: { cvd: '.gamut-brand-repair.gamut-brand-cvd' }, keepContainers: true },
   'cvd-sim': { read: gamutCvdSim, hoistable: true },
   adapt: { read: gamutAdapt, hoistable: true },
   'delta-e': { read: gamutDeltaE, hoistable: true, outs: ['--gamut-de2000', '--gamut-deok', '--gamut-de76'], childReadback: true },
@@ -1051,6 +1071,7 @@ for (const entry of REGISTRY) {
       childReadback: ov.childReadback ?? false,
       outs: ov.outs ?? null,
       dropIfOnVariant: ov.dropIfOnVariant ?? false,
+      keepContainers: ov.keepContainers ?? false,
     },
   );
 }
@@ -1270,7 +1291,11 @@ function selectPartSlice(f, got, name) {
         }
       }
     }
-    atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p) && !p.includes('font:-apple-system-body'))));
+    if (!f.keepContainers) {
+      atRules = atRules.filter((a) => !a.chain.some(([n, p]) => n === 'container' || (f.dropIfOnVariant && n === 'supports' && /\bif\(/i.test(p) && !p.includes('font:-apple-system-body'))));
+    }
+    const vKeys = got.variants?.length ? got.variants : got.variant ? [got.variant] : [];
+    for (const vk of vKeys) if (variantAt?.[vk]?.length) atRules = [...atRules, ...variantAt[vk]];
   } else if (got.targetVariant) {
     // Explicit target (e.g. --gamut-screen-edge(c, 0.8, display-p3)): drop @media/@container target switches and apply target's rules
     atRules = [

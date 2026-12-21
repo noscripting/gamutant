@@ -292,11 +292,11 @@ const gMixCases = [
   { call: '--gamut-color-mix(srgb, red, none, lime, none, blue, none, white, 0)', cls: 'gamut-color-mix', style: '--gamut-count: 4; --gamut-space: srgb; --gamut-1: red; --gamut-2: lime; --gamut-3: blue; --gamut-4: white; --gamut-pct-4: 0;' },
 ];
 const gradCases = [
-  { from: 'oklch(90% 0.4 250)', to: 'oklch(40% 0.1 20)', hue: 'shorter', target: 'srgb' },
-  { from: 'oklch(50% 0.16 0)', to: 'oklch(50% 0.16 180)', hue: 'longer', target: 'srgb' },
-  { from: '#ff0000', to: 'oklch(0.7 0.37 145)', hue: 'increasing', target: 'display-p3' },
-  { from: 'oklch(0.85 0.32 140)', to: 'oklch(0.55 0.3 290)', hue: 'decreasing', target: 'rec2020' },
-  { from: 'oklch(0.8 0.35 90 / 0.6)', to: 'oklch(0.4 0.25 320 / 0.9)', hue: 'shorter', target: 'a98-rgb' },
+  { from: 'oklch(90% 0.4 250)', to: 'oklch(40% 0.1 20)', hue: 'shorter hue', target: 'srgb' },
+  { from: 'oklch(50% 0.16 0)', to: 'oklch(50% 0.16 180)', hue: 'longer hue', target: 'srgb' },
+  { from: '#ff0000', to: 'oklch(0.7 0.37 145)', hue: 'increasing hue', target: 'display-p3' },
+  { from: 'oklch(0.85 0.32 140)', to: 'oklch(0.55 0.3 290)', hue: 'decreasing hue', target: 'rec2020' },
+  { from: 'oklch(0.8 0.35 90 / 0.6)', to: 'oklch(0.4 0.25 320 / 0.9)', hue: 'shorter hue', target: 'a98-rgb' },
   { from: 'white', to: 'oklch(0.6 0.32 150)', hue: 'longer hue', target: 'prophoto-rgb' },
 ];
 const slowSheet = `:root {
@@ -383,16 +383,16 @@ await eachEngine(async ({ name, p, log }) => {
   log(!plBad.length && !sibBad.length, `${name}: --gamut-palette-step(): ${palCases.length - plBad.length}/${palCases.length} toned (incl. #ffff00 tone 99) + ${4 - sibBad.length}/4 sibling steps match .gamut-palette-step within 0.1/255${plBad.length || sibBad.length ? ': ' + [...plBad, ...sibBad].slice(0, 2).map(([i, d, a, z]) => `#${i} ${d.toFixed(2)} (${a} vs ${z})`).join('; ') : ''}`);
   const gmBad = got.gm.map(([a, z], i) => [i, off(a, z), a, z]).filter(([, d]) => !(d <= 0.1));
   log(!gmBad.length, `${name}: --gamut-color-mix(): ${gMixCases.length - gmBad.length} of ${gMixCases.length} (paint + light) match .gamut-color-mix within 0.1/255${gmBad.length ? ': ' + gmBad.slice(0, 2).map(([i, d, a, z]) => `#${i} ${d.toFixed(2)} (${a} vs ${z})`).join('; ') : ''}`);
-  // the compiled call maps each of its 9 stops by .gamut-fit-screen (the exact css method); the class solves each stop
+  // the compiled call maps each of its 5 stops by .gamut-fit-screen (the exact css method); the class solves each stop
   // to the just noticeable difference, so it is held to S2's own bar against it, 2/255 a channel
   const grBad = [];
   gradCases.forEach((c, i) => {
     const csA = colorsIn(got.gr[i][0]), csB = colorsIn(got.gr[i][1]);
-    if (csA.length !== 9 || csB.length !== 9) { grBad.push(`#${i} stops ${csA.length}/${csB.length}`); return; }
+    if (csA.length !== 5 || csB.length !== 5) { grBad.push(`#${i} stops ${csA.length}/${csB.length}`); return; }
     const maxD = Math.max(...csA.map((a, k) => diff255(a, csB[k], spOf(c.target))));
     if (!(maxD <= 2)) grBad.push(`#${i} ${c.target}/${c.hue} ${maxD.toFixed(2)}/255`);
   });
-  log(!grBad.length, `${name}: --gamut-fit-gradient(): ${gradCases.length - grBad.length} of ${gradCases.length} gradients (54 stops) match .gamut-fit-gradient within 2/255 (S2)${grBad.length ? ': ' + grBad.slice(0, 3).join('; ') : ''}`);
+  log(!grBad.length, `${name}: --gamut-fit-gradient(): ${gradCases.length - grBad.length} of ${gradCases.length} gradients (30 stops) match .gamut-fit-gradient within 2/255 (S2)${grBad.length ? ': ' + grBad.slice(0, 3).join('; ') : ''}`);
   const dedupOk = got.dups[0] === got.rt[0][0] && got.dups[1] === got.pl[2][0] && got.dups[2] === got.gm[0][0] && got.dups[3] === got.gr[0][0];
   const pipeContrast = new Color(got.pl[2][0]).contrast(new Color(got.pipe[0]), 'WCAG21');
   const pipeOk = pipeContrast >= 4.49 && off(got.pipe[1], got.gm[0][0]) <= 2;
@@ -444,11 +444,11 @@ const univCases = [
   { name: 'hk-match', call: '--gamut-hk-match(#e11d48, #808080, none, 1)', cls: 'gamut-hk-match', style: '--gamut-in: #e11d48; --gamut-hk-ref: #808080; --gamut-hk-strength: 1;', out: '--gamut-out' },
   { name: 'cam16-vc', call: '--gamut-cam16-vc(#3b82f6, var(--gamut-surround-dim), 20, d50, var(--gamut-surround-average), 64, d65)', cls: 'gamut-cam16-vc gamut-white-d65 gamut-to-d50', style: '--gamut-in: #3b82f6; --gamut-surround: var(--gamut-surround-average); --gamut-to-surround: var(--gamut-surround-dim); --gamut-to-la: 20; --gamut-hdr-la: 64;', out: '--gamut-out' },
   { name: 'hct-vc', call: '--gamut-hct-vc(250, 48, 55, var(--gamut-surround-dim), 12, d50)', cls: 'gamut-hct-vc gamut-white-d50', style: '--gamut-hct-h: 250; --gamut-hct-c: 48; --gamut-hct-t: 55; --gamut-surround: var(--gamut-surround-dim); --gamut-hdr-la: 12;', out: '--gamut-out' },
-  { name: 'soft-proof', call: '--gamut-soft-proof(#e11d48, 0.5, 2.6, 0.2, 0.3, uncoated)', cls: 'gamut-soft-proof gamut-press-uncoated', style: '--gamut-in: #e11d48; --gamut-gcr: 0.5; --gamut-tac: 2.6; --gamut-bpc: 0.2; --gamut-paper-sim: 0.3;', out: '--gamut-out' },
+  { name: 'soft-proof', call: '--gamut-soft-proof(#e11d48, 0.5, 2.6, 0.2, 0.3, uncoated)', cls: 'gamut-soft-proof gamut-press-uncoated gamut-soft-proof-bpc gamut-soft-proof-paper', style: '--gamut-in: #e11d48; --gamut-gcr: 0.5; --gamut-tac: 2.6; --gamut-bpc: 0.2; --gamut-paper-sim: 0.3;', out: '--gamut-out' },
   { name: 'spectral-31', call: '--gamut-spectral-31(#6b7a4f, a, 0.5, -0.3, 0)', cls: 'gamut-spectral-31 gamut-illuminant-a', style: '--gamut-in: #6b7a4f; --gamut-metamer-1: 0.5; --gamut-metamer-2: -0.3; --gamut-metamer-3: 0;', out: '--gamut-out' },
-  { name: 'apca-text', call: '--gamut-apca-text(#12161e, #eb2d2d, 75, 1)', cls: 'gamut-apca-text', style: '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-lc: 75; --gamut-severity: 1;', out: '--gamut-text' },
+  { name: 'apca-text', call: '--gamut-apca-text(#12161e, #eb2d2d, 75, 1)', cls: 'gamut-apca-text gamut-apca-cvd', style: '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-lc: 75; --gamut-severity: 1;', out: '--gamut-text' },
   { name: 'wcag-cvd', call: '--gamut-wcag-cvd(#12161e, #eb2d2d, 4.5, 1)', cls: 'gamut-wcag-cvd', style: '--gamut-bg: #12161e; --gamut-fg: #eb2d2d; --gamut-ratio: 4.5; --gamut-severity: 1;', out: '--gamut-text' },
-  { name: 'brand-repair', call: '--gamut-brand-repair(#22c55e, #ffffff, #eab308, 60, 0.16, 1)', cls: 'gamut-brand-repair', style: '--gamut-in: #22c55e; --gamut-bg: #ffffff; --gamut-peer: #eab308; --gamut-lc: 60; --gamut-sep: 0.16; --gamut-severity: 1;', out: '--gamut-out' },
+  { name: 'brand-repair', call: '--gamut-brand-repair(#22c55e, #ffffff, #eab308, 60, 0.16, 1)', cls: 'gamut-brand-repair gamut-brand-cvd', style: '--gamut-in: #22c55e; --gamut-bg: #ffffff; --gamut-peer: #eab308; --gamut-lc: 60; --gamut-sep: 0.16; --gamut-severity: 1;', out: '--gamut-out' },
   { name: 'lut-filmic', call: '--gamut-lut-filmic(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-filmic', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },
   { name: 'lut-cine', call: '--gamut-lut-cine(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-cine', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },
   { name: 'lut-kodak', call: '--gamut-lut-kodak(color(srgb 0.75 0.4 0.2))', cls: 'gamut-lut-kodak', style: '--gamut-in: color(srgb 0.75 0.4 0.2);', out: '--gamut-out' },

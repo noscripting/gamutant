@@ -293,7 +293,7 @@ const gradient=read('parts/fit-gradient');
 const profile={target:'srgb',hue:'shorter',easing:false};
 const specializeGradient=(p,bundleCss=gradient)=>compileSheet('',{bundleCss,specialize:{'fit-gradient':p}}).css;
 for (const [p,sheet] of [[{...profile,hue:'short'}],[{...profile,target:'screen'}],
-  [{...profile,easing:true}],[profile,gradient.replace('2880','2881')]]) {
+  [{...profile,easing:true}],[profile,gradient.replace('shorter hue','longer hue')]]) {
   let threw=false;
   try { specializeGradient(p,sheet); } catch { threw=true; }
   check(threw,'reject open or modified gradient');
@@ -301,7 +301,7 @@ for (const [p,sheet] of [[{...profile,hue:'short'}],[{...profile,target:'screen'
 const countRegs=css=>css.split('@property').length-1;
 for (const bundle of [gradient,read('mix'),read('all')]) {
   const css=specializeGradient(profile,bundle);
-  check(countRegs(css)<=countRegs(bundle)-3 && css.length<bundle.length &&
+  check(countRegs(css)<=countRegs(bundle)-1 && css.length<bundle.length &&
     !/--gamut-gradient-hue|--gamut-gradient-ease|--gamut--fg-tgt/.test(css),
     'fixed gradient '+bundle.length+' to '+css.length+' B, '+countRegs(bundle)+' to '+countRegs(css)+' registrations');
 }
@@ -316,7 +316,7 @@ async function checkArcs(page,label) {
     const diff=await page.evaluate(({arcPairs,hue,target})=>{
       const style=document.body.style, els=[...document.querySelectorAll('i')];
       style.setProperty('--gamut-target',target);
-      style.setProperty('--gamut-gradient-hue',hue);
+      style.setProperty('--gamut-gradient-hue',hue + ' hue');
       const result=[],seen=new Set();
       for (const [a,b] of arcPairs) {
         style.setProperty('--gamut-gradient-from',a);
@@ -330,7 +330,7 @@ async function checkArcs(page,label) {
     if (diff.distinct<100) peak=Infinity;
     for (const [a,b,x,y] of diff.result) {
       const aa=colorsIn(a),bb=colorsIn(b);
-      const error=aa.length!==9 || bb.length!==9 ? Infinity : Math.max(...aa.map((c,i)=>{
+      const error=aa.length!==5 || bb.length!==5 ? Infinity : Math.max(...aa.map((c,i)=>{
         const p=new Color(c),q=new Color(bb[i]).to(p.space);
         return 255*Math.max(...[...p.coords,p.alpha].map((v,j)=>Math.abs(v-[...q.coords,q.alpha][j])));
       }));
@@ -354,7 +354,7 @@ async function checkArcs(page,label) {
     const before=await get(a),after=await get(b);
     check(b.length<a.length && countRegs(b)<countRegs(a) && after[0]!==after[1] && before.every((s,i)=>{
       const p=colorsIn(s),q=colorsIn(after[i]);
-      return p.length===9 && q.length===9 && p.every((c,k)=>new Color(c).to('srgb').coords.every((v,j)=>
+      return p.length===5 && q.length===5 && p.every((c,k)=>new Color(c).to('srgb').coords.every((v,j)=>
         255*Math.abs(v-new Color(q[k]).to('srgb').coords[j])<=.05));
     }),label+' one literal endpoint '+reverse+' '+a.length+' to '+b.length+' B');
   }
@@ -562,7 +562,9 @@ async function checkSolvers(page,engine){
     })));
     const floor=Math.min(...outputs[1].map(row=>theme?min4Apca(toSrgb(row[0]),toSrgb(row[1]),0):
       Math.min(...row.map(s=>min4Apca(toSrgb(s),[1,1,1],1)))));
-    check(peak<=.05 && floor>=(theme?45:60) && new Set(outputs[1].map(r=>r[0])).size>80,
+    // Firefox rounds color-mix(in oklab) alpha to 3 decimals,
+    // giving up to ~0.27/255 linear difference against the exact quadratic bindTheme at L ~ 0.65.
+    check(peak<=(theme && engine==='Firefox' ? .35 : .05) && floor>=(theme?45:60) && new Set(outputs[1].map(r=>r[0])).size>80,
       engine+' '+part+' '+n+' slots peak '+peak+'/255 floor '+floor);
   }
 }

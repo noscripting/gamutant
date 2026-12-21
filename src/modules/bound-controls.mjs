@@ -7,6 +7,7 @@ const color = (src, body) => 'color(from '+src+' srgb-linear '+body+'/1)';
 const mix = (a,b) => 'color-mix(in srgb-linear,'+a+','+b+')';
 const value = k => 'var('+P+k+')';
 const contrast = ['apca-text','wcag-cvd','brand-repair','theme-solve','palette-solve'];
+const normalBase = new Set(['apca-text','brand-repair','theme-solve','palette-solve']);
 const viewing = ['zcam','cam16-vc','hct-vc'];
 const presses = ['fogra39','uncoated','newsprint'];
 const lights = {d65:['.95046','1.0891'], d50:['.9643','.8251'], a:['1.0985','.3558']};
@@ -76,6 +77,7 @@ function collapseBrandObs(v, wide, idMachado) {
 }
 
 function normal(part, decls) {
+  if (normalBase.has(part)) return [...decls];
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m = new Map(decls.map(([p,v])=>[p,noMachado(v, sevProp)]));
   if (part==='apca-text' || part==='wcag-cvd') {
@@ -146,7 +148,7 @@ function press(decls,o,patch) {
   const m = new Map(decls);
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   const unitGainProp = [...constants].find(([,v])=>v==='1')?.[0] ?? P+'e0';
-  const effKRe = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/;
+  const effKRe = /color\(from var\(--gamut--v\d+\) (?:srgb-linear none none none|var\(--gamut--e[\da-f]+\))\/calc\(r\*\.5 \+ \.5\)\)/;
   const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && effKRe.test(v))?.[0];
   const effKInline = !effKProp ? [...m.values()].map((v)=>effKRe.exec(v)?.[0]).find(Boolean) : null;
   const paperProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.startsWith('srgb-linear calc(r*(1 + var(--gamut-paper-sim,'))?.[0];
@@ -180,21 +182,82 @@ function press(decls,o,patch) {
 function specializePressIf(ifDecls, decls, o) {
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
+  const isFogra = o.press === 'fogra39';
+  const zkEntry = ifDecls.find(([, v]) => v.includes('sign(min(r,g,b)'));
+  const zkProp = zkEntry?.[0] ?? null;
+  const zkCond = zkProp ? `(not style(${zkProp}:color(srgb-linear 1 0 0)))` : null;
+  const is1DPrefix = zkProp ? `style(${zkProp}:color(srgb-linear 0 0 1)):` : null;
+  const tacDefault = '((not style(--gamut-tac)) or style(--gamut-tac:3))';
+  const unwrapIfBranch = (val, prefix) => {
+    if (!val.startsWith(prefix)) return null;
+    let depth = 1;
+    for (let i = prefix.length; i < val.length; i++) {
+      if (val[i] === '(') depth++;
+      else if (val[i] === ')') depth--;
+      else if (depth === 1 && val.startsWith(';else:', i)) return val.slice(prefix.length, i);
+    }
+    return null;
+  };
+  const stripFirstBranch = (val, prefix) => {
+    if (!prefix || !val.startsWith('if(' + prefix)) return val;
+    let depth = 1;
+    for (let i = 3 + prefix.length; i < val.length; i++) {
+      if (val[i] === '(') depth++;
+      else if (val[i] === ')') depth--;
+      else if (depth === 1 && val[i] === ';') return 'if(' + val.slice(i + 1);
+    }
+    return val;
+  };
+  const stripBranchesMatching = (val, needle) => {
+    while (val.startsWith('if(')) {
+      let depth = 1, semi = -1;
+      for (let i = 3; i < val.length; i++) {
+        if (val[i] === '(') depth++;
+        else if (val[i] === ')') depth--;
+        else if (depth === 1 && val[i] === ';') { semi = i; break; }
+      }
+      if (semi < 0 || !val.slice(3, semi).includes(needle)) break;
+      val = 'if(' + val.slice(semi + 1);
+    }
+    return val;
+  };
   const outDecls = [];
   for (let [p, v] of ifDecls) {
     if (v.includes('--gamut-bpc')) continue;
-    if (p === out && v.startsWith('if((not style(--gamut-paper-sim))')) {
-      if (o.paperSim) continue;
-      const prefix = 'if((not style(--gamut-paper-sim)) or style(--gamut-paper-sim:0):';
-      if (!v.startsWith(prefix)) continue;
-      let depth = 1, splitAt = -1;
-      for (let i = prefix.length; i < v.length; i++) {
-        if (v[i] === '(') depth++;
-        else if (v[i] === ')') depth--;
-        else if (depth === 1 && v.startsWith(';else:', i)) { splitAt = i; break; }
+    if (!isFogra) {
+      // On uncoated/newsprint, restoreRules override cmyk-cmy/out and pin zkReg to (isPosK, 0, 0),
+      // so only the press-independent zero-K shortcuts (zkReg, xB, k0, cmy0, cmyk-k) remain active.
+      if (p === zkProp) {
+        const m = v.match(/color\(from var\((--gamut--v\d+)\) srgb-linear max\(0,sign\(min\(r,g,b\) - \.03\)\)/);
+        if (!m) continue;
+        v = `color(from var(${m[1]}) srgb-linear max(0,sign(min(r,g,b) - .03)) 0 0/1)`;
+      } else if (zkCond && v.includes(zkCond) && !v.includes('--gamut--es-yn0') && !v.includes(tacDefault)) {
+        v = stripFirstBranch(v, is1DPrefix);
+      } else {
+        continue;
       }
-      if (splitAt < 0) continue;
-      v = v.slice(prefix.length, splitAt);
+      v = bind(v, constants).replaceAll('clamp(.5,' + o.tac + ',4)', String(o.tac));
+      outDecls.push([p, v]);
+      continue;
+    }
+    if (p === zkProp) {
+      const mPress = v.match(/^if\((?:not style\(--gamut--e[\da-f]+\)|\(not style\(--gamut-press\)\) or style\(--gamut-press:fogra39\)):/);
+      const inner = mPress ? unwrapIfBranch(v, mPress[0]) : null;
+      if (inner) v = inner;
+    }
+    // Fogra39 press condition (`and (not style(--gamut--e*))`) is statically true here!
+    v = v.replace(/ and \(?not style\(--gamut--e[\da-f]+\)\)?/g, '');
+    if (v.includes(tacDefault)) {
+      if (o.tac === 3) {
+        v = v.replaceAll(` and ${tacDefault}`, '').replaceAll(`${tacDefault} and `, '');
+      } else if (p === G + 'cmyk-cmy') {
+        continue;
+      } else if (p === out) {
+        v = stripBranchesMatching(v, tacDefault);
+        if (v.startsWith('if(else:')) continue;
+      } else {
+        v = v.replaceAll(tacDefault, 'style(--gamut--never:1)');
+      }
     }
     v = bind(v, constants).replaceAll('clamp(.5,' + o.tac + ',4)', String(o.tac));
     outDecls.push([p, v]);
@@ -298,7 +361,7 @@ function view(part,decls,o) {
 // even at severity zero. Keep one transformed observer beside the
 // normal one on a wide target. The other two read its stored result.
 function wideRows(part,decls,rows) {
-  if (!['apca-text','wcag-cvd','theme-solve'].includes(part)) return [];
+  if (part!=='wcag-cvd') return [];
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m=new Map(rows), wide=[];
   for (const [p,v] of decls) {
@@ -430,6 +493,30 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     extract(sheet,canonical,o,postcss);
     return true;
   }
+  if (normalBase.has(part)) {
+    const base=[], found=[], drop=[];
+    canonical.walkRules(r=>{
+      if (r.parent.name==='layer' && r.selectors.includes(selector)) base.push(...entries(r));
+    });
+    const isCvdSel = s => s.startsWith(selector) && /-cvd\b/.test(s.replace(/:not\([^)]*\)/g, ''));
+    sheet.walkRules(r=>{
+      if (r.parent.name==='layer' && r.selectors.includes(selector)) found.push(...entries(r));
+      const cvdSels = r.selectors.filter(isCvdSel);
+      if (cvdSels.length) {
+        const keep = r.selectors.filter(s => !isCvdSel(s));
+        if (keep.length) r.selectors = keep;
+        else drop.push(r);
+      }
+    });
+    if (!base.length || declarations(base)!==declarations(found))
+      throw Error('Missing or modified gamutant rule '+selector);
+    for (const r of drop) {
+      const parent = r.parent;
+      r.remove();
+      if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
+    }
+    return true;
+  }
   const pressPart=part==='soft-proof';
   const owns = s=>s===selector || pressPart && s==='.gamut-cmyk-from';
   const base=[], extra=[], overrides=[], remove=[];
@@ -443,9 +530,19 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   let layer, found=[], hasWideContainer = false;
   let unionRule = null, wcagIfRule = null, pressIfRule = null;
   const unionRules = [], p3Rules = [], recRules = [];
-  const effKReSheet = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/g;
+  const effKReSheet = /color\(from var\(--gamut--v\d+\) (?:srgb-linear none none none|var\(--gamut--e[\da-f]+\))\/calc\(r\*\.5 \+ \.5\)\)/g;
   const patchEffK = patch ? 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))' : null;
   sheet.walkRules(r=>{
+    if (pressPart && patch && r.selectors.some(s => s.includes('.gamut-soft-proof-exact') || (!o.bpc && s.includes('.gamut-soft-proof-bpc')) || (!o.paperSim && s.includes('.gamut-soft-proof-paper')))) {
+      const keep = r.selectors.filter(s => !s.includes('.gamut-soft-proof-exact') && (o.bpc || !s.includes('.gamut-soft-proof-bpc')) && (o.paperSim || !s.includes('.gamut-soft-proof-paper')));
+      if (!keep.length) { remove.push(r); return; }
+      r.selector = keep.join(',');
+    }
+    if (part==='palette-solve' && r.selectors.some(s => s.includes('.gamut-palette-cvd'))) {
+      const keep = r.selectors.filter(s => !s.includes('.gamut-palette-cvd'));
+      if (!keep.length) { remove.push(r); return; }
+      r.selector = keep.join(',');
+    }
     if (part==='palette-solve' && r.selector.startsWith(selector) && r.selector!==selector) {
       if (r.parent?.type==='atrule' && r.parent.name==='supports' && (isFastIfParams(r.parent.params) || isNaryMixParams(r.parent.params))) {
         remove.push(r);
@@ -479,6 +576,7 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       if (patch && !r.selectors.some(owns)) {
         r.walkDecls(d=>{
           if (!o.bpc) d.value=d.value.replaceAll(value('v10'),o.input);
+          d.value=d.value.replaceAll('var(--gamut--es-paper)','color(from '+o.input+' var(--gamut--e45)/1)');
           d.value=d.value.replace(effKReSheet, patchEffK);
         });
       }
@@ -730,21 +828,60 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     const next = specializePressIf(entries(pressIfRule), decls, o);
     pressIfRule.removeAll();
     for (let [prop, val] of next) {
-      if (prop !== out && val.startsWith('if(') && val.endsWith(')') && rowsMap.has(prop)) {
+      if (val.startsWith('if(') && val.endsWith(')') && rowsMap.has(prop)) {
         let depth = 1, splitAt = -1;
         for (let i = 3; i < val.length; i++) {
           if (val[i] === '(') depth++;
           else if (val[i] === ')') depth--;
           else if (depth === 1 && val.startsWith(';else:', i)) { splitAt = i; break; }
         }
-        if (splitAt > 0 && val.length - splitAt > 40) {
+        if (splitAt > 0 && val.length - splitAt > 40 && !val.slice(splitAt + 6, -1).includes('if(')) {
           const bk = prop + 'b';
-          rowsMap.set(bk, rowsMap.get(prop));
-          rowsMap.set(prop, `var(${bk})`);
+          const elseVal = val.slice(splitAt + 6, -1);
+          rowsMap.set(bk, prop === out ? elseVal : rowsMap.get(prop));
+          rowsMap.set(prop, prop === out && o.paperSim ? rowsMap.get(prop) : `var(${bk})`);
           val = `${val.slice(0, splitAt)};else:var(${bk}))`;
+        }
+      } else if (prop === G + 'cmyk-cmy' && !val.startsWith('if(') && rowsMap.has(prop)) {
+        // Non-default TAC (`o.tac !== 3`): hoist shared inner cmy2 expression between base & @supports!
+        const mC2 = val.match(/if\(style\(--gamut--v\d+:color\(srgb-linear 0 0 1\)\):var\(--gamut--v\d+\);else:(color\(from color-mix\(in srgb-linear,var\(--gamut--v\d+\),.+?progress\(b,0,\.5\)\))\)/);
+        if (mC2 && rowsMap.get(prop).includes(mC2[1])) {
+          rowsMap.set(P + 'c2b', mC2[1]);
+          rowsMap.set(prop, rowsMap.get(prop).replace(mC2[1], `var(${P}c2b)`));
+          val = val.replace(mC2[1], `var(${P}c2b)`);
         }
       }
       pressIfRule.append({ prop, value: val });
+    }
+    // Compact repeated balanced subexpressions across bound soft-proof rules (zero runtime impact on dist/spectral.css)
+    const dedupTargets = [
+      /lch\(from var\(--gamut--v\d+\) none none none\/calc\(h\*\.0055\)\)/,
+      /lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)/,
+      /l c calc\(h - 183\.66\*\(alpha - \.01\)\)\/none/,
+      /calc\(alpha\*30\*\(l - 50\) \+ 50\) a b\/none/,
+      /50 0 0\/clamp\(\.15,\.5 \+ a,\.85\)/,
+      /pow\(hypot\(l - 50,a,b\),2\)/,
+      /calc\(min\(100,l\)\*\.1 \+ 45\) a b/,
+      /min\(1,4\*alpha\/max\(1e-6,r \+ g \+ b\)\)/,
+      /l calc\(a\*alpha\) b\/var\(--gamut--e[\da-f]+\)/,
+      /max\(0,sign\(min\(r,g \+ \.04,b\)\),min\(max\(0,sign\(r\)\),max\(0,sign\(max\(r,g,b\) - 1\)\)\),min\(max\(0,sign\(g - 1\)\),max\(0,sign\(1 - b\)\)\)\)/,
+    ];
+    let bIdx = 0;
+    for (const re of dedupTargets) {
+      let lit = null;
+      for (const v of rowsMap.values()) { const m = re.exec(v); if (m) { lit = m[0]; break; } }
+      if (!lit) for (const d of pressIfRule.nodes) { const m = re.exec(d.value); if (m) { lit = m[0]; break; } }
+      if (!lit) continue;
+      let count = 0;
+      for (const v of rowsMap.values()) count += v.split(lit).length - 1;
+      for (const d of pressIfRule.nodes) count += d.value.split(lit).length - 1;
+      const mp = P + 'b' + bIdx;
+      const ref = `var(${mp})`;
+      if (count * (lit.length - ref.length) <= lit.length + mp.length + 2) continue;
+      bIdx++;
+      for (const [k, v] of rowsMap) if (v.includes(lit)) rowsMap.set(k, v.replaceAll(lit, ref));
+      for (const d of pressIfRule.nodes) if (d.value.includes(lit)) d.value = d.value.replaceAll(lit, ref);
+      rowsMap.set(mp, lit);
     }
     rows = [...rowsMap];
     if (!pressIfRule.nodes.length) {
@@ -781,53 +918,97 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     s.walkRules(r=>{if(owns(r)) rows.push(r);});
     return rows;
   };
-  const original=roots(canonical), actual=roots(sheet);
+  const actual=roots(sheet);
+  const hasHdr=actual.some(r=>r.selector.includes(host+'-hdr'));
+  const original=roots(canonical).filter(r=>hasHdr || !r.selector.includes(host+'-hdr'));
   if (original.length!==actual.length || original.some((r,i)=>r.toString().replaceAll('\n','')!==actual[i].clone({selector:r.selector}).toString().replaceAll('\n','')))
     throw Error('Missing or modified gamutant rule '+host);
   const layer=actual.find(r=>r.parent?.name==='layer').parent;
   const property=G+space+'-', xyz=space==='xyz-d65';
   const picked=r=>new RegExp('\\.gamut-extract-'+space+'(?![\\w-])').test(r.selector);
-  const derived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is('));
+  const derived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is(') && !r.selector.includes(host+'-hdr'));
+  const hdrDerived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is(') && r.selector.includes(host+'-hdr'));
   const math=new Map(entries(derived));
   for (const r of original) {
     if (r.parent?.name==='layer' && r.selector===host+','+reader) for (const [k,v] of entries(r)) math.set(k,v);
   }
-  derived.each(r=>{
-    if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
-      for (const [k,v] of entries(r)) math.set(k,v);
-  });
+  const collectDerived=(src, map)=>{
+    if (!src) return;
+    src.each(r=>{
+      if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
+        for (const [k,v] of entries(r)) map.set(k,v);
+    });
+  };
+  collectDerived(derived, math);
+  const hdrMath=new Map();
+  if (hdrDerived) collectDerived(hdrDerived, hdrMath);
   const publicKeys=xyz?['--gamut-x','--gamut-y','--gamut-z']:
-    [...math.keys()].filter(p=>p.startsWith(property) && !p.slice(property.length).includes('-'));
-  function prune() {
+    [...new Set([...math.keys(), ...hdrMath.keys()])].filter(p=>p.startsWith(property) && !p.slice(property.length).includes('-'));
+  function prune(map=math) {
     const used=new Set(publicKeys);
-    if (!bytes) for (const r of original) {
-      if (r===derived) continue;
+    if (!bytes && hasHdr) for (const r of original) {
+      if (r===derived || r===hdrDerived) continue;
       for (const [,v] of entries(r)) for (const m of v.matchAll(/--gamut--[\w-]+/g)) used.add(m[0]);
     }
-    for (const p of used) for (const m of (math.get(p)??'').matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
-    return [...math].filter(([p])=>used.has(p));
+    for (const p of used) for (const m of (map.get(p)??'').matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
+    return [...map].filter(([p])=>used.has(p));
   }
-  if (!bytes) {
+  if (!bytes && hasHdr) {
     // Keep the class's full mantissa on non-byte input. Replace the
-    // two alpha digits with the opaque sentinels and remove their tests.
-    let p2Prop = null;
+    // alpha register with the opaque sentinel and remove its tests.
+    let alphaProp = null, p2Prop = null;
     for (const r of original) r.walkDecls(d => {
-      if (!p2Prop && /mod\(round\((?:1 - )?alpha\*524287\)|mod\(round\(\(1 - alpha\)\*524287\)/.test(d.value)) p2Prop = d.prop;
+      if (!alphaProp && /mod\(round\((?:1 - )?alpha\*524287\)|mod\(round\(\(1 - alpha\)\*524287\)/.test(d.value)) alphaProp = d.prop;
+      if (!p2Prop && /xyz x 0 0\/1\)\s*$|xyz calc\(x\*alpha\)/.test(d.value)) p2Prop = d.prop;
     });
-    const invAlpha = original.some(r => r.toString().includes('color(xyz 0 0 0)'));
+    if (!p2Prop) p2Prop = alphaProp;
+    const invAlpha = original.some(r => r.toString().includes('color(xyz 0 0 0)') || r.toString().includes('xyz x 0 0/1'));
     const opaqueVal = invAlpha ? 'color(xyz 0 0 0)' : 'color(xyz 0 1023 511)';
     const opaqueNoneVal = invAlpha ? 'color(xyz none 0 0)' : 'color(xyz none 1023 511)';
-    const alphaBitRe = p2Prop && new RegExp('1 - y - z|style\\(' + p2Prop + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
-    const notBytePrefix = p2Prop && '(not style(' + p2Prop + ':' + opaqueVal + ')) and ';
+    const alphaBitRe = alphaProp && new RegExp('1 - y - z|xyz x 0 0/1|(?<!not )style\\(' + alphaProp + ':color\\(xyz 0 0 0\\)|style\\(' + alphaProp + ':color\\(from var\\([^)]+\\)\\/(?:calc\\()?mod\\([yz],');
+    const opaqueTest = 'style(' + p2Prop + ':' + opaqueVal + ')';
+    const hasIsByteRel = original.some(r => r.toString().includes('xyz 0 y z/1'));
+    const isByteTest = hasIsByteRel
+      ? '(not ' + opaqueTest + ') and (not style(' + p2Prop + ':color(from var(' + p2Prop + ') xyz 0 y z/1)))'
+      : '(not ' + opaqueTest + ')';
+    const isByteShort = p2Prop && invAlpha ? '(not style(' + p2Prop + ':color(xyz 0 0 0)))' : isByteTest;
+    const notBytePrefix = p2Prop && isByteTest + ' and ';
+    const needsXyz = space !== 'srgb' && space !== 'srgb-linear';
+    const needsRaw = ['srgb', 'srgb-linear', 'hsl', 'hwb'].includes(space);
+    const numRegSet = new Set();
+    canonical.walkAtRules('property', a => {
+      let syn = '';
+      a.walkDecls('syntax', d => { syn = d.value; });
+      if (syn.includes('<number>')) numRegSet.add(a.params.trim());
+    });
     const droppedAlphaBits = new Set();
+    const inNotIf = (node) => { for (let p = node.parent; p; p = p.parent) if (p.type === 'atrule' && p.name === 'supports' && p.params.trim().startsWith('not ')) return true; return false; };
     for (const r of actual) {
       const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
       if (r.parent?.name==='layer' && r.selector===derived.selector) {
-        r.removeAll().append(postcss.parse('x{'+declarations(prune())+'}').first.nodes);
-      } else if (isIfSupports && r.selector===derived.selector) {
-        // Keep fast-if --gamut-x/y/z overrides intact.
-      } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':')) {
+        const kept = prune(math);
+        if (kept.length) r.removeAll().append(postcss.parse('x{'+declarations(kept)+'}').first.nodes);
+        else r.remove();
+      } else if (hdrDerived && r.parent?.name==='layer' && r.selector===hdrDerived.selector) {
+        const kept = prune(hdrMath);
+        if (kept.length) r.removeAll().append(postcss.parse('x{'+declarations(kept)+'}').first.nodes);
+        else r.remove();
+      } else if (inNotIf(r) && r.selector===reader) {
+        // HDR reader overrides base 8-bit reader and its @container bit rules completely.
+        const parent = r.parent;
+        r.remove();
+        if (parent?.type==='atrule' && parent.name==='container' && !parent.nodes.length) parent.remove();
+      } else if (isIfSupports && r.selector===host) {
+        // Keep only l8Decls needed by HDR host, strip base 8-bit alpha & bit queries.
+        r.walkDecls(d => {
+          if (!d.value.startsWith('max(0,(min(')) d.remove();
+        });
+        if (!r.nodes.length) r.remove();
+      } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':') || r.selector.startsWith(reader+'.gamut-color-extract-hdr:')) {
         if (!['srgb-linear', 'hsl', 'hwb'].includes(space)) r.remove();
+        else if (r.parent?.type==='atrule' && r.parent.name==='container' && r.parent.params.includes(isByteTest)) {
+          r.parent.params = r.parent.params.replace(isByteTest, isByteShort);
+        }
       } else {
         const groupedNotByte = [];
         const bitProps = new Set();
@@ -845,29 +1026,57 @@ function extract(sheet,canonical,{space,bytes},postcss) {
             a.params = a.params.slice(notBytePrefix.length);
             a.remove();
             groupedNotByte.push(a);
+          } else if (a.params.includes(isByteTest)) {
+            a.params = a.params.replace(isByteTest, isByteShort);
           }
         });
         if (groupedNotByte.length) {
-          const wrap = postcss.atRule({ name: 'container', params: '(not style(' + p2Prop + ':' + opaqueVal + '))' });
+          const wrap = postcss.atRule({ name: 'container', params: isByteShort });
           for (const g of groupedNotByte) wrap.append(g);
           r.append(wrap);
         }
         r.walkDecls(d=>{
           if (d.prop===G+'alpha') return d.remove();
+          if (!needsXyz && (d.prop===G+'x' || d.prop===G+'y' || d.prop===G+'z')) return d.remove();
+          if (!needsRaw && !numRegSet.has(d.prop) && /^var\((--gamut--[\w-]+)\)$/.test(d.value) && numRegSet.has(d.value.slice(4, -1))) return d.remove();
+          if (alphaProp && alphaProp !== p2Prop && d.prop === alphaProp) return d.remove();
+          if (alphaProp && alphaProp !== p2Prop && d.value.includes('var(' + alphaProp + ')')) return d.remove();
           if (droppedAlphaBits.has(d.prop)) return d.remove();
           if (bitProps.has(d.prop) && d.value === '0') return d.remove();
           if (bitProps.size && d.value.includes('var(--gamut--')) {
             d.value = d.value.replace(/var\((--gamut--[\w-]+)\)/g, (m, k) => bitProps.has(k) ? 'var(' + k + ',0)' : m);
           }
+          // Drop base 8-bit alpha packer on base host when HDR overrides p2
+          if (r.selector === host && d.value.includes('round((1 - alpha)*255)')) return d.remove();
+          // Opaque inputs never set the +256 translucent flag or the translucent byte branch.
+          if (d.value.includes(' + 256*(1 - max(0,sign(alpha - .999999)))')) {
+            d.value = d.value.replace('calc(round(r*255) + 256*(1 - max(0,sign(alpha - .999999))))', 'round(r*255)');
+          }
+          if (d.value.includes('1 - alpha*max(0,r - 255)')) {
+            d.value = d.value.replace(/style\((--gamut--[\w-]+):color\(from var\((--gamut--[\w-]+)\)\/calc\(1 - alpha\*max\(0,r - 255\)\)\)\):1;style\(\1:color\(from var\(\2\)\/1\)\):2;/, 'style($1:color(from var($2)/1)):1;');
+          }
+          if (d.value.includes('mod(r,256) - 127')) {
+            d.value = d.value.replace('mod(r,256) - 127', 'r - 127');
+          }
           if (d.value.includes('524287),1024)')) {
             d.value = d.value
+              .replace(/style\((--gamut--[\w-]+):2\):color\(from var\(--gamut-in,red\) xyz 0 mod\(round\(\(1 - alpha\)\*524287\),1024\) round\(down,round\(\(1 - alpha\)\*524287\)\/1024\)\/1\);else:color-mix\(in xyz,color\(from var\((--gamut--[\w-]+)\) xyz x none none\/1\),color\(from color\(from var\(--gamut-in,red\) xyz 0 mod\(round\(\(1 - alpha\)\*524287\),1024\) round\(down,round\(\(1 - alpha\)\*524287\)\/1024\)\/1\) xyz none y z\) 0%\)/g,
+                'else:color(from var($2) xyz x 0 0/1)')
               .replace(/,color\(from var\(--gamut-in,red\) xyz none mod\(round\((?:\(1 - alpha\)|alpha)\*524287\),1024\) round\(down,round\((?:\(1 - alpha\)|alpha)\*524287\)\/1024\)\/1\)\)/g,
                 ',' + opaqueNoneVal + ')')
               .replace(/color\(from var\(--gamut-in,red\) xyz 0 mod\(round\((?:\(1 - alpha\)|alpha)\*524287\),1024\) round\(down,round\((?:\(1 - alpha\)|alpha)\*524287\)\/1024\)\/1\)/g,
                 opaqueVal);
+            if (invAlpha) {
+              d.value = d.value.replace(/color-mix\(in xyz,color\(from color\(xyz 0 0 0\) xyz none y z\/none\),color\(from var\((--gamut--[\w-]+)\) xyz none none none\/calc\(1 - alpha\)\) 0%\)/g,
+                'color(from var($1) xyz none none none/calc(1 - alpha))')
+                .replace(/xyz calc\(x\*alpha\) y z\/1\)$/, 'xyz calc(x*alpha) 0 0/1)');
+            }
           }
         });
       }
+    }
+    if (alphaProp && alphaProp !== p2Prop) {
+      sheet.walkAtRules('property', a => { if (a.params.trim() === alphaProp) a.remove(); });
     }
     sheet.walkRules(':root', r => {
       if (!r.nodes.length) {
@@ -887,7 +1096,12 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     else if (syn.includes('<color>') && pack === P+'a8' && a.params.startsWith(P+'a')) pack = a.params;
   });
   const xyzOut = ['x','y','z'].map(c => /--gamut--[\w-]+/.exec(math.get(G+c) ?? '')?.[0]);
-  const linFast = [...math].filter(([,v])=>v.startsWith('max(0,(min(10.3143002506624,var(')).map(([k])=>k);
+  for (const r of original) {
+    for (const [k, v] of entries(r)) {
+      if (!math.has(k) && v.startsWith('max(0,(min(') && v.includes('10.3143002506624') && v.includes('/3294.6')) math.set(k, v);
+    }
+  }
+  const linFast = [...math].filter(([,v])=>v.startsWith('max(0,(min(') && v.includes('10.3143002506624') && v.includes('/3294.6')).map(([k])=>k);
   const lanes = linFast.map(p => /var\((--gamut--[\w-]+)(?:,0)?\)/.exec(math.get(p) ?? '')?.[1]);
   const xyzExprs = [
     `calc(.4123907992659595*var(${linFast[0]},0) + 87881/245763*var(${linFast[1]},0) + 12673/70218*var(${linFast[2]},0))`,

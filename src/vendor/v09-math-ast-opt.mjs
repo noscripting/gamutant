@@ -394,6 +394,234 @@ function canExactFold(a, b, res, op) {
 
 function makeNum(v) { return { op: 'num', val: v, raw: fmtNum(v) }; }
 
+const ABS_LENGTH_UNITS = new Set(['px', 'cm', 'mm', 'q', 'in', 'pc', 'pt']);
+const FONT_REL_UNITS = new Set(['em', 'ex', 'cap', 'ch', 'ic', 'lh']);
+const NON_CANON_LENGTH_UNITS = new Set([
+  'em', 'rem', 'ex', 'rex', 'cap', 'rcap', 'ch', 'rch', 'ic', 'ric', 'lh', 'rlh',
+  'vw', 'vh', 'vi', 'vb', 'vmin', 'vmax',
+  'svw', 'svh', 'svi', 'svb', 'svmin', 'svmax',
+  'lvw', 'lvh', 'lvi', 'lvb', 'lvmin', 'lvmax',
+  'dvw', 'dvh', 'dvi', 'dvb', 'dvmin', 'dvmax',
+  'cqw', 'cqh', 'cqi', 'cqb', 'cqmin', 'cqmax',
+]);
+const ANGLE_UNITS = new Set(['deg', 'rad', 'grad', 'turn']);
+const TIME_UNITS = new Set(['s', 'ms']);
+
+function unitDimension(u) {
+  if (!u) return null;
+  if (ABS_LENGTH_UNITS.has(u) || NON_CANON_LENGTH_UNITS.has(u)) return 'length';
+  if (ANGLE_UNITS.has(u)) return 'angle';
+  if (TIME_UNITS.has(u)) return 'time';
+  return null;
+}
+
+function isCanonicalUnit(u) {
+  return ABS_LENGTH_UNITS.has(u) || ANGLE_UNITS.has(u) || TIME_UNITS.has(u);
+}
+
+function isNonCanonicalUnit(u) {
+  return u === '%' || NON_CANON_LENGTH_UNITS.has(u);
+}
+
+function makeUnit(v, unit) {
+  return { op: 'unit', val: v, unit, raw: `${fmtNum(v)}${unit}` };
+}
+
+function isTypedDiv(n) {
+  return Boolean(n && n.op === 'div' && hasUnit(n.args[1]));
+}
+
+function containsTypedDiv(n) {
+  if (!n) return false;
+  if (isTypedDiv(n)) return true;
+  if (n.op === 'add' || n.op === 'sub' || n.op === 'mul' || n.op === 'div') {
+    return n.args.some(containsTypedDiv);
+  }
+  return false;
+}
+
+function hasNonCanonicalUnit(n) {
+  if (!n) return false;
+  if (n.op === 'unit') return isNonCanonicalUnit(n.unit);
+  if (n.op === 'opaque') return /%|(?:\d|\.)(?:em|rem|cqw|cqh|cqi|cqb|cqmin|cqmax|vw|vh|vi|vb|vmin|vmax|ch|ex|lh)\b/i.test(n.raw);
+  return n.args ? n.args.some(hasNonCanonicalUnit) : false;
+}
+
+function hasFontRelativeUnit(n) {
+  if (!n) return false;
+  if (n.op === 'unit') return FONT_REL_UNITS.has(n.unit);
+  if (n.op === 'opaque') return /(?:\d|\.)(?:em|ex|cap|ch|ic|lh)\b/i.test(n.raw);
+  return n.args ? n.args.some(hasFontRelativeUnit) : false;
+}
+
+function isSafeTypedProgressTarget(n, dim) {
+  if (!n || hasPercent(n) || hasFontRelativeUnit(n)) return false;
+  if (n.op === 'unit') return unitDimension(n.unit) === dim;
+  if (n.op === 'opaque') {
+    return /^(?:var|anchor(?:-size)?)\(/i.test(n.raw);
+  }
+  if (n.op === 'add' || n.op === 'sub') {
+    return isSafeTypedProgressTarget(n.args[0], dim) && isSafeTypedProgressTarget(n.args[1], dim);
+  }
+  if (n.op === 'mul') {
+    return (n.args[0].op === 'num' && isSafeTypedProgressTarget(n.args[1], dim))
+      || (n.args[1].op === 'num' && isSafeTypedProgressTarget(n.args[0], dim));
+  }
+  if (n.op === 'div') {
+    return isSafeTypedProgressTarget(n.args[0], dim) && n.args[1].op === 'num';
+  }
+  if (n.op === 'fn') {
+    if (n.name === 'atan' || n.name === 'atan2' || n.name === 'asin' || n.name === 'acos') return dim === 'angle';
+    if (n.name === 'min' || n.name === 'max' || n.name === 'clamp' || n.name === 'abs') {
+      return n.args.every((a) => isSafeTypedProgressTarget(a, dim));
+    }
+  }
+  return false;
+}
+
+function flattenAddSub(node, sign = 1, out = []) {
+  if (node.op === 'add') {
+    flattenAddSub(node.args[0], sign, out);
+    flattenAddSub(node.args[1], sign, out);
+  } else if (node.op === 'sub') {
+    flattenAddSub(node.args[0], sign, out);
+    flattenAddSub(node.args[1], -sign, out);
+  } else if (node.op === 'num' && node.val < 0) {
+    out.push({ sign: -sign, node: makeNum(-node.val) });
+  } else if (node.op === 'unit' && node.val < 0) {
+    out.push({ sign: -sign, node: makeUnit(-node.val, node.unit) });
+  } else {
+    out.push({ sign, node });
+  }
+  return out;
+}
+
+function simplifyAddSubChain(node, st, keepExact) {
+  if (keepExact) return node;
+  const terms = flattenAddSub(node);
+  if (terms.length < 2) return node;
+  let hasTd = false;
+  let sawTd = false;
+  let needTdReorder = false;
+  let numCount = 0;
+  const unitCounts = new Map();
+  for (const t of terms) {
+    const isNum = t.node.op === 'num';
+    const isUnit = t.node.op === 'unit';
+    const isTd = !isNum && !isUnit && containsTypedDiv(t.node);
+    if (isTd) { hasTd = true; sawTd = true; }
+    if (isNum) {
+      numCount++;
+      if (sawTd) needTdReorder = true;
+    } else if (isUnit) {
+      unitCounts.set(t.node.unit, (unitCounts.get(t.node.unit) ?? 0) + 1);
+      if (sawTd) needTdReorder = true;
+    }
+  }
+  const canFoldNums = numCount >= 2;
+  let canFoldUnits = false;
+  for (const c of unitCounts.values()) { if (c >= 2) { canFoldUnits = true; break; } }
+  if (!canFoldNums && !canFoldUnits && !needTdReorder) return node;
+
+  const numTerms = [];
+  const unitGroups = new Map();
+  const otherTerms = [];
+  for (const t of terms) {
+    if (t.node.op === 'num') numTerms.push(t);
+    else if (t.node.op === 'unit') {
+      if (!unitGroups.has(t.node.unit)) unitGroups.set(t.node.unit, []);
+      unitGroups.get(t.node.unit).push(t);
+    } else {
+      otherTerms.push(t);
+    }
+  }
+
+  let foldedCount = 0;
+  const foldedNumTerms = [];
+  if (numTerms.length) {
+    const acc = [];
+    for (const t of numTerms) {
+      const sv = t.sign * t.node.val;
+      if (acc.length > 0) {
+        const prev = acc[acc.length - 1];
+        const sum = prev.sv + sv;
+        if (canExactFold(makeNum(Math.abs(prev.sv)), makeNum(Math.abs(t.node.val)), sum, sv >= 0 ? '+' : '-')) {
+          prev.sv = sum;
+          foldedCount++;
+          continue;
+        }
+      }
+      acc.push({ sv });
+    }
+    for (const item of acc) {
+      if (item.sv === 0) continue;
+      foldedNumTerms.push({ sign: item.sv < 0 ? -1 : 1, node: makeNum(Math.abs(item.sv)) });
+    }
+  }
+
+  const foldedUnitTerms = [];
+  for (const [unit, list] of unitGroups) {
+    const acc = [];
+    for (const t of list) {
+      const sv = t.sign * t.node.val;
+      if (acc.length > 0) {
+        const prev = acc[acc.length - 1];
+        const sum = prev.sv + sv;
+        if (canExactFold(makeNum(Math.abs(prev.sv)), makeNum(Math.abs(t.node.val)), sum, sv >= 0 ? '+' : '-')) {
+          prev.sv = sum;
+          foldedCount++;
+          continue;
+        }
+      }
+      acc.push({ sv });
+    }
+    for (const item of acc) {
+      if (item.sv === 0) continue;
+      foldedUnitTerms.push({ sign: item.sv < 0 ? -1 : 1, node: makeUnit(Math.abs(item.sv), unit) });
+    }
+  }
+
+  const constTerms = [...foldedNumTerms, ...foldedUnitTerms];
+  if (constTerms.length === 0 && otherTerms.length === 1 && numTerms.length > 0 && isBareChannelOrVar(otherTerms[0].node)) {
+    constTerms.push({ sign: 1, node: makeNum(0) });
+  }
+  if (constTerms.length === 0 && otherTerms.length === 0) {
+    const fallback = unitGroups.size > 0 ? makeUnit(0, unitGroups.keys().next().value) : makeNum(0);
+    st.constFold += foldedCount;
+    return fallback;
+  }
+
+  let ordered;
+  if (hasTd) {
+    ordered = [...constTerms, ...otherTerms];
+  } else {
+    const startedWithConst = terms[0].node.op === 'num' || terms[0].node.op === 'unit';
+    const firstOtherNeg = otherTerms.length > 0 && otherTerms[0].sign === -1 && constTerms.some((c) => c.sign === 1);
+    ordered = (startedWithConst || firstOtherNeg) ? [...constTerms, ...otherTerms] : [...otherTerms, ...constTerms];
+  }
+
+  let accNode;
+  const t0 = ordered[0];
+  if (t0.sign === 1) {
+    accNode = t0.node;
+  } else if (t0.node.op === 'num') {
+    accNode = makeNum(-t0.node.val);
+  } else if (t0.node.op === 'unit') {
+    accNode = makeUnit(-t0.node.val, t0.node.unit);
+  } else {
+    accNode = { op: 'mul', args: [makeNum(-1), t0.node] };
+  }
+  for (let i = 1; i < ordered.length; i++) {
+    const ti = ordered[i];
+    accNode = { op: ti.sign === 1 ? 'add' : 'sub', args: [accNode, ti.node] };
+  }
+
+  if (astEq(accNode, node)) return node;
+  if (foldedCount > 0) st.constFold += foldedCount;
+  if (needTdReorder) st.typedDivFix = (st.typedDivFix ?? 0) + 1;
+  return accNode;
+}
+
 function exactVal(n) {
   if (n.op === 'num') return n.val;
   if (n.op === 'div' && n.args[0].op === 'num' && n.args[1].op === 'num' && n.args[1].val !== 0) {
@@ -441,7 +669,7 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
       const posB = b.args[1].val === -1 ? b.args[0] : { op: 'mul', args: [b.args[0], makeNum(-b.args[1].val)] };
       return { op: 'sub', args: [a, posB] };
     }
-    return n;
+    return simplifyAddSubChain(n, st, keepExact);
   }
 
   if (n.op === 'sub') {
@@ -481,7 +709,7 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
       st.identityFold++;
       return b.args[1];
     }
-    return n;
+    return simplifyAddSubChain(n, st, keepExact);
   }
 
   if (n.op === 'mul') {
@@ -527,6 +755,44 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
         return q === 1 ? b.args[0] : { op: 'mul', args: [makeNum(q), b.args[0]] };
       }
     }
+    if (!keepExact && a.op === 'unit' && b.op === 'num') {
+      const prod = a.val * b.val;
+      if (canExactFold(makeNum(a.val), b, prod, '*')) {
+        st.constFold++;
+        return makeUnit(prod, a.unit);
+      }
+    }
+    if (!keepExact && a.op === 'num' && b.op === 'unit') {
+      const prod = a.val * b.val;
+      if (canExactFold(a, makeNum(b.val), prod, '*')) {
+        st.constFold++;
+        return makeUnit(prod, b.unit);
+      }
+    }
+    if (!keepExact && a.op === 'div' && a.args[0].op === 'unit' && a.args[1].op === 'unit' && b.op === 'num') {
+      const prod = a.args[0].val * b.val;
+      if (canExactFold(makeNum(a.args[0].val), b, prod, '*')) {
+        st.constFold++;
+        return { op: 'div', args: [makeUnit(prod, a.args[0].unit), a.args[1]] };
+      }
+    }
+    if (!keepExact && b.op === 'div' && b.args[0].op === 'unit' && b.args[1].op === 'unit' && a.op === 'num') {
+      const prod = a.val * b.args[0].val;
+      if (canExactFold(a, makeNum(b.args[0].val), prod, '*')) {
+        st.constFold++;
+        return { op: 'div', args: [makeUnit(prod, b.args[0].unit), b.args[1]] };
+      }
+    }
+    if (!keepExact && b.op === 'num' && a.op === 'mul' && a.args[1].op === 'num') {
+      const prod = a.args[1].val * b.val;
+      if (canExactFold(a.args[1], b, prod, '*')) {
+        st.constFold++;
+        if (prod === 1) return a.args[0];
+        return containsTypedDiv(a.args[0])
+          ? { op: 'mul', args: [makeNum(prod), a.args[0]] }
+          : { op: 'mul', args: [a.args[0], makeNum(prod)] };
+      }
+    }
     return n;
   }
 
@@ -542,6 +808,19 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
       if (canExactFold(a.args[0], b, q, '/')) {
         st.constFold++;
         return q === 1 ? a.args[1] : { op: 'mul', args: [makeNum(q), a.args[1]] };
+      }
+    }
+    if (a.op === 'mul' && b.op === 'unit' && isCanonicalUnit(b.unit) && b.val !== 0) {
+      const bDim = unitDimension(b.unit);
+      const [m0, m1] = a.args;
+      const isCanonCompat = (nd) => nd.op === 'unit' && isCanonicalUnit(nd.unit) && unitDimension(nd.unit) === bDim;
+      if (hasNonCanonicalUnit(m0) && isCanonCompat(m1)) {
+        st.typedDivFix = (st.typedDivFix ?? 0) + 1;
+        return { op: 'mul', args: [m0, { op: 'div', args: [m1, b] }] };
+      }
+      if (hasNonCanonicalUnit(m1) && isCanonCompat(m0)) {
+        st.typedDivFix = (st.typedDivFix ?? 0) + 1;
+        return { op: 'mul', args: [m1, { op: 'div', args: [m0, b] }] };
       }
     }
     return n;
@@ -697,7 +976,44 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
           }
           return null;
         };
-        if (x.op === 'div' && x.args[1].op === 'num' && x.args[1].val !== 0) {
+        const makeTypedProg = (target, startVal, endVal, unit, dim) => {
+          if (startVal === endVal || !Number.isFinite(startVal) || !Number.isFinite(endVal)) return null;
+          if (isSignBased(target) || !isSafeTypedProgressTarget(target, dim)) return null;
+          st.clampFuse++;
+          st.typedProgress = (st.typedProgress ?? 0) + 1;
+          return { op: 'fn', name: 'progress', args: [target, makeUnit(startVal, unit), makeUnit(endVal, unit)] };
+        };
+        if (x.op === 'div' && x.args[1].op === 'unit' && x.args[1].val !== 0) {
+          const dNode = x.args[1];
+          const dDim = unitDimension(dNode.unit);
+          if ((dDim === 'length' || dDim === 'angle') && !FONT_REL_UNITS.has(dNode.unit)) {
+            const dVal = dNode.val, dUnit = dNode.unit;
+            const num = x.args[0];
+            if (num.op === 'sub' && num.args[1].op === 'unit' && num.args[1].unit === dUnit) {
+              const aVal = num.args[1].val, endVal = aVal + dVal;
+              if (canExactFold(makeNum(aVal), makeNum(dVal), endVal, '+')) {
+                const p = makeTypedProg(num.args[0], aVal, endVal, dUnit, dDim); if (p) return p;
+              }
+            } else if (num.op === 'sub' && num.args[0].op === 'unit' && num.args[0].unit === dUnit) {
+              const aVal = num.args[0].val, endVal = aVal - dVal;
+              if (canExactFold(makeNum(aVal), makeNum(dVal), endVal, '-')) {
+                const p = makeTypedProg(num.args[1], aVal, endVal, dUnit, dDim); if (p) return p;
+              }
+            } else if (num.op === 'add' && num.args[1].op === 'unit' && num.args[1].unit === dUnit) {
+              const aVal = -num.args[1].val, endVal = dVal - num.args[1].val;
+              if (canExactFold(makeNum(dVal), makeNum(num.args[1].val), endVal, '-')) {
+                const p = makeTypedProg(num.args[0], aVal, endVal, dUnit, dDim); if (p) return p;
+              }
+            } else if (num.op === 'add' && num.args[0].op === 'unit' && num.args[0].unit === dUnit) {
+              const aVal = -num.args[0].val, endVal = dVal - num.args[0].val;
+              if (canExactFold(makeNum(dVal), makeNum(num.args[0].val), endVal, '-')) {
+                const p = makeTypedProg(num.args[1], aVal, endVal, dUnit, dDim); if (p) return p;
+              }
+            } else {
+              const p = makeTypedProg(num, 0, dVal, dUnit, dDim); if (p) return p;
+            }
+          }
+        } else if (x.op === 'div' && x.args[1].op === 'num' && x.args[1].val !== 0) {
           const dVal = x.args[1].val;
           const num = x.args[0];
           if (num.op === 'sub' && num.args[1].op === 'num') {
@@ -751,6 +1067,15 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
               if (canExactFold(rhs, makeNum(sc.inv), aVal, '*') && canExactFold(makeNum(rhs.val + 1), makeNum(sc.inv), endVal, '*')) {
                 const p = makeProg(sc.target, aVal, endVal); if (p) return p;
               }
+            } else if (lhs.op === 'div' && lhs.args[1].op === 'unit' && lhs.args[1].val !== 0) {
+              const dNode = lhs.args[1];
+              const dDim = unitDimension(dNode.unit);
+              if ((dDim === 'length' || dDim === 'angle') && !FONT_REL_UNITS.has(dNode.unit)) {
+                const startVal = rhs.val * dNode.val, endVal = (rhs.val + 1) * dNode.val;
+                if (canExactFold(rhs, makeNum(dNode.val), startVal, '*') && canExactFold(makeNum(rhs.val + 1), makeNum(dNode.val), endVal, '*')) {
+                  const p = makeTypedProg(lhs.args[0], startVal, endVal, dNode.unit, dDim); if (p) return p;
+                }
+              }
             } else {
               const aVal = rhs.val, endVal = aVal + 1;
               if (canExactFold(rhs, makeNum(1), endVal, '+')) {
@@ -763,6 +1088,15 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
               const aVal = lhs.val * sc.inv, endVal = (lhs.val - 1) * sc.inv;
               if (canExactFold(lhs, makeNum(sc.inv), aVal, '*') && canExactFold(makeNum(lhs.val - 1), makeNum(sc.inv), endVal, '*')) {
                 const p = makeProg(sc.target, aVal, endVal); if (p) return p;
+              }
+            } else if (rhs.op === 'div' && rhs.args[1].op === 'unit' && rhs.args[1].val !== 0) {
+              const dNode = rhs.args[1];
+              const dDim = unitDimension(dNode.unit);
+              if ((dDim === 'length' || dDim === 'angle') && !FONT_REL_UNITS.has(dNode.unit)) {
+                const startVal = lhs.val * dNode.val, endVal = (lhs.val - 1) * dNode.val;
+                if (canExactFold(lhs, makeNum(dNode.val), startVal, '*') && canExactFold(makeNum(lhs.val - 1), makeNum(dNode.val), endVal, '*')) {
+                  const p = makeTypedProg(rhs.args[0], startVal, endVal, dNode.unit, dDim); if (p) return p;
+                }
               }
             } else {
               const aVal = lhs.val, endVal = aVal - 1;
@@ -779,6 +1113,15 @@ function simplifyOnce(node, st, { keepExact = false, env = null, allowProgress =
             const aVal = -cNode.val * sc.inv, endVal = (1 - cNode.val) * sc.inv;
             if (canExactFold(cNode, makeNum(sc.inv), -aVal, '*') && canExactFold(makeNum(1 - cNode.val), makeNum(sc.inv), endVal, '*')) {
               const p = makeProg(sc.target, aVal, endVal); if (p) return p;
+            }
+          } else if (other.op === 'div' && other.args[1].op === 'unit' && other.args[1].val !== 0) {
+            const dNode = other.args[1];
+            const dDim = unitDimension(dNode.unit);
+            if ((dDim === 'length' || dDim === 'angle') && !FONT_REL_UNITS.has(dNode.unit)) {
+              const startVal = -cNode.val * dNode.val, endVal = (1 - cNode.val) * dNode.val;
+              if (canExactFold(cNode, makeNum(dNode.val), -startVal, '*') && canExactFold(makeNum(1 - cNode.val), makeNum(dNode.val), endVal, '*')) {
+                const p = makeTypedProg(other.args[0], startVal, endVal, dNode.unit, dDim); if (p) return p;
+              }
             }
           } else {
             const aVal = -cNode.val, endVal = 1 - cNode.val;
@@ -857,7 +1200,12 @@ function printNode(n, parentPrec = 0, isRightOfNonAssoc = false) {
   } else if (n.op === 'sub') {
     out = `${printNode(n.args[0], 1, false)} - ${printNode(n.args[1], 1, true)}`;
   } else if (n.op === 'mul') {
-    out = `${printNode(n.args[0], 2, false)}*${printNode(n.args[1], 2, false)}`;
+    const [l, r] = n.args;
+    const parenR = isTypedDiv(r) && hasNonCanonicalUnit(l);
+    const parenL = isTypedDiv(l) && hasNonCanonicalUnit(r);
+    const ls = parenL ? `(${printNode(l, 0, false)})` : printNode(l, 2, false);
+    const rs = parenR ? `(${printNode(r, 0, false)})` : printNode(r, 2, false);
+    out = `${ls}*${rs}`;
   } else if (n.op === 'div') {
     out = `${printNode(n.args[0], 2, false)}/${printNode(n.args[1], 2, true)}`;
   } else {
@@ -871,6 +1219,7 @@ export function simplifyMathCall(callStr, stats = null, { keepExact = false, can
   const st = stats ?? {
     constFold: 0, identityFold: 0, signFold: 0, roundFold: 0,
     minMaxFold: 0, clampFuse: 0, clampHalfDrop: 0, intervalPrune: 0, powLower: 0, parensDropped: 0,
+    typedDivFix: 0, typedProgress: 0,
   };
   const m = /^([a-z0-9]+)\(/i.exec(callStr);
   if (!m || !ALL_MATH.has(m[1].toLowerCase())) return callStr;
@@ -878,6 +1227,8 @@ export function simplifyMathCall(callStr, stats = null, { keepExact = false, can
   let ast = parseMath(callStr);
   if (!ast) return callStr;
 
+  const tdBefore = st.typedDivFix ?? 0;
+  const typedProgBefore = st.typedProgress ?? 0;
   const canProg = allowProgress && !hasPercent(ast);
   for (let iter = 0; iter < 6; iter++) {
     const before = JSON.stringify(ast);
@@ -910,7 +1261,10 @@ export function simplifyMathCall(callStr, stats = null, { keepExact = false, can
   const powAfter = (out.match(/\bpow\(/g) ?? []).length;
   const progBefore = (callStr.match(/\bprogress\(/g) ?? []).length;
   const progAfter = (out.match(/\bprogress\(/g) ?? []).length;
-  if (out.length > callStr.length && powAfter >= powBefore && !(progAfter > progBefore && out.length <= callStr.length + 2)) {
+  const tdDelta = (st.typedDivFix ?? 0) - tdBefore;
+  const typedProgDelta = (st.typedProgress ?? 0) - typedProgBefore;
+  const allowedExtra = (progAfter > progBefore ? (typedProgDelta > 0 ? 5 * typedProgDelta : 2) : 0) + tdDelta * 2;
+  if (out.length > callStr.length + allowedExtra && powAfter >= powBefore) {
     return callStr;
   }
   return out;
@@ -957,6 +1311,7 @@ export function optimizeMathInSheet(css, stats = null) {
   const st = stats ?? {
     constFold: 0, identityFold: 0, signFold: 0, roundFold: 0,
     minMaxFold: 0, clampFuse: 0, clampHalfDrop: 0, intervalPrune: 0, powLower: 0, parensDropped: 0,
+    typedDivFix: 0, typedProgress: 0,
   };
   const globalWriteCount = new Map();
   for (const m of css.matchAll(/(?:^|[;{\s])(--[a-zA-Z0-9_-]*--[a-zA-Z0-9_-]+)\s*:/gm)) {

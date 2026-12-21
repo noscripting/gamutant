@@ -313,12 +313,30 @@ keep as is, you get the usual CSS. The same `paths` option works in the Vite and
 
 Heavy solvers compute their custom properties during style recalculation. Two layout patterns keep unrelated hover, `opacity`, or state updates near zero cost across Chrome 158, WebKit 26.4, and Firefox 161:
 
-- **Prefer stylesheet rules over inline `style=""` for inputs on elements whose `opacity` changes.** Moving `--gamut-in` from inline `style` to a class or attribute selector keeps the matched-properties cache warm on `opacity` toggles (measured at 1.04 µs/element against 69.53 µs inline on a 12-stage color chain).
-- **Split compute parent from interactive child when mutating unrelated custom properties or `z-index`.** Because `--gamut-out` and `--gamut-text` inherit, placing the gamutant class on a wrapper and applying hover classes or unrelated `--*` mutations on its child avoids recomputing the color chain (measured at 2.08–2.60 µs per element across all three engines).
+- **Prefer stylesheet rules over inline `style=""` for inputs on elements whose `opacity` or `transform` changes.** In Chrome 159, toggling a pre-seeded inline `opacity` or `transform` hits the incremental inline-style fast path and skips the element's registered property chain (measured at 0.3 ms across 400 elements on a 48-stage registered chain, against 1 ms in WebKit 27.2 and 11 ms in Firefox 162). Putting `--gamut-in` or any other `--*:` declaration inline on that element kills that fast path in Chrome 159 (16.3 ms, 54× slower). So do a dormant `transition` rule on the `.gamut-*` element (17 ms, 57× slower), an `<a href>` ancestor (16.1 ms), or mutating `z-index` instead of `opacity` (16 ms); WebKit 27.2 stays at 1 ms across all five. Put `--gamut-in` in a class or on a parent rule, and keep dormant `transition` declarations off heavy `.gamut-*` nodes.
+- **Split compute parent from interactive child when mutating unrelated custom properties or `z-index`.** Because `--gamut-out` and `--gamut-text` inherit, placing the gamutant class on a wrapper and applying hover classes, `transition`, or unrelated `--*` mutations on its child avoids recomputing the color chain (measured at 2.08–2.60 µs per element across all three engines).
 
 When updating 200 swatches from script, a class toggle gave Chrome 158 all 200 matched-properties cache hits on the warmed update. Replacing each complete inline style with `setAttribute('style', text)` gave 199 hits. Changing one property with `style.setProperty()` gave zero. The attribute replacement used 4.53 million tracked style instructions, compared with 3.58 million for the property change. Preserve the other declarations when replacing the inline style.
 
 When many elements take the same input, write it once. One `--gamut-in` on their parent, or a class rule in a `<style>` whose text you replace, lets the engine work the chain out once and share the result. On 100 `.gamut-fit-screen` siblings a write costs 2.5 µs a sibling from the parent against 189 µs inline in Chrome 159, 5 against 343 in WebKit 27.2 and 5 against 80 in Firefox 162; on `.gamut-soft-proof`, 13 against 1,374, 25 against 2,190 and 18 against 393. Every part whose chain costs enough to measure shares this way. `.gamut-palette-step` does once its siblings take one `--gamut-tone` or `--gamut-step` in place of their position. Editing the rule in place through the CSSOM does not share in Chrome 159, which works every sibling out again (measured on a 40-step color chain).
+
+#### Broadcasting inputs over large passive subtrees
+
+When a wrapper sets `--gamut-in` or `--gamut-target` above a large block of passive children that never read it (a grid of cards, table cells, or decorative markup beside a few `.gamut-*` leaves), Chrome 159 walks and re-matches every direct child on each write. Wrap the passive subtree in one clean `display: contents` element with no `var()` reads and no `--*:` declarations of its own:
+
+```html
+<style>
+  .theme-root { display: grid; grid-template-columns: repeat(20, 20px); --gamut-in: oklch(0.7 0.3 150); }
+  .shim { display: contents; } /* no var() reads and no --*: declarations */
+</style>
+<div class="theme-root">
+  <div class="shim">
+    <!-- passive grid items + .gamut-* leaves -->
+  </div>
+</div>
+```
+
+Because `display: contents` generates no box, the grid layout stays identical and `--gamut-in` still reaches the `.gamut-*` leaves, while Chrome 159 drops the subtree onto its independent-inherited propagation path and skips selector matching on the passive nodes. On a 2,000-item grid, Chrome 159 dropped from 2,009 styled elements to 10 (533× fewer cascade instructions, ~5× faster updates). Do not put even a single unrelated `inherits: false` custom property on `.shim`: one inert `--tag: 1` reverts Chrome 159 to restyling all 2,010 elements. WebKit 27.2 and Firefox 162 produce the same colors and layout with no shim speedup.
 
 Keep repeated swatches off a container with many valued style queries when a class can select the same rules. In Chrome 158, increasing both sibling count (1–64) and rule count (1–16) added about 8,154 tracked instructions per extra sibling–rule pair in the measured grid.
 

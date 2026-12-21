@@ -151,7 +151,7 @@ for (const e of process.argv.includes('--node') ? [] : pick()) {
       for (const [i,x] of xs.entries()) {
         if (kind==='gradient') {
           const expected=want([a.replace('var(--t)',x),b,hue],target), stops=colorsIn(rows[i]);
-          if (stops.length!==9) record(Infinity,2,i);
+          if (stops.length!==5) record(Infinity,2,i);
           else stops.forEach((s,j)=>record(off(s,expected[j],target,rec),2,i));
         } else {
           // Fractional absolute rgb() can be rounded before the input
@@ -191,7 +191,7 @@ for (const e of process.argv.includes('--node') ? [] : pick()) {
         if (row[0]===row[1]) continue;
         const [v,w]=row.map(s=>(j?[s]:colorsIn(s)).flatMap(channels));
         const delta=Math.max(...v.map((x,k)=>Math.abs(x-w[k])*255));
-        check(v.length===(j?4:36) && delta<=(j ? .5 : 2),e[0]+' edge '+j+'/'+i+' '+delta+' '+row.map(s=>s.slice(0,100)));
+        check(v.length===(j?4:20) && delta<=(j ? .5 : 2),e[0]+' edge '+j+'/'+i+' '+delta+' '+row.map(s=>s.slice(0,100)));
       }
     }
   } finally {await browser.close();}

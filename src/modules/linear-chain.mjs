@@ -34,16 +34,17 @@ export function clippedResponse(lamp) {
     if (!groups.has(key)) groups.set(key,{row, mask:Array(31).fill(0)});
     groups.get(key).mask[i] = 1;
   }
-  if (groups.size !== 12) return null;
+  const bankCount = groups.size / 3;
+  if (groups.size % 3 !== 0 || (bankCount !== 2 && bankCount !== 4)) return null;
   const lanes = [...groups.values()].map(({row,mask})=>({
     row, weights:evalSpectral31Js(mask,{illuminant:lamp}).lin,
   }));
   const banks = [];
-  for (let i=0;i<12;i+=3) {
+  for (let i=0;i<groups.size;i+=3) {
     const rows = lanes.slice(i,i+3);
     const clamp = rows.map(({row})=>'clamp(0,'+row.flatMap((v,j)=>
       v===0 ? [] : ['rgb'[j]+(v===1?'':'*'+v)]).join(' + ')+',1)');
-    banks.push({ clamp:clamp.join(' '), matrix:transpose(rows.map(({weights})=>weights.map(v=>4*v))) });
+    banks.push({ clamp:clamp.join(' '), matrix:transpose(rows.map(({weights})=>weights.map(v=>bankCount*v))) });
   }
   banksByLight.set(lamp,banks);
   return banks;
@@ -205,10 +206,10 @@ export function linearValue(chain) {
   const apply = (src,rows) => 'color(from ' + src + ' srgb-linear ' + rows.map(expr).join(' ') + (chain.opaque?'/1)':')');
   let value;
   if (chain.banks) {
-    const [a,b,c,d] = chain.banks.map(bank =>
+    const parts = chain.banks.map(bank =>
       apply('color(from '+input+' srgb-linear '+bank.clamp+'/1)',chain.mm(chain.matrix,bank.matrix)));
     const pair = (x,y) => 'color-mix(in srgb-linear,' + x + ',' + y + ')';
-    value = pair(pair(a,b),pair(c,d));
+    value = parts.length === 2 ? pair(parts[0],parts[1]) : pair(pair(parts[0],parts[1]),pair(parts[2],parts[3]));
   } else if (chain.source && chain.matrix===I) value = chain.source;
   else value = apply(chain.source ?? input,chain.matrix);
   return value;

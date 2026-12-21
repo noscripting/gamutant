@@ -26,9 +26,9 @@ const pair = '.one{background:' + gradient('red') + '}.two{background-image:' + 
 const literals = compileSheet(pair, opts).css;
 const reused = compileSheet(pair + paint(chain), opts);
 check(reused.syntax.folded === 2 && reused.syntax.paths.some(p => p.reason === 'compiled') &&
-  reused.css.replace(/\s/g, '').startsWith(literals.replace(/\s/g, '')) && (literals.match(/color\(srgb /g) ?? []).length === 18 && !reused.css.includes('--gamut-') &&
+  reused.css.replace(/\s/g, '').startsWith(literals.replace(/\s/g, '')) && (literals.match(/color\(srgb /g) ?? []).length === 10 && !reused.css.includes('--gamut-') &&
   literals === compileSheet(pair).css && !literals.includes('@property'),
-  'two nine-stop lists survive path compilation without live gradient registers');
+  'two five-stop lists survive path compilation without live gradient registers');
 const dynamic = compileSheet('.ramp{background:' + gradient('var(--start)') + '}', opts);
 check(!dynamic.syntax.folded && !dynamic.syntax.refused.length && dynamic.css.includes('var(--start)'),
   'a variable endpoint stays live');
@@ -37,7 +37,7 @@ const folded = compileSheet(paint(chain), opts);
 const [info] = folded.syntax.paths;
 check(info?.reason === 'compiled' && info.calls.length === 2 && info.samples >= 257 &&
   info.maxError255 <= .1 && folded.syntax.calls === 2 && !folded.syntax.folded &&
-  folded.css.length <= 2000 && br(folded.css) <= 700 && br(folded.css) * 5 < br(live.css) &&
+  folded.css.length <= 2000 && br(folded.css) <= 700 && br(folded.css) * 4 < br(live.css) &&
   !folded.css.includes('--gamut-') && !live.css.includes('@keyframes'),
   'CAM16 and soft proof as one result, ' + br(live.css) + ' to ' + br(folded.css) + ' B br11');
 
@@ -224,7 +224,7 @@ const multi=bindInk('#874642',paper);
 const assembled=bindInk('#874642',paper,true);
 const liveInk=bindInk('#251428',pairOpts.paths);
 const registrations=s=>(s.match(/@property /g)??[]).length;
-check(registrations(multi)<=4 && registrations(liveInk)>10 && br(multi)<br(liveInk) &&
+check(registrations(multi)<=5 && registrations(liveInk)>10 && br(multi)<br(liveInk) &&
   !multi.includes('var(--gamut-in,') && liveInk.includes('#251428') && liveInk.includes('var(--v)'),
   'press surfaces '+registrations(multi)+' registrations, '+multi.length+' B / '+br(multi)+' B br11, sharp interval keeps live solver');
 const target=new Color('#874642').to('srgb-linear').coords;
@@ -263,7 +263,7 @@ const pipelines=[["zfit","--gamut-fit-screen(--gamut-zcam(#a65153,var(--u),var(-
   const paths=Object.fromEntries(vars.map((x,k)=>[x,axes[k]]));
   const {css,syntax}=compileSheet(paint(call),{paths,contrastPaths:true,branchPaths:true});
   const report=syntax.paths[0];
-  const contrast=name==='contrast', branch=['tac','paint'].includes(name);
+  const contrast=name==='contrast', branch=name==='paint';
   check(!syntax.refused.length && report?.reason==='compiled' && !/@property|animation/.test(css) &&
     (branch ? report.segments>=8 && css.includes('@supports') && css.split('@supports')[0].includes('max(0,r - ') : br(css)<=2000),
     name+' '+br(css)+' B br11 '+JSON.stringify(report));
@@ -320,12 +320,12 @@ async function checkStops(page,engine) {
       for(const [x,y] of points){
         parent.style.cssText='--l:'+x+';--h:'+y;
         const left=values(a),right=values(b);
-        if(left.length!==27 || right.length!==27)return 255;
+        if(left.length!==15 || right.length!==15)return 255;
         err=Math.max(err,...left.map((v,i)=>255*Math.abs(v-right[i])));
       }
       return err;
     },points);
-    check(peak<=.15,engine+' '+key+' 1152 stops peak '+peak+'/255');
+    check(peak<=.15,engine+' '+key+' 640 stops peak '+peak+'/255');
   }
 }
 

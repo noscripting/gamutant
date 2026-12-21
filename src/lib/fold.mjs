@@ -85,7 +85,7 @@ export function share(css, { prefix = '', minLength = 40 } = {}) {
 // element those rules select (one rule of their selectors, at the end); each rule reads it by var(). The rules select
 // different elements, so each element works it out once, as before; the text that comes back is the same.
 //   across(css, { prefix, minLength }) -> { css, report }   (before share: share's names belong to one rule)
-export function across(css, { prefix = '', minLength = 60, scope = false } = {}) {
+export function across(css, { prefix = '', minLength = 60, scope = false, noWrapWhole = false } = {}) {
   const P = pieces(css), rules = [];
   const collect = (list, ctx = []) => list.forEach((p) => {
     if (p.kind !== 'rule' || p.text.startsWith('@property') || p.text.startsWith('@keyframes')) return;
@@ -109,6 +109,7 @@ export function across(css, { prefix = '', minLength = 60, scope = false } = {})
     out.push(s.slice(st).trim());
     return out;
   };
+  const normGuard = (s) => s.replace(/\s+/g, '');
   const ENGINE_GUARDS = new Set([
     '@supports (-moz-orient: inline)', '@supports not (-moz-orient: inline)',
     '@supports (font: -apple-system-body)',
@@ -120,12 +121,13 @@ export function across(css, { prefix = '', minLength = 60, scope = false } = {})
     '@supports (not (color: alpha(from red / 0.5))) or (font: -apple-system-body)',
     '@supports (color: if(style(--a: b): red))', '@supports not (color: if(style(--a: b): red))',
     '@supports (color: color-mix(in srgb, red 50%, red 50%, red 0%))', '@supports not (color: color-mix(in srgb, red 50%, red 50%, red 0%))',
-  ]);
+  ].map(normGuard));
+  const isIfGuard = (c) => normGuard(c) === '@supports(color:if(style(--a:b):red))';
   const commonCtx = (rs) => {
     if (!scope) return [];
     // Keep only engine/feature-exclusive @supports guards; skip verbose universal feature guards that bloat output.
-    const exact = (r) => r.ctx.filter((c) => ENGINE_GUARDS.has(c));
-    const common = exact(rs[0]).filter((c) => rs.every((r) => exact(r).includes(c)));
+    const exact = (r) => r.ctx.filter((c) => ENGINE_GUARDS.has(normGuard(c)));
+    const common = exact(rs[0]).filter((c) => rs.every((r) => exact(r).some((x) => normGuard(x) === normGuard(c))));
     // Shared @container conditions: if every rule in rs is inside a @container query restricting the same
     // custom property to concrete style(--prop: val) clauses (e.g. --gamut-method: adaptive / ray-trace / edge-seeker),
     // guard the hoisted rule with the union of those clauses so default elements never allocate dormant variables.
@@ -169,8 +171,21 @@ export function across(css, { prefix = '', minLength = 60, scope = false } = {})
       return (k - 1) * g.length - k * (name.length + 5) - (name.length + 4) - [...new Set(rs.map(head))].join(', ').length - 4; };
     // Never hoist an expression out of an @supports (color: if(...)) rule to share with a non-if() rule:
     // doing so forces eager custom-property allocation on every element and defeats lazy if() short-circuiting.
-    const canHoist = (rs) => !scope || !(rs.some((r) => r.ctx.includes('@supports (color: if(style(--a: b): red))')) && rs.some((r) => !r.ctx.includes('@supports (color: if(style(--a: b): red))')));
-    const best = [...where].filter(([, rs]) => rs.length > 1 && canHoist(rs)).map((x) => [x, gain(x)]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0];
+    const canHoist = (rs) => !scope || !(rs.some((r) => r.ctx.some(isIfGuard)) && rs.some((r) => !r.ctx.some(isIfGuard)));
+    const isWholeDecl = (r, g) => {
+      const b = body(r);
+      let i = b.indexOf(g);
+      while (i >= 0) {
+        let l = i - 1; while (l >= 0 && /\s/.test(b[l])) l--;
+        let ri = i + g.length; while (ri < b.length && /\s/.test(b[ri])) ri++;
+        if (b[l] === ':' && (ri >= b.length || b[ri] === ';' || b[ri] === '}')) return true;
+        i = b.indexOf(g, i + 1);
+      }
+      return false;
+    };
+    const best = [...where]
+      .filter(([g, rs]) => rs.length > 1 && canHoist(rs) && (!noWrapWhole || !(rs.every((r) => count(body(r), g) === 1) && rs.some((r) => isWholeDecl(r, g)))))
+      .map((x) => [x, gain(x)]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0];
     if (!best) break;
     const [[g, rs], v] = best, name = `--_x-${prefix}${(n++).toString(36)}`; saved += v;
     for (const r of rs) r.text = `${r.text.slice(0, r.text.indexOf('{') + 1)}${replace(body(r), g, `var(${name})`)}`;

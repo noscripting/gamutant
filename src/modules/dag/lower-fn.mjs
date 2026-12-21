@@ -514,16 +514,18 @@ export function lowerFn(dag, sched, pool, opts = {}) {
   // Chrome-optimal `@function` barrier pass (unbounded zero-`@property` typed defaults):
   //   1. Demote barriers whose true dynamic multiplicity is <= 1 (and not semantically required).
   //   2. Promote high-ROI dynamic fan-out >= 2 `<color>` subtrees (avoiding missing-alpha mixes for WebKit parity).
+  //   3. Re-demote any upstream barrier whose dynamic multiplicity dropped to <= 1 after promoting its sole consumer.
+  const mustName = new Set();
   if (useDirectKernel) {
     const semanticBarriers = new Set();
     if (outNode.op === 'readback') semanticBarriers.add(resolveSupports(outNode.colorNode));
     if (dag.meta.projection) semanticBarriers.add(resolveSupports(dag.meta.projection.first.id));
-    if (opts.overrideResultExpr) semanticBarriers.add(resolveSupports(outId));
-    if (opts.extraReachIds) for (const eid of opts.extraReachIds) semanticBarriers.add(resolveSupports(eid));
+    if (opts.overrideResultExpr) mustName.add(resolveSupports(outId));
+    if (opts.extraReachIds) for (const eid of opts.extraReachIds) mustName.add(resolveSupports(eid));
     for (const [k, oid] of dag.outputs) if (k.startsWith('--_')) semanticBarriers.add(resolveSupports(oid));
     for (const id of fnReachBarriers) {
       const bn = dag.nodes[id];
-      if (bn.op === 'pin' && (bn.reason?.startsWith('fl5-') || bn.reason?.endsWith('-readback') || bn.initial != null)) {
+      if (bn.op === 'pin' && ((bn.reason?.startsWith('fl5-') && bn.reason !== 'fl5-layer-barrier') || bn.initial != null)) {
         semanticBarriers.add(id);
       }
     }
@@ -546,7 +548,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     // Iteratively demote dynamic-single-use barriers from roots down so upstream barriers stay protected if needed.
     // Skip demotion on `color-mix` (lch/lab 6-sig-fig parity) and `hdr-tone` `ictcp` (steep PQ pow parity).
     const skipDemote = dag.name === 'color-mix' || opts.styleValues?.['--gamut-method'] === 'ictcp';
-    if (!skipDemote) {
+    const demoteSingleUseBarriers = () => {
       for (let iter = 0; iter < 8; iter++) {
         const dynUses = computeDynamicUses(dag, sched.postOrder, fnReach, fnReachBarriers, rootIds, resolveSupports);
         let demotedAny = false;
@@ -559,7 +561,8 @@ export function lowerFn(dag, sched, pool, opts = {}) {
         }
         if (!demotedAny) break;
       }
-    }
+    };
+    if (!skipDemote) demoteSingleUseBarriers();
     const resolvedOutId = resolveSupports(outId);
     const dynAfterDemote = computeDynamicUses(dag, sched.postOrder, fnReach, fnReachBarriers, rootIds, resolveSupports);
     const promoteEligible = sched.postOrder.filter((id) => {
@@ -589,6 +592,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       if (bestId < 0) break;
       fnReachBarriers.add(bestId);
     }
+    if (!skipDemote) demoteSingleUseBarriers();
   }
 
   const bDepth = computeBarrierDepths(dag, sched.postOrder, fnReachBarriers, resolveSupports);
@@ -715,7 +719,12 @@ export function lowerFn(dag, sched, pool, opts = {}) {
   for (const id of sched.postOrder) {
     if (!fnReach.has(id)) continue;
     const n = dag.nodes[id];
-    if (localName.has(id) || id === outId || constNumVal(id) !== null) continue;
+    if (localName.has(id) || constNumVal(id) !== null) continue;
+    if (mustName.has(id)) {
+      localName.set(id, `--_u${uIdx++}`);
+      continue;
+    }
+    if (id === outId) continue;
     const isSupportsLocal = isWebkitSplitSelect(n) || (opts.normalizeHue && n.op === 'guardNoneHue');
     const fo = resolvedFanOut.get(id) ?? 0;
     if (isSupportsLocal) {
@@ -805,14 +814,14 @@ export function lowerFn(dag, sched, pool, opts = {}) {
     if (okhslSplit?.sOwnOnly.has(id)) continue;
     const n = dag.nodes[id];
     const targetId = resolveSupports(n.op === 'pin' ? n.src : id);
-    emitColorOrAny(dag, targetId, mkRef(id), { topExpr: true, opaqueBarriers, relCounts });
+    emitColorOrAny(dag, targetId, mkRef(id), { topExpr: true, opaqueBarriers, relCounts, allowAlphaFrom: true });
   }
   if (!opts.overrideResultExpr) {
     if (outNode.op === 'readback') {
-      emitColorOrAny(dag, outNode.onTrue, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts });
-      emitColorOrAny(dag, outNode.onFalse, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts });
+      emitColorOrAny(dag, outNode.onTrue, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts, allowAlphaFrom: true });
+      emitColorOrAny(dag, outNode.onFalse, mkRef(outId), { topExpr: true, opaqueBarriers, relCounts, allowAlphaFrom: true });
     } else {
-      emitColorOrAny(dag, resolveSupports(outId), mkRef(-1), { topExpr: true, opaqueBarriers, relCounts });
+      emitColorOrAny(dag, resolveSupports(outId), mkRef(-1), { topExpr: true, opaqueBarriers, relCounts, allowAlphaFrom: true });
     }
   }
   const relMacros = new Map();
@@ -837,7 +846,7 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       relMacroDecls.push({ name: mName, expr: substAll(body) });
     }
   }
-  const emitOpts = { topExpr: true, opaqueBarriers, relMacros };
+  const emitOpts = { topExpr: true, opaqueBarriers, relMacros, allowAlphaFrom: true };
 
   // Check if a select node is the screen-target selector whose arg defaults to `var(--gamut-target, screen)`.
   // Putting `style(--gamut: screen): <fallback>` first skips 5 failed style() checks on the default case!
@@ -1288,7 +1297,9 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       for (const it of fastItems) {
         if (!slowBound.has(it.name) && slowBlob.includes(it.name)) {
           slowExplicit.push(it.name);
-          slowExplicitParams.push(it.syntax ? `${it.name} ${it.syntax}` : it.name);
+          const esc = it.name.replace(/-/g, '\\-');
+          const needsType = new RegExp(`style\\([^)]*${esc}(?=[\\s:)])|var\\(\\s*${esc}\\s*,`).test(slowBlob);
+          slowExplicitParams.push(it.syntax && needsType ? `${it.name} ${it.syntax}` : it.name);
         }
       }
       for (const d of noneSentinelDecls) {
@@ -1374,7 +1385,9 @@ export function lowerFn(dag, sched, pool, opts = {}) {
       for (const it of fastItems) {
         if (!slowNames.has(it.name) && slowBlob.includes(it.name)) {
           slowExplicit.push(it.name);
-          slowExplicitParams.push(it.syntax ? `${it.name} ${it.syntax}` : it.name);
+          const esc = it.name.replace(/-/g, '\\-');
+          const needsType = new RegExp(`style\\([^)]*${esc}(?=[\\s:)])|var\\(\\s*${esc}\\s*,`).test(slowBlob);
+          slowExplicitParams.push(it.syntax && needsType ? `${it.name} ${it.syntax}` : it.name);
         }
       }
       for (const d of noneSentinelDecls) {

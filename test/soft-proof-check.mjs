@@ -193,7 +193,7 @@ function exactOptGlobal(targetLin) {
     }
     step *= 0.75;
   }
-  return { labT, optDe: bestV, jsRef: solveSoftProofJs(targetLin) };
+  return { labT, optDe: bestV, jsRef: solveSoftProofJs(targetLin, { exact: true }) };
 }
 const oogRefs = oogColors.map((o) => ({ ...o, ...exactOptGlobal(o.lin) }));
 
@@ -218,8 +218,9 @@ ${shippedPart}
     ${inGamut.map((c, i) => `<i id="ig${i}" class="gamut-soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
   </div>
   <div id="oog-wrap">
-    ${oogColors.map((c, i) => `<i id="og${i}" class="gamut-soft-proof" style="--gamut-in:${c.css}"></i>`).join('')}
+    ${oogColors.map((c, i) => `<i id="og${i}" class="gamut-soft-proof gamut-soft-proof-exact" style="--gamut-in:${c.css}"></i>`).join('')}
   </div>
+  <i id="og-p3r-base" class="gamut-soft-proof" style="--gamut-in:color(display-p3 1 0 0)"></i>
 
   <!-- Live oklch() & color-mix() inputs -->
   <i id="live-oklch" class="gamut-soft-proof" style="--gamut-in:oklch(0.68 0.25 145)"></i>
@@ -235,11 +236,11 @@ ${shippedPart}
   <i id="tac26" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-tac:2.6"></i>
   <i id="tac30" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-tac:3.0"></i>
 
-  <!-- BPC & Paper-white simulation -->
-  <i id="bpc0" class="gamut-soft-proof" style="--gamut-in:#181818;--gamut-bpc:0"></i>
-  <i id="bpc1" class="gamut-soft-proof" style="--gamut-in:#181818;--gamut-bpc:1"></i>
-  <i id="pap0" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:0"></i>
-  <i id="pap1" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i>
+  <!-- BPC & Paper-white simulation (opt-in modifiers) -->
+  <i id="bpc0" class="gamut-soft-proof" style="--gamut-in:#181818"></i>
+  <i id="bpc1" class="gamut-soft-proof gamut-soft-proof-bpc" style="--gamut-in:#181818"></i>
+  <i id="pap0" class="gamut-soft-proof" style="--gamut-in:#fff"></i>
+  <i id="pap1" class="gamut-soft-proof gamut-soft-proof-paper" style="--gamut-in:#fff"></i>
 
   <!-- Follow-Up 1: OOG alarm, heatmap & CMYK plate previews -->
   <i id="al-in" class="gamut-soft-proof gamut-soft-proof-alarm gamut-soft-proof-heatmap" style="--gamut-in:${inGamut[0].css}"></i>
@@ -250,10 +251,10 @@ ${shippedPart}
   <i id="pl-k" class="gamut-soft-proof gamut-cmyk-plate-k" style="--gamut-in:${inGamut[1].css}"></i>
 
   <!-- Follow-Up 2: Multi-substrate press profiles (@container style() + modifier classes) -->
-  <div style="--gamut-press:uncoated"><i id="uc-cq" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
-  <div style="--gamut-press:uncoated"><i id="uc-pap" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
-  <div style="--gamut-press:newsprint"><i id="np-cq" class="gamut-soft-proof" style="--gamut-in:#000;--gamut-paper-sim:0"></i></div>
-  <div style="--gamut-press:newsprint"><i id="np-pap" class="gamut-soft-proof" style="--gamut-in:#fff;--gamut-paper-sim:1"></i></div>
+  <div style="--gamut-press:uncoated"><i id="uc-cq" class="gamut-soft-proof" style="--gamut-in:#000"></i></div>
+  <div style="--gamut-press:uncoated"><i id="uc-pap" class="gamut-soft-proof gamut-soft-proof-paper" style="--gamut-in:#fff"></i></div>
+  <div style="--gamut-press:newsprint"><i id="np-cq" class="gamut-soft-proof" style="--gamut-in:#000"></i></div>
+  <div style="--gamut-press:newsprint"><i id="np-pap" class="gamut-soft-proof gamut-soft-proof-paper" style="--gamut-in:#fff"></i></div>
   <i id="uc-cls" class="gamut-soft-proof gamut-press-uncoated" style="--gamut-in:${evalPressCmykJs(0.4, 0.5, 0.2, 0.3, { press: 'uncoated' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
   <i id="np-cls" class="gamut-soft-proof gamut-press-newsprint" style="--gamut-in:${evalPressCmykJs(0.3, 0.4, 0.25, 0.25, { press: 'newsprint' }).lin.reduce((a, v) => a + ' ' + v.toFixed(6), 'color(srgb-linear')})"></i>
 
@@ -344,6 +345,7 @@ const results = await runEngines(engines, async (eng) => {
         ecgOrg: read('ecg-org', [...base, '--gamut-cmyk-spot']),
         ecgGrn: read('ecg-grn', [...base, '--gamut-cmyk-spot']),
         ecgVio: read('ecg-vio', [...base, '--gamut-cmyk-spot']),
+        ogP3rBase: read('og-p3r-base', base),
       };
       const anims = document.getAnimations().length;
 
@@ -530,7 +532,7 @@ const results = await runEngines(engines, async (eng) => {
         fnNpOut: getComputedStyle(document.getElementById('fn-np')).getPropertyValue('--gamut-out').trim(),
       }));
       const eIn = byteErrSrgb(parseColor(f.fnInOut).srgb, inGamut[0].srgb);
-      const eP3 = byteErrSrgb(parseColor(f.fnP3Out).srgb, parseColor(data.og[6]['--gamut-out']).srgb);
+      const eP3 = byteErrSrgb(parseColor(f.fnP3Out).srgb, parseColor(data.extra.ogP3rBase['--gamut-out']).srgb);
       const eNp = byteErrSrgb(parseColor(f.fnNpOut).srgb, PRESS_PROFILES.newsprint.paperSrgb);
       const eCmy = Math.max(...parseColor(f.fnInCmy).lin.map((v, j) => Math.abs(v - igParsed[0].cmy[j])));
       if (eIn > 0.5) bad.push(`@function in-gamut err=${eIn.toFixed(2)}/255`);
