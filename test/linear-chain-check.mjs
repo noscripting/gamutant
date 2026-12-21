@@ -87,7 +87,7 @@ for(const x of [
 }
 const raw = rule(cam(pair));
 const before = compileSheet(raw,{staticFold:false});
-check(before.css.length>12000 && !before.syntax.folded,'staticFold escape');
+check(before.css.length>30000 && !before.syntax.folded,'staticFold escape');
 const from = 'theme.css', syntax = compileSyntax(raw,{staticFold:true,from});
 const vite = await gamutantVite({}).transform(raw,from);
 const plugin = await postcss([gamutantPostcss({})]).process(raw,{from});

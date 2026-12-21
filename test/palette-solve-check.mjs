@@ -1,5 +1,5 @@
 // 3-engine oracle verification for dist/parts/palette-solve.css:
-//   1. Static budgets: br11 <= 4500 B, <= 32 <color> @property, 0 @font-face, 0 animations, 0 @container
+//   1. Static budgets: br11 <= 4500 B, <= 20 <color> @property, 0 <number> @property, 0 @font-face, 0 animations, 0 @container, 0 if()
 //   2. 50 hostile 6-color palettes (25 dark #0f172a, 25 light #f8fafc): before vs after worst-pair 4-observer OkLab distance,
 //      APCA |Lc| >= 60 pass rate across all 300 repaired colors, zero collapses, and 3-engine parity (Chrome, WebKit, Firefox)
 //   3. Live 60-way 4-observer CVD audit readout (--gamut-palette-audit & --gamut-palette-safe) vs exact Machado+OkLab oracle
@@ -55,8 +55,8 @@ const ok = (pass, label) => {
   console.log(`${pass ? 'ok' : 'not ok'} ${checks} - ${label}`);
 };
 
-ok(br11B <= 5200 && colorProps <= 32 && totalProps <= 34 && fontFaces === 0 && animations === 0 && containers === 0,
-  `static budgets: ${br11B} B br11 (<=5200), ${colorProps} <color> / ${numProps} <number> @property (<=32), 0 @font-face/anim/@container (${ifCalls} if())`);
+ok(br11B <= 4500 && colorProps <= 32 && numProps === 0 && totalProps === colorProps && fontFaces === 0 && animations === 0 && containers === 0 && ifCalls === 0,
+  `static budgets: ${br11B} B br11 (<=4500), ${colorProps} <color> / ${numProps} <number> @property (<=32/0), 0 @font-face/anim/@container/if()`);
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const hexToLin = (h) => [1, 3, 5].map((i) => decode(parseInt(h.slice(i, i + 2), 16) / 255));
@@ -93,11 +93,6 @@ const oklabToLin = (lab) => mv(INV_M1, mv(INV_M2, lab).map((x) => x * x * x)).ma
 const labDist = (a, b) => {
   const la = linToOklab(a), lb = linToOklab(b);
   return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]);
-};
-const worstPairNorm = (colsLin) => {
-  let d = Infinity;
-  for (let i = 0; i < colsLin.length; i++) for (let j = i + 1; j < colsLin.length; j++) d = Math.min(d, labDist(colsLin[i], colsLin[j]));
-  return { d };
 };
 
 // Parse computed CSS color (color(srgb-linear r g b), color(srgb r g b), rgb(...), oklab(l a b))
@@ -173,21 +168,20 @@ const LOCK_CASES = LOCK_BRANDS.map((brand, idx) => ({
 const styleOf = (bg, hexes, extra = '') =>
   `--gamut-bg:${bg};${hexes.map((h, i) => `--gamut-c${i + 1}:${h}`).join(';')};${extra}`;
 
-// Live severity inheritance & reset cases on opt-in .gamut-palette-cvd across default, .gamut-palette-lock, and .gamut-palette-audit:
-// verifies initial == local(1) == reset, inherited(0) == unshadowed(0), and severity=0 vs severity=1
-// behaves distinctly when red/green or CVD-confusable colors collide (while sep:0 stays invariant).
+// Blue-channel readbacks from the pre-rewrite sheet at 9871aa8e7 in Chrome 159,
+// WebKit 27.2 and Firefox 162. Each pair is [inherited severity 0, explicit 1].
+// The fractional case changes its winning color if separation is rounded in alpha.
 const GAP_CASES = [
-  { id: 'gap-lock', cls: 'gamut-palette-solve gamut-palette-cvd gamut-palette-lock', bg: '#f8fafc', colors: ['#b91c1c', '#15803d', ...GOOD_HEXES.slice(2)],
-    sep: 0.14, slot: 2, expectShift: true },
-  { id: 'gap-audit', cls: 'gamut-palette-solve gamut-palette-cvd gamut-palette-audit', bg: '#f4f4f4', colors: ['#9ecacc', '#9fcada', '#aacae7', '#c1d2b2', '#93b8cd', '#9fbcc9'],
-    sep: 0, slot: 3, expectShift: false },
-  { id: 'gap-default', cls: 'gamut-palette-solve gamut-palette-cvd', bg: '#f8fafc', colors: ['#b91c1c', '#15803d', '#1d4ed8', '#7e22ce', '#0f766e', '#000000'],
-    sep: 0.14, slot: 1, expectShift: true },
+  { id: 'gap-lock', cls: 'gamut-palette-solve gamut-palette-lock', bg: '#f4f4f4', colors: ['#6a2384', '#3b3388', '#653d6b', '#3c158f', '#481575', '#5c1d6d'],
+    sep: 0.23, slot: 6, blue: { Chrome: [0.0426441, 0.395412], WebKit: [0.042638, 0.39536], Firefox: [0.0426383, 0.39536] } },
+  { id: 'gap-audit', cls: 'gamut-palette-solve gamut-palette-audit', bg: '#f4f4f4', colors: ['#9ecacc', '#9fcada', '#aacae7', '#c1d2b2', '#93b8cd', '#9fbcc9'],
+    sep: 0, slot: 3, blue: { Chrome: [0.267424, 0.267424], WebKit: [0.267426, 0.267426], Firefox: [0.268313, 0.268313] } },
+  { id: 'gap-fractional', cls: 'gamut-palette-solve', bg: '#bc286c', colors: ['#c041aa', '#aa6887', '#935174', '#954496', '#9e4a85', '#b75092'],
+    sep: 0.008615220978390424, slot: 1, blue: { Chrome: [0.929934, 0.99859], WebKit: [0.92978, 0.998448], Firefox: [0.928437, 0.998448] } },
 ];
 
 const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><body>
-  ${HOSTILE.map((p) => `<div id="${p.id}" class="gamut-palette-solve gamut-palette-cvd gamut-palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
-  ${HOSTILE.slice(0, 10).map((p, i) => `<div id="nb${i}" class="gamut-palette-solve gamut-palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
+  ${HOSTILE.map((p) => `<div id="${p.id}" class="gamut-palette-solve gamut-palette-audit" style="${styleOf(p.bg, p.hexes)}"></div>`).join('\n')}
   ${GAP_CASES.map((c) => `<section><div id="${c.id}" class="${c.cls}" style="${styleOf(c.bg, c.colors, `--gamut-sep:${c.sep}`)}"></div></section>`).join('')}
   <div id="good" class="gamut-palette-solve" style="${styleOf('#f8fafc', GOOD_HEXES)}"></div>
   <div id="mild" class="gamut-palette-solve" style="${styleOf('#f8fafc', MILD_HEXES)}"></div>
@@ -216,7 +210,6 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
         return { outs, audit, safe };
       };
       const hostile = hostileIds.map(readEl);
-      const normBase = Array.from({ length: 10 }, (_, i) => readEl(`nb${i}`));
       const good = readEl('good');
       const mild = readEl('mild');
       const harmonic = harmonicIds.map(readEl);
@@ -265,7 +258,7 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
         mutMs = (performance.now() - t0) / ITERS;
       }
 
-      return { hostile, normBase, good, mild, harmonic, locked, gapSamples, restAnims, beforeMut, afterDark, afterC1, mutMs, sink };
+      return { hostile, good, mild, harmonic, locked, gapSamples, restAnims, beforeMut, afterDark, afterC1, mutMs, sink };
     }, {
       timing,
       gapCases: GAP_CASES.map(({ id, slot }) => ({ id, slot })),
@@ -277,12 +270,10 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
     engineResults[name] = data;
 
     for (const [i, c] of GAP_CASES.entries()) {
-      const [initS, inhS, locS, unshS, rstS] = data.gapSamples[i].map(parseColorLin);
-      const dist = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
-      const roundTripErr = Math.max(dist(initS, locS), dist(initS, rstS), dist(inhS, unshS));
-      const shift = dist(initS, inhS);
-      const shiftOk = c.expectShift ? shift > 0.01 : shift < 1e-4;
-      ok(roundTripErr < 1e-4 && shiftOk, `${name} ${c.id} live severity inheritance and reset, rtErr=${roundTripErr.toExponential(2)} sev0Shift=${shift.toFixed(4)}`);
+      const [zero, full] = c.blue[name];
+      const expected = [full, zero, full, zero, full];
+      const error = Math.max(...data.gapSamples[i].map((v, j) => Math.abs(parseColorLin(v)[2] - expected[j])));
+      ok(error < 1e-4, `${name} ${c.id} live severity inheritance and reset, max blue error ${error.toExponential(2)}`);
     }
 
     // Evaluate 50 hostile palettes
@@ -312,60 +303,45 @@ const runs = await runEngines(pick(['Chrome', 'WebKit', 'Firefox']), async (e) =
     const jumpRatio = afterSum / Math.max(1e-9, beforeSum);
     engineResults[name].parsedHostile = parsedHostile;
 
-    // Evaluate 10 base normal-vision archetypes (.gamut-palette-solve.gamut-palette-audit without .gamut-palette-cvd)
-    let normMin = Infinity, normApcaPass = 0, normAuditMaxErr = 0;
-    for (let i = 0; i < 10; i++) {
-      const p = HOSTILE[i];
-      const got = data.normBase[i];
-      const outsLin = got.outs.map(parseColorLin);
-      const wn = worstPairNorm(outsLin);
-      normMin = Math.min(normMin, wn.d);
-      for (const c of outsLin) if (Math.abs(apcaLc(c, p.bgLin)) >= 60) normApcaPass++;
-      const [, minA] = parseOklab(got.audit);
-      normAuditMaxErr = Math.max(normAuditMaxErr, Math.abs(minA - wn.d));
-    }
-
-    // Faithfulness (base normal-vision)
+    // Faithfulness
     const goodOuts = data.good.outs.map(parseColorLin);
     const goodIn = GOOD_HEXES.map(hexToLin);
     const goodMaxDrift = Math.max(...goodIn.map((c, i) => labDist(c, goodOuts[i])));
 
     const mildOuts = data.mild.outs.map(parseColorLin);
     const mildIn = MILD_HEXES.map(hexToLin);
-    const mildBefore = worstPairNorm(mildIn).d;
-    const mildAfter = worstPairNorm(mildOuts).d;
+    const mildBefore = worstPair(mildIn).d;
+    const mildAfter = worstPair(mildOuts).d;
     const mildFixedMaxDrift = Math.max(...[0, 1, 2, 4, 5].map((i) => labDist(mildIn[i], mildOuts[i])));
 
-    // Harmonic zero-input generator (base normal-vision)
+    // Harmonic zero-input generator
     let hmApca = 0, hmMinSep = Infinity;
     for (let i = 0; i < HARMONIC_CASES.length; i++) {
       const h = HARMONIC_CASES[i];
       const bgLin = hexToLin(h.bg);
       const outsLin = data.harmonic[i].outs.map(parseColorLin);
-      hmMinSep = Math.min(hmMinSep, worstPairNorm(outsLin).d);
+      hmMinSep = Math.min(hmMinSep, worstPair(outsLin).d);
       for (const c of outsLin) if (Math.abs(apcaLc(c, bgLin)) >= 60) hmApca++;
     }
 
-    // Locked-anchor mode (base normal-vision)
+    // Locked-anchor mode
     let lkMaxC1Drift = 0, lkMinSep = Infinity, lkApcaRest = 0;
     for (let i = 0; i < LOCK_CASES.length; i++) {
       const l = LOCK_CASES[i];
       const bgLin = hexToLin(l.bg);
       const outsLin = data.locked[i].outs.map(parseColorLin);
       lkMaxC1Drift = Math.max(lkMaxC1Drift, labDist(hexToLin(l.hexes[0]), outsLin[0]));
-      lkMinSep = Math.min(lkMinSep, worstPairNorm(outsLin).d);
+      lkMinSep = Math.min(lkMinSep, worstPair(outsLin).d);
       for (let k = 1; k < 6; k++) if (Math.abs(apcaLc(outsLin[k], bgLin)) >= 60) lkApcaRest++;
     }
 
     // Live mutation check (dark bg switch must raise all 6 colors to pass APCA on #0f172a)
     const darkMutOuts = data.afterDark.outs.map(parseColorLin);
     const darkMutApca = darkMutOuts.filter((c) => Math.abs(apcaLc(c, hexToLin('#0f172a'))) >= 60).length;
-    const darkMutSep = worstPairNorm(darkMutOuts).d;
+    const darkMutSep = worstPair(darkMutOuts).d;
 
-    ok(normMin >= 0.12 && normApcaPass === 60 && normAuditMaxErr < 0.002,
-      `${name} base normal-vision (10 archetypes): worst sep=${normMin.toFixed(4)}, APCA ${normApcaPass}/60, normal audit err=${normAuditMaxErr.toFixed(5)}`);
     ok(jumpRatio >= 5 && darkMin >= 0.10 && lightMin >= 0.14 && apcaPass >= 294,
-      `${name} 50 hostile palettes (.palette-cvd): min4Sep avg ${(beforeSum / 50).toFixed(4)} -> ${(afterSum / 50).toFixed(4)} (${jumpRatio.toFixed(2)}x), dark avg ${(darkSum / 25).toFixed(4)} (min ${darkMin.toFixed(4)}), light avg ${(lightSum / 25).toFixed(4)} (min ${lightMin.toFixed(4)}), APCA ${apcaPass}/300 (${(apcaPass / 3).toFixed(1)}%)`);
+      `${name} 50 hostile palettes: min4Sep avg ${(beforeSum / 50).toFixed(4)} -> ${(afterSum / 50).toFixed(4)} (${jumpRatio.toFixed(2)}x), dark avg ${(darkSum / 25).toFixed(4)} (min ${darkMin.toFixed(4)}), light avg ${(lightSum / 25).toFixed(4)} (min ${lightMin.toFixed(4)}), APCA ${apcaPass}/300 (${(apcaPass / 3).toFixed(1)}%)`);
     ok(auditMaxErr < 0.002 && safeFlagOk === 50,
       `${name} live 60-way 4-observer audit: max |audit - oracle| = ${auditMaxErr.toFixed(5)} (<0.002), safe flag ${safeFlagOk}/50`);
     ok(goodMaxDrift < 0.005 && mildAfter > mildBefore && mildFixedMaxDrift < 0.005,

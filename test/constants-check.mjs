@@ -162,20 +162,11 @@ camMmul(inv(LINEAR_TO_XYZ.srgb), camMmul(RELIGHT_MATRICES.a.eye, LINEAR_TO_XYZ.s
   .forEach((r, i) => REF.push([`Relight A eye srgb-linear, row ${i + 1}`, r]));
 const cieRows = [];
 const networkRows = [];
-// The zero-GN direct face-map MLPs (cam16-fit, ciede2000-fit) store W1, U, V, Ws rows in src/{cam16,c2k}-face.json.
-for (const name of ['cam16', 'c2k']) {
-  const mlp = JSON.parse(readFileSync(new URL(`../src/${name}-face.json`, import.meta.url)));
-  for (const mat of [mlp.W1, mlp.U, mlp.V, mlp.Ws].filter(Boolean)) {
-    for (const row of mat) {
-      for (let j = 0; j + 2 < row.length; j += 3) {
-        for (const scale of [0.5, 1, 2, 4, 8, 16]) {
-          networkRows.push([`${name}-face weights × ${scale}`, row.slice(j, j + 3).map(v => v * scale)]);
-        }
-      }
-    }
-  }
-}
-const faceRows = [];
+// The seed fit stores two affine forms and two slopes per row. Only
+// complete RGB products survive as triples. Check the exact fitted digits.
+const face = JSON.parse(readFileSync(new URL('../src/cam16-face.json', import.meta.url)));
+const faceRows = Array.from({ length: 6 }, (_, i) => [1, 5].map(j =>
+  face.slice(i * 10 + j, i * 10 + j + 3))).flat().filter(row => row.every(Boolean));
 const weightsFor = name => JSON.parse(readFileSync(new URL('../src/'+name+'-mlp.json',import.meta.url)));
 for (const name of ['spectral','print','repair']) {
   for (const {weights} of weightsFor(name)) for (const row of weights) {

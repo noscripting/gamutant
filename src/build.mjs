@@ -37,7 +37,7 @@ const DISJOINT_OUTPUT_PARTS = new Set(['check', 'system', 'ramp', 'palette-solve
 
 const PINNED_BANK_EXACT = new Set([
   '--gamut--mt-yf', '--gamut--th-t2', '--gamut--tgt', '--gamut--gma-tgt', '--gamut--fg-tgt',
-  '--gamut--q0', '--gamut--q1', '--gamut--q2', '--gamut--q3', '--gamut--q4', '--gamut--q5', '--gamut--q6',
+  '--gamut--q0', '--gamut--q1', '--gamut--q2', '--gamut--q3', '--gamut--q4', '--gamut--q5', '--gamut--q6', '--gamut--q7', '--gamut--q8',
 ]);
 
 export function exclusiveGroupsFor(css = '', prefix = CLASS_PREFIX) {

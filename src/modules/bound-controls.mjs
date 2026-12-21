@@ -7,7 +7,6 @@ const color = (src, body) => 'color(from '+src+' srgb-linear '+body+'/1)';
 const mix = (a,b) => 'color-mix(in srgb-linear,'+a+','+b+')';
 const value = k => 'var('+P+k+')';
 const contrast = ['apca-text','wcag-cvd','brand-repair','theme-solve','palette-solve'];
-const normalBase = new Set(['apca-text','brand-repair','theme-solve','palette-solve']);
 const viewing = ['zcam','cam16-vc','hct-vc'];
 const presses = ['fogra39','uncoated','newsprint'];
 const lights = {d65:['.95046','1.0891'], d50:['.9643','.8251'], a:['1.0985','.3558']};
@@ -77,7 +76,6 @@ function collapseBrandObs(v, wide, idMachado) {
 }
 
 function normal(part, decls) {
-  if (normalBase.has(part)) return [...decls];
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m = new Map(decls.map(([p,v])=>[p,noMachado(v, sevProp)]));
   if (part==='apca-text' || part==='wcag-cvd') {
@@ -148,7 +146,7 @@ function press(decls,o,patch) {
   const m = new Map(decls);
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   const unitGainProp = [...constants].find(([,v])=>v==='1')?.[0] ?? P+'e0';
-  const effKRe = /color\(from var\(--gamut--v\d+\) (?:srgb-linear none none none|var\(--gamut--e[\da-f]+\))\/calc\(r\*\.5 \+ \.5\)\)/;
+  const effKRe = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/;
   const effKProp = [...m].find(([p,v])=>p.startsWith(P+'e') && effKRe.test(v))?.[0];
   const effKInline = !effKProp ? [...m.values()].map((v)=>effKRe.exec(v)?.[0]).find(Boolean) : null;
   const paperProp = [...m].find(([p,v])=>p.startsWith(P+'e') && v.startsWith('srgb-linear calc(r*(1 + var(--gamut-paper-sim,'))?.[0];
@@ -183,9 +181,9 @@ function specializePressIf(ifDecls, decls, o) {
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
   const isFogra = o.press === 'fogra39';
-  const zkEntry = ifDecls.find(([, v]) => v.includes('sign(min(r,g,b)'));
+  const zkEntry = ifDecls.find(([, v]) => v.includes('sign(min(r,g,b))'));
   const zkProp = zkEntry?.[0] ?? null;
-  const zkCond = zkProp ? `(not style(${zkProp}:color(srgb-linear 1 0 0)))` : null;
+  const zkCond = zkProp ? `(not style(${zkProp}:color(srgb-linear 1 1 0)))` : null;
   const is1DPrefix = zkProp ? `style(${zkProp}:color(srgb-linear 0 0 1)):` : null;
   const tacDefault = '((not style(--gamut-tac)) or style(--gamut-tac:3))';
   const unwrapIfBranch = (val, prefix) => {
@@ -208,30 +206,17 @@ function specializePressIf(ifDecls, decls, o) {
     }
     return val;
   };
-  const stripBranchesMatching = (val, needle) => {
-    while (val.startsWith('if(')) {
-      let depth = 1, semi = -1;
-      for (let i = 3; i < val.length; i++) {
-        if (val[i] === '(') depth++;
-        else if (val[i] === ')') depth--;
-        else if (depth === 1 && val[i] === ';') { semi = i; break; }
-      }
-      if (semi < 0 || !val.slice(3, semi).includes(needle)) break;
-      val = 'if(' + val.slice(semi + 1);
-    }
-    return val;
-  };
   const outDecls = [];
   for (let [p, v] of ifDecls) {
     if (v.includes('--gamut-bpc')) continue;
     if (!isFogra) {
-      // On uncoated/newsprint, restoreRules override cmyk-cmy/out and pin zkReg to (isPosK, 0, 0),
-      // so only the press-independent zero-K shortcuts (zkReg, xB, k0, cmy0, cmyk-k) remain active.
+      // On uncoated/newsprint, restoreRules override yn0/g2/cmyk-cmy/out and pin zkReg to (r, 1, 0),
+      // so only the press-independent zero-K shortcuts (zkReg, xB, k0, cmy0) remain active.
       if (p === zkProp) {
-        const m = v.match(/color\(from var\((--gamut--v\d+)\) srgb-linear max\(0,sign\(min\(r,g,b\) - \.03\)\)/);
+        const m = v.match(/color\(from var\((--gamut--v\d+)\) srgb-linear max\(0,sign\(min\(r,g,b\)\)\)/);
         if (!m) continue;
-        v = `color(from var(${m[1]}) srgb-linear max(0,sign(min(r,g,b) - .03)) 0 0/1)`;
-      } else if (zkCond && v.includes(zkCond) && !v.includes('--gamut--es-yn0') && !v.includes(tacDefault)) {
+        v = `color(from var(${m[1]}) srgb-linear max(0,sign(min(r,g,b))) 1 0/1)`;
+      } else if (zkCond && v.includes(zkCond) && !v.includes('color(srgb-linear 0 1 0)') && !v.includes('--gamut--es-yn0')) {
         v = stripFirstBranch(v, is1DPrefix);
       } else {
         continue;
@@ -244,19 +229,50 @@ function specializePressIf(ifDecls, decls, o) {
       const mPress = v.match(/^if\((?:not style\(--gamut--e[\da-f]+\)|\(not style\(--gamut-press\)\) or style\(--gamut-press:fogra39\)):/);
       const inner = mPress ? unwrapIfBranch(v, mPress[0]) : null;
       if (inner) v = inner;
+    } else if (p === G + 'cmyk-k') {
+      continue;
+    } else if (v.includes('round(clamp(.54,')) {
+      continue;
+    } else if (v.includes('color(srgb-linear 0 1 0)') && v.includes(':lab(50 0 0);else:')) {
+      continue;
     }
-    // Fogra39 press condition (`and (not style(--gamut--e*))`) is statically true here!
-    v = v.replace(/ and \(?not style\(--gamut--e[\da-f]+\)\)?/g, '');
+    if (p === out && v.startsWith('if((not style(--gamut-paper-sim))')) {
+      if (o.paperSim) continue;
+      const inner = unwrapIfBranch(v, 'if((not style(--gamut-paper-sim)) or style(--gamut-paper-sim:0):');
+      if (!inner) continue;
+      v = inner;
+    }
     if (v.includes(tacDefault)) {
+      const escTac = tacDefault.replace(/[()]/g, '\\$&');
       if (o.tac === 3) {
-        v = v.replaceAll(` and ${tacDefault}`, '').replaceAll(`${tacDefault} and `, '');
-      } else if (p === G + 'cmyk-cmy') {
-        continue;
-      } else if (p === out) {
-        v = stripBranchesMatching(v, tacDefault);
-        if (v.startsWith('if(else:')) continue;
+        if (p === G + 'cmyk-cmy') {
+          const m1 = v.match(new RegExp(`^if\\(${escTac} and (style\\(${zkProp}:color\\(srgb-linear 0 0 1\\)\\):[^;]+);else:`));
+          if (m1) v = `if(${m1[1]};else:${decls.find(([dp]) => dp === p)?.[1] ?? ''})`;
+        } else {
+          v = v.replaceAll(` and ${tacDefault}`, '').replaceAll(`${tacDefault} and `, '');
+        }
       } else {
-        v = v.replaceAll(tacDefault, 'style(--gamut--never:1)');
+        if (p === out) {
+          v = stripFirstBranch(v, `style(${zkProp}:color(srgb-linear 0 0 1)) and ${tacDefault}:`);
+        } else if (p === G + 'cmyk-cmy') {
+          const inner = v.match(new RegExp(`^if\\(${escTac} and style\\(${zkProp}:color\\(srgb-linear 0 0 1\\)\\):[^;]+;else:([\\s\\S]+)\\)$`))?.[1];
+          if (inner) {
+            const tacMarker = `if(${tacDefault} and ((not style(${zkProp}:color(srgb-linear 1 1 0))) and (not style(${zkProp}:color(srgb-linear 0 1 0)))):.75;else:`;
+            const idx = inner.indexOf(tacMarker);
+            if (idx >= 0) {
+              let depth = 1, end = -1;
+              for (let i = idx + tacMarker.length; i < inner.length; i++) {
+                if (inner[i] === '(') depth++;
+                else if (inner[i] === ')') { depth--; if (depth === 0) { end = i; break; } }
+              }
+              v = end > 0 ? inner.slice(0, idx) + inner.slice(idx + tacMarker.length, end) + inner.slice(end + 1) : inner;
+            } else {
+              v = inner;
+            }
+          }
+        } else {
+          v = v.replaceAll(tacDefault, 'style(--gamut--never:1)');
+        }
       }
     }
     v = bind(v, constants).replaceAll('clamp(.5,' + o.tac + ',4)', String(o.tac));
@@ -361,7 +377,7 @@ function view(part,decls,o) {
 // even at severity zero. Keep one transformed observer beside the
 // normal one on a wide target. The other two read its stored result.
 function wideRows(part,decls,rows) {
-  if (part!=='wcag-cvd') return [];
+  if (!['apca-text','wcag-cvd','theme-solve'].includes(part)) return [];
   const { sevProp, idMachado } = findMachadoMeta(decls);
   const m=new Map(rows), wide=[];
   for (const [p,v] of decls) {
@@ -493,30 +509,6 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     extract(sheet,canonical,o,postcss);
     return true;
   }
-  if (normalBase.has(part)) {
-    const base=[], found=[], drop=[];
-    canonical.walkRules(r=>{
-      if (r.parent.name==='layer' && r.selectors.includes(selector)) base.push(...entries(r));
-    });
-    const isCvdSel = s => s.startsWith(selector) && /-cvd\b/.test(s.replace(/:not\([^)]*\)/g, ''));
-    sheet.walkRules(r=>{
-      if (r.parent.name==='layer' && r.selectors.includes(selector)) found.push(...entries(r));
-      const cvdSels = r.selectors.filter(isCvdSel);
-      if (cvdSels.length) {
-        const keep = r.selectors.filter(s => !isCvdSel(s));
-        if (keep.length) r.selectors = keep;
-        else drop.push(r);
-      }
-    });
-    if (!base.length || declarations(base)!==declarations(found))
-      throw Error('Missing or modified gamutant rule '+selector);
-    for (const r of drop) {
-      const parent = r.parent;
-      r.remove();
-      if (parent && parent.type === 'atrule' && !parent.nodes.length) parent.remove();
-    }
-    return true;
-  }
   const pressPart=part==='soft-proof';
   const owns = s=>s===selector || pressPart && s==='.gamut-cmyk-from';
   const base=[], extra=[], overrides=[], remove=[];
@@ -530,19 +522,9 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   let layer, found=[], hasWideContainer = false;
   let unionRule = null, wcagIfRule = null, pressIfRule = null;
   const unionRules = [], p3Rules = [], recRules = [];
-  const effKReSheet = /color\(from var\(--gamut--v\d+\) (?:srgb-linear none none none|var\(--gamut--e[\da-f]+\))\/calc\(r\*\.5 \+ \.5\)\)/g;
+  const effKReSheet = /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/g;
   const patchEffK = patch ? 'color(from var(--gamut-cmyk-k) srgb-linear none none none/calc(.5 + .5*r*(1 + '+patch.tvi+'*(1 - r))))' : null;
   sheet.walkRules(r=>{
-    if (pressPart && patch && r.selectors.some(s => s.includes('.gamut-soft-proof-exact') || (!o.bpc && s.includes('.gamut-soft-proof-bpc')) || (!o.paperSim && s.includes('.gamut-soft-proof-paper')))) {
-      const keep = r.selectors.filter(s => !s.includes('.gamut-soft-proof-exact') && (o.bpc || !s.includes('.gamut-soft-proof-bpc')) && (o.paperSim || !s.includes('.gamut-soft-proof-paper')));
-      if (!keep.length) { remove.push(r); return; }
-      r.selector = keep.join(',');
-    }
-    if (part==='palette-solve' && r.selectors.some(s => s.includes('.gamut-palette-cvd'))) {
-      const keep = r.selectors.filter(s => !s.includes('.gamut-palette-cvd'));
-      if (!keep.length) { remove.push(r); return; }
-      r.selector = keep.join(',');
-    }
     if (part==='palette-solve' && r.selector.startsWith(selector) && r.selector!==selector) {
       if (r.parent?.type==='atrule' && r.parent.name==='supports' && (isFastIfParams(r.parent.params) || isNaryMixParams(r.parent.params))) {
         remove.push(r);
@@ -576,7 +558,6 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
       if (patch && !r.selectors.some(owns)) {
         r.walkDecls(d=>{
           if (!o.bpc) d.value=d.value.replaceAll(value('v10'),o.input);
-          d.value=d.value.replaceAll('var(--gamut--es-paper)','color(from '+o.input+' var(--gamut--e45)/1)');
           d.value=d.value.replace(effKReSheet, patchEffK);
         });
       }
@@ -918,42 +899,33 @@ function extract(sheet,canonical,{space,bytes},postcss) {
     s.walkRules(r=>{if(owns(r)) rows.push(r);});
     return rows;
   };
-  const actual=roots(sheet);
-  const hasHdr=actual.some(r=>r.selector.includes(host+'-hdr'));
-  const original=roots(canonical).filter(r=>hasHdr || !r.selector.includes(host+'-hdr'));
+  const original=roots(canonical), actual=roots(sheet);
   if (original.length!==actual.length || original.some((r,i)=>r.toString().replaceAll('\n','')!==actual[i].clone({selector:r.selector}).toString().replaceAll('\n','')))
     throw Error('Missing or modified gamutant rule '+host);
   const layer=actual.find(r=>r.parent?.name==='layer').parent;
   const property=G+space+'-', xyz=space==='xyz-d65';
   const picked=r=>new RegExp('\\.gamut-extract-'+space+'(?![\\w-])').test(r.selector);
-  const derived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is(') && !r.selector.includes(host+'-hdr'));
-  const hdrDerived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is(') && r.selector.includes(host+'-hdr'));
+  const derived=original.find(r=>r.parent?.name==='layer' && r.selector.startsWith(':is('));
   const math=new Map(entries(derived));
   for (const r of original) {
     if (r.parent?.name==='layer' && r.selector===host+','+reader) for (const [k,v] of entries(r)) math.set(k,v);
   }
-  const collectDerived=(src, map)=>{
-    if (!src) return;
-    src.each(r=>{
-      if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
-        for (const [k,v] of entries(r)) map.set(k,v);
-    });
-  };
-  collectDerived(derived, math);
-  const hdrMath=new Map();
-  if (hdrDerived) collectDerived(hdrDerived, hdrMath);
+  derived.each(r=>{
+    if (r.type==='rule' && (picked(r) || space==='oklch' && r.selector.includes('extract-oklab')))
+      for (const [k,v] of entries(r)) math.set(k,v);
+  });
   const publicKeys=xyz?['--gamut-x','--gamut-y','--gamut-z']:
-    [...new Set([...math.keys(), ...hdrMath.keys()])].filter(p=>p.startsWith(property) && !p.slice(property.length).includes('-'));
-  function prune(map=math) {
+    [...math.keys()].filter(p=>p.startsWith(property) && !p.slice(property.length).includes('-'));
+  function prune() {
     const used=new Set(publicKeys);
-    if (!bytes && hasHdr) for (const r of original) {
-      if (r===derived || r===hdrDerived) continue;
+    if (!bytes) for (const r of original) {
+      if (r===derived) continue;
       for (const [,v] of entries(r)) for (const m of v.matchAll(/--gamut--[\w-]+/g)) used.add(m[0]);
     }
-    for (const p of used) for (const m of (map.get(p)??'').matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
-    return [...map].filter(([p])=>used.has(p));
+    for (const p of used) for (const m of (math.get(p)??'').matchAll(/--gamut-[\w-]+/g)) used.add(m[0]);
+    return [...math].filter(([p])=>used.has(p));
   }
-  if (!bytes && hasHdr) {
+  if (!bytes) {
     // Keep the class's full mantissa on non-byte input. Replace the
     // alpha register with the opaque sentinel and remove its tests.
     let alphaProp = null, p2Prop = null;
@@ -982,29 +954,13 @@ function extract(sheet,canonical,{space,bytes},postcss) {
       if (syn.includes('<number>')) numRegSet.add(a.params.trim());
     });
     const droppedAlphaBits = new Set();
-    const inNotIf = (node) => { for (let p = node.parent; p; p = p.parent) if (p.type === 'atrule' && p.name === 'supports' && p.params.trim().startsWith('not ')) return true; return false; };
     for (const r of actual) {
       const isIfSupports = r.parent?.type==='atrule' && r.parent.name==='supports' && r.parent.params.trim()==='(color:if(style(--a:b):red))';
       if (r.parent?.name==='layer' && r.selector===derived.selector) {
-        const kept = prune(math);
-        if (kept.length) r.removeAll().append(postcss.parse('x{'+declarations(kept)+'}').first.nodes);
-        else r.remove();
-      } else if (hdrDerived && r.parent?.name==='layer' && r.selector===hdrDerived.selector) {
-        const kept = prune(hdrMath);
-        if (kept.length) r.removeAll().append(postcss.parse('x{'+declarations(kept)+'}').first.nodes);
-        else r.remove();
-      } else if (inNotIf(r) && r.selector===reader) {
-        // HDR reader overrides base 8-bit reader and its @container bit rules completely.
-        const parent = r.parent;
-        r.remove();
-        if (parent?.type==='atrule' && parent.name==='container' && !parent.nodes.length) parent.remove();
-      } else if (isIfSupports && r.selector===host) {
-        // Keep only l8Decls needed by HDR host, strip base 8-bit alpha & bit queries.
-        r.walkDecls(d => {
-          if (!d.value.startsWith('max(0,(min(')) d.remove();
-        });
-        if (!r.nodes.length) r.remove();
-      } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':') || r.selector.startsWith(reader+'.gamut-color-extract-hdr:')) {
+        r.removeAll().append(postcss.parse('x{'+declarations(prune())+'}').first.nodes);
+      } else if (isIfSupports && r.selector===derived.selector) {
+        // Keep fast-if --gamut-x/y/z overrides intact.
+      } else if (r.selector.startsWith(':is(') || r.selector.startsWith(reader+':')) {
         if (!['srgb-linear', 'hsl', 'hwb'].includes(space)) r.remove();
         else if (r.parent?.type==='atrule' && r.parent.name==='container' && r.parent.params.includes(isByteTest)) {
           r.parent.params = r.parent.params.replace(isByteTest, isByteShort);
@@ -1046,8 +1002,6 @@ function extract(sheet,canonical,{space,bytes},postcss) {
           if (bitProps.size && d.value.includes('var(--gamut--')) {
             d.value = d.value.replace(/var\((--gamut--[\w-]+)\)/g, (m, k) => bitProps.has(k) ? 'var(' + k + ',0)' : m);
           }
-          // Drop base 8-bit alpha packer on base host when HDR overrides p2
-          if (r.selector === host && d.value.includes('round((1 - alpha)*255)')) return d.remove();
           // Opaque inputs never set the +256 translucent flag or the translucent byte branch.
           if (d.value.includes(' + 256*(1 - max(0,sign(alpha - .999999)))')) {
             d.value = d.value.replace('calc(round(r*255) + 256*(1 - max(0,sign(alpha - .999999))))', 'round(r*255)');

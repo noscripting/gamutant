@@ -197,19 +197,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (const [f, media] of runs) {
         if (media) await (await page.context().newCDPSession(page)).send('Emulation.setEmulatedMedia', { features: [{ name: media.name, value: media.value }] });
         // a case: the calls in one list, the class's elements in another, each list its own siblings
-        const cvdMod = (f, c) => {
-          if (f.cls === 'apca-text') { const s = c.args[3]; return s !== undefined && s !== 'none' && Number(s) !== 0 ? ' gamut-apca-cvd' : ''; }
-          if (f.cls === 'brand-repair') { const s = c.args[5]; return s !== undefined && s !== 'none' && Number(s) !== 0 ? ' gamut-brand-cvd' : ''; }
-          if (f.cls === 'soft-proof') {
-            let m = '';
-            if (c.args[3] !== undefined && c.args[3] !== 'none' && Number(c.args[3]) !== 0) m += ' gamut-soft-proof-bpc';
-            if (c.args[4] !== undefined && c.args[4] !== 'none' && Number(c.args[4]) !== 0) m += ' gamut-soft-proof-paper';
-            return m;
-          }
-          return '';
-        };
         const markup = cases[f.cls].map((c) => { const k = c.steps ?? 1;
-          return `<div${c.target ? ` style="--gamut-target: ${c.target}"` : ''}><p>${`<i style="background: ${paint(f, call(f, c))}"></i>`.repeat(k)}</p><p style="${classStyle(f, c)}">${`<i class="${gamut(f.cls)}${cvdMod(f, c)}" style="background: ${paint(f, `var(${outOf(f, c)})`)}"></i>`.repeat(k)}</p></div>`; }).join('');
+          return `<div${c.target ? ` style="--gamut-target: ${c.target}"` : ''}><p>${`<i style="background: ${paint(f, call(f, c))}"></i>`.repeat(k)}</p><p style="${classStyle(f, c)}">${`<i class="${gamut(f.cls)}" style="background: ${paint(f, `var(${outOf(f, c)})`)}"></i>`.repeat(k)}</p></div>`; }).join('');
         const v = await page.evaluate((m) => { document.getElementById('cases').innerHTML = m; return [...document.querySelectorAll('#cases > div')].map((d) => [...d.children].map((p) => [...p.children].map((x) => getComputedStyle(x).backgroundColor))); }, markup);
         let same = 0, all = 0, worst = 0; const bad = [];
         v.forEach(([a, b], i) => a.forEach((x, j) => { const d = diff(x, b[j]); all++; if (d <= 1e-4) same++; else bad.push(`${call(f, cases[f.cls][i])}${a.length > 1 ? ` step ${j + 1} of ${a.length}` : ''}: ${x} | class ${b[j]}`); worst = Math.max(worst, d); }));

@@ -153,47 +153,39 @@ const YN_A = Object.freeze([1.0, 1.0]), YN_B = Object.freeze([1.0, 1.0]), YN_Y =
 // target (row i of Minv over its diagonal) given the other two inks and K. Two anchors, K = 0 and K_B, solved in a wide
 // box give the K interval (the inks are close to linear in 1 / (1 - .85 K)); the final solves start from the anchors'
 // interpolation at the chosen K. u is the target as (yT - 1) / ps.
-const INK_SOLVES = Object.freeze({ anchorSweeps: 2, sweeps: 5 });
+const INK_SOLVES = Object.freeze({ anchorSweeps: 2, sweeps: 1 });
 function stage1InkSolves(u, ps, gcrVal, tacVal, opt = {}) {
   const { anchorSweeps, sweeps } = { ...INK_SOLVES, ...opt };
-  const F = PRESS_PROFILES.fogra39, START = 0.45, EPS = 0.01, BOX = [-0.5, 1.5], TOP = 1.0, SLOPE = 0.02, HI_MARGIN = 0.03;
+  const F = PRESS_PROFILES.fogra39, START = 0.45, EPS = 0.01, BOX = [-0.5, 1.5], TOP = 0.98, SLOPE = 0.02;
   const J = [1, 2, 3], OTH = [[1, 2], [0, 2], [0, 1]], PAIR = [[4, 5], [4, 6], [5, 6]];
-  const r3 = (C) => C.map((row) => row.map((v) => +v.toPrecision(3)));
-  const W = F.Minv.map((r, i) => r.map((v) => +(v / r[i]).toPrecision(4)));
-  const mixRows = (C, keep0) => W.map((w) => C[0].map((_, t) => (t || keep0 ? w[0] * C[0][t] + w[1] * C[1][t] + w[2] * C[2][t] : 0)));
-  const C0w = mixRows(r3(F.C0), false), D1w = mixRows(r3(F.D1), true);
-  const uw = W.map((w) => w[0] * u[0] + w[1] * u[1] + w[2] * u[2]);
-  const diagMinv = F.Minv.map((r, i) => +r[i].toPrecision(5));
+  const W = F.Minv.map((r, i) => r.map((v) => v / r[i]));
+  const mixRows = (C) => W.map((w) => C[0].map((_, t) => w[0] * C[0][t] + w[1] * C[1][t] + w[2] * C[2][t]));
+  const C0w = mixRows(F.C0), D1w = mixRows(F.D1), uw = W.map((w) => w[0] * u[0] + w[1] * u[1] + w[2] * u[2]);
   const parts = (row, i, p, q, withConst) => ({
     B: row[J[i]] + row[PAIR[i][0]] * p + row[PAIR[i][1]] * q + row[7] * p * q,
     A: (withConst ? row[0] : 0) + row[J[OTH[i][0]]] * p + row[J[OTH[i][1]]] * q + row[15 - PAIR[i][0] - PAIR[i][1]] * p * q,
   });
-  const run = (x, k, order, lo, hi) => {
+  const run = (x, k, n, lo, hi, steps = 3 * n) => {
     x = x.slice();
-    for (const i of order) {
-      const [a, b] = OTH[i], c0 = parts(C0w[i], i, x[a], x[b], false), d1 = k === 0 ? { A: 0, B: 0 } : parts(D1w[i], i, x[a], x[b], true);
+    for (let s = 0; s < steps; s++) {
+      const i = s % 3, [a, b] = OTH[i], c0 = parts(C0w[i], i, x[a], x[b], false), d1 = parts(D1w[i], i, x[a], x[b], true);
       x[i] = cl((uw[i] - c0.A - k * d1.A) / Math.min(-EPS, c0.B + k * d1.B), lo, hi);
     }
     return x;
   };
-  const kBAl = Math.round(cl(1 - 0.5 * (1 + ps * Math.max(...u)), 0.54, 0.94) * 1000) / 1000;
-  const kB = 2 * kBAl - 1, flat = [START, START, START];
-  const x0 = anchorSweeps === 2
-    ? run([diagMinv[0] * uw[0], START, diagMinv[2] * uw[2]], 0, [1, 0, 2], ...BOX)
-    : run(flat, 0, Array.from({ length: 3 * anchorSweeps }, (_, s) => s % 3), ...BOX);
-  const xB = run(flat, kB, Array.from({ length: anchorSweeps === 2 ? 3 : 3 * anchorSweeps }, (_, s) => s % 3), ...BOX);
+  const kB = cl(-ps * Math.max(...u), 0.08, 0.88), flat = [START, START, START];
+  const x0 = run(flat, 0, anchorSweeps, ...BOX), xB = run(flat, kB, anchorSweeps, ...BOX, anchorSweeps === 2 ? 5 : 3 * anchorSweeps);
   let rho = 0, sig = Infinity;
-  for (let i = 0; i < 3; i++) { const dx = Math.max(SLOPE, x0[i] - xB[i]); rho = Math.max(rho, (x0[i] - 1) / dx); sig = Math.min(sig, (x0[i] - HI_MARGIN) / dx); }
-  const sB1 = 1 / (1.85 - 1.7 * kBAl) - 1;
-  const lo = cl((1 - 1 / (1 + Math.max(0, sB1 * rho))) / 0.85), hi = cl((1 - 1 / (1 + Math.max(0, sB1 * sig))) / 0.85);
+  for (let i = 0; i < 3; i++) { const dx = Math.max(SLOPE, x0[i] - xB[i]); rho = Math.max(rho, (x0[i] - 1) / dx); sig = Math.min(sig, x0[i] / dx); }
+  const sB1 = 0.85 * kB / (1 - 0.85 * kB);
+  const lo = cl((1 - 1 / (1 + sB1 * rho)) / 0.85), hi = cl((1 - 1 / (1 + sB1 * Math.max(0, sig))) / 0.85);
   const gcrEff = cl(gcrVal + Math.max(0, 3 - tacVal) * 0.45 + 0.35 * lo);
   const ek = cl(Math.min(hi, lo) + (0.04 + 0.9 * gcrEff) * Math.max(0, hi - lo));
   const t = cl((1 / (1 - 0.85 * ek) - 1) / Math.max(1e-4, sB1), 0, 2);
-  const solveCount = sweeps <= 2 ? 3 * sweeps : sweeps;
-  return { x: run(x0.map((v, i) => v + t * (xB[i] - v)), ek, Array.from({ length: solveCount }, (_, s) => s % 3), 0, TOP), ek };
+  return { x: run(x0.map((v, i) => v + t * (xB[i] - v)), ek, sweeps, 0, TOP), ek };
 }
 
-export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac = null, bpc = 0, paperSim = 0, sweeps = 1, ynA = YN_A, ynB = YN_B, ynY = YN_Y, stage1 = true, exact = false } = {}) {
+export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac = null, bpc = 0, paperSim = 0, sweeps = 2, ynA = YN_A, ynB = YN_B, ynY = YN_Y, stage1 = true } = {}) {
   const P = PRESS_PROFILES[press] ?? PRESS_PROFILES.fogra39;
   const tacVal = tac ?? P.tac;
   const gcrVal = cl(gcr);
@@ -206,33 +198,14 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const qNorm2 = (d) => dot(d, qMul(d));
 
-  // v0.6.0 2-mix fastPhi(55) whitener matching the compiled DAG exactly
-  const C_t = Math.hypot(labT[1], labT[2]);
-  const h_t = C_t < 1e-6 ? 0 : (Math.atan2(labT[2], labT[1]) * 180 / Math.PI + 360) % 360;
-  const hd = 8 + 7 * Math.cos((Math.PI / 180) * (h_t - 95));
-  const alBlue = cl((1 - 56900 / (56900 + C_t * C_t * C_t)) / (hd * hd), 0, 1);
-  const thetaW = (h_t + 55 * alBlue) % 180;
-  const w1W = cl(((1 + 0.00975 * C_t) / (1 + 0.02925 * C_t)) * (1 - 0.55 * alBlue), 0.1, 1);
-  const wLW = (2 * w1W / Math.max(0.1, 3 * w1W - 1)) / 1.28;
-  const wRad = -thetaW * Math.PI / 180, wCs = Math.cos(wRad), wSn = Math.sin(wRad);
-  const whiten = (dLab, kScale = 0) => {
-    const v = [wLW * dLab[0], w1W * (dLab[1] * wCs - dLab[2] * wSn), dLab[1] * wSn + dLab[2] * wCs];
-    if (!kScale) return v;
-    const den = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + 0.0242;
-    return [v[0] * kScale / den, v[1] * kScale / den, v[2] * kScale / den];
-  };
-
-  const r3 = (C) => C.map((row) => row.map((v) => +v.toPrecision(3)));
-  const C0r = r3(PRESS_PROFILES.fogra39.C0), D1r = r3(PRESS_PROFILES.fogra39.D1);
-  const ps = 1 - P.lift;
-  const evalPoly = (C, ec, em, ey, with0 = true) => C.map(([a0, ac, am, ay, acm, acy, amy, acmy]) =>
-    (with0 ? a0 : 0) + ac * ec + am * em + ay * ey + acm * ec * em + acy * ec * ey + amy * em * ey + acmy * ec * em * ey);
+  const evalPoly = (C, ec, em, ey) => C.map(([a0, ac, am, ay, acm, acy, amy, acmy]) =>
+    a0 + ac * ec + am * em + ay * ey + acm * ec * em + acy * ec * ey + amy * em * ey + acmy * ec * em * ey);
   const evalYN = (ec, em, ey, ek) => {
-    const f0 = evalPoly(C0r, ec, em, ey, false), d1 = evalPoly(D1r, ec, em, ey, true);
-    return [0, 1, 2].map((i) => 1 + ps * (f0[i] + ek * d1[i]));
+    const f0 = evalPoly(P.C0, ec, em, ey), d1 = evalPoly(P.D1, ec, em, ey);
+    return [0, 1, 2].map((i) => f0[i] + ek * d1[i]);
   };
   const evalLab = (ec, em, ey, ek) => labFromLin(evalYN(ec, em, ey, ek).map((v) => Math.max(0, v) ** P.n));
-  const invEff = (e) => cl((2 * cl(e)) / (1 + P.tvi + Math.sqrt(Math.max(0, 1 + P.tvi * (2 + P.tvi - 4 * cl(e))))));
+  const invEff = (e) => cl(((1 + P.tvi) - Math.sqrt(Math.max(0, (1 + P.tvi) ** 2 - 4 * P.tvi * cl(e)))) / (2 * P.tvi));
 
   const yT = linIn.map((v) => cl(v) ** P.invN);
   const ynSolve = (ek, alphas, clampBox, xInit = null) => {
@@ -251,7 +224,7 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
 
   let ec, em, ey, ek;
   if (stage1) {
-    const s = stage1InkSolves(yT.map((v) => (v - 1) / ps), ps, gcrVal, tacVal, stage1 === true ? {} : stage1);
+    const s = stage1InkSolves(yT.map((v) => (v - 1) / (1 - P.lift)), 1 - P.lift, gcrVal, tacVal, stage1 === true ? {} : stage1);
     [ec, em, ey] = s.x; ek = s.ek;
   } else {
   const ekB = cl(1 - Math.max(...yT), 0.08, 0.88);
@@ -276,31 +249,30 @@ export function solveSoftProofJs(targetLin, { press = 'fogra39', gcr = 0.5, tac 
   [ec, em, ey] = ynSolve(ek, ynY, true, xInit);
   }
 
-  if (exact) {
-    const h = 0.22;
-    const L0 = evalLab(ec, em, ey, ek);
-    const g0 = whiten([0.5 * (L0[0] - labT[0]), 0.5 * (L0[1] - labT[1]), 0.5 * (L0[2] - labT[2])]);
-    const jac = (dc, dm, dy, dk, ks) => {
-      const Ls = evalLab(ec + dc, em + dm, ey + dy, ek + dk);
-      return whiten([0.5 * (Ls[0] - L0[0]), 0.5 * (Ls[1] - L0[1]), 0.5 * (Ls[2] - L0[2])], ks);
-    };
-    const d1c = jac(-h, 0, 0, 0, 0.34);
-    const d1m = jac(0, -h, 0, 0, 0.36);
-    const d1y = jac(0, 0, -h, 0, 0.20);
-    const Ak = jac(0, 0, 0, -h, 0.36);
-    const ekNew = cl(ek + cl(0.5 * dot(Ak, g0), -0.45, 0.45));
-    ec = cl(ec + cl(0.5 * dot(d1c, g0), -0.45, 0.45));
-    em = cl(em + cl(0.5 * dot(d1m, g0), -0.35, 0.35));
-    ey = cl(ey + cl(0.5 * dot(d1y, g0), -0.18, 0.18));
-    ek = ekNew;
+  const h = 0.22;
+  const damp = 2 * h * h;
+  const L0 = evalLab(ec, em, ey, ek);
+  const g0 = qMul([L0[0] - labT[0], L0[1] - labT[1], L0[2] - labT[2]]);
+  const Ak = evalLab(ec, em, ey, ek - h).map((v, i) => v - L0[i]);
+  const ekNew = cl(ek + cl(h * dot(Ak, g0) / Math.max(damp, qNorm2(Ak) + damp), -0.45, 0.45));
+  const Ac = evalLab(ec - h, em, ey, ek).map((v, i) => v - L0[i]);
+  const Am = evalLab(ec, em - h, ey, ek).map((v, i) => v - L0[i]);
+  const Ay = evalLab(ec, em, ey - h, ek).map((v, i) => v - L0[i]);
+  const invDc = 1 / Math.max(damp, qNorm2(Ac) + damp);
+  const invDm = 1 / Math.max(damp, qNorm2(Am) + damp);
+  const invDy = 1 / Math.max(damp, qNorm2(Ay) + damp);
+  const om = 0.78;
+  ec = cl(ec + om * cl(h * dot(Ac, g0) * invDc, -0.45, 0.45));
+  em = cl(em + om * cl(h * dot(Am, g0) * invDm, -0.45, 0.45));
+  ey = cl(ey + om * cl(h * dot(Ay, g0) * invDy, -0.45, 0.45));
+  ek = ekNew;
 
-    if (sweeps > 1) {
-      const L2 = evalLab(ec, em, ey, ek);
-      const g2 = whiten([0.5 * (L2[0] - labT[0]), 0.5 * (L2[1] - labT[1]), 0.5 * (L2[2] - labT[2])]);
-      ec = cl(ec + cl(0.5 * dot(d1c, g2), -0.45, 0.45));
-      em = cl(em + cl(0.5 * dot(d1m, g2), -0.35, 0.35));
-      ey = cl(ey + cl(0.5 * dot(d1y, g2), -0.18, 0.18));
-    }
+  if (sweeps > 1) {
+    const L2 = evalLab(ec, em, ey, ek);
+    const g2 = qMul([L2[0] - labT[0], L2[1] - labT[1], L2[2] - labT[2]]);
+    ec = cl(ec + om * cl(h * dot(Ac, g2) * invDc, -0.45, 0.45));
+    em = cl(em + om * cl(h * dot(Am, g2) * invDm, -0.45, 0.45));
+    ey = cl(ey + om * cl(h * dot(Ay, g2) * invDy, -0.45, 0.45));
   }
 
   let c = invEff(ec), m = invEff(em), y = invEff(ey), k = invEff(ek);

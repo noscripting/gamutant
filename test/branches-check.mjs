@@ -126,10 +126,12 @@ for(const l of lights)for(let i=1;i<64;i++){
   const code=[i%4,(i>>2)%4,i>>4],pass=certified[l].includes(code.join(''));
   const offsets=code.map((n,j)=>controls[n].replace('#',j+1)).join(',');
   const {css,syntax}=compileSheet(rule(cam(lamp(seed,l+','+offsets))));
-  // Zero-GN cam16-fit emits `abs(r - 1)` in its Layer-1 basis, never in bypassed linear-chain output.
-  const fullCam=css.includes('abs(r - 1)');
+  // A full projection now fits below the former 15 kB proxy. Check
+  // the actual four UCS responses and every active offset instead.
+  const {decls,rows,expand}=expandedCounts(postcss.parse(css),'.chip');
+  const calls=rows.reduce((n,r)=>n+(expand(decls.get(r.n)).match(/\blog\(/g)??[]).length,0);
   const inputs=code.every((n,j)=>!n || css.includes('var(--m'+(j+1)+','));
-  check(!syntax.refused.length && inputs && (pass ? css.length<3500 && !fullCam : fullCam),'cone guard '+l+code);
+  check(!syntax.refused.length && inputs && (pass ? css.length<3500 && calls===0 : calls===4),'cone guard '+l+code);
   if(pass)rays.push({l,code,css});
 }
 check(rays.length===19,'direction coverage');

@@ -6,27 +6,26 @@
 //
 // Parts:
 //   1. `minde-3d`       — three evaluations in weighted OKLab (all 5 `--gamut-target` gamuts)
-//   2. `ciede2000-fit`  — zero-GN 1-layer fused ReLU face map (1 barrier, 0 CIEDE2000/trig/pow/sqrt)
-//   3. `cam16-fit`      — zero-GN 1-layer fused ReLU face map (1 barrier, 0 CAM16-UCS/pow/log/sqrt/hypot)
+//   2. `ciede2000-fit`  — six CIEDE2000 evaluations on one RGB cube face with an in-gamut shortcut
+//   3. `cam16-fit`      — four CAM16-UCS evaluations with an in-gamut shortcut
 //   4. `paint-unmix`    — Closed-form Cramer's rule 4-pigment Kubelka-Munk inverse paint unmixer
-//   5. `color-extract`  — Fast 8-bit sRGB base + opt-in `.gamut-color-extract-hdr` 18-bit RGBE / 19-bit alpha
+//   5. `color-extract`  — Shared-exponent RGBE + exact 8-bit sRGB channel extractor (two color registers)
 //   6. `delta-e`        — Sharma (2005) CIEDE2000, OKLab ΔE, CIE76 (`--gamut--rb-d` readout register)
 // SPDX-License-Identifier: MIT
 
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { Dag } from '../ir.mjs';
-import { rgbFace } from '../face-solver.mjs';
+import { rgbFace, axes, normalEquations, faceRows, faceMoves } from '../face-solver.mjs';
 import { buildMinde3dDag } from '../minde-3d.mjs';
 import { sharedBankSlots } from '../../bundle-abi.mjs';
 import { scheduleDag } from '../schedule.mjs';
-import { lowerClass, hueFlag } from '../lower-class.mjs';
+import { lowerClass, hueFlag, repairGray } from '../lower-class.mjs';
 import { lowerFn, DagFnPool } from '../lower-fn.mjs';
 import { evalDag } from '../eval-js.mjs';
 import { GMA_TARGET_ENUM, GMA_TARGET_PROP } from '../../cam16-fit-hw.mjs';
 import { IF_SUPPORTS, NOT_IF_SUPPORTS, SEED, APPLE_SYSTEM_FONT } from '../../common.mjs';
 import { formatBitReadbackCss, emitBitReadback, readbackSource, readbackFunctions } from '../../metrics.mjs';
-import CAM16_FACE_MLP from '../../../cam16-face.json' with { type: 'json' };
-import C2K_FACE_MLP from '../../../c2k-face.json' with { type: 'json' };
+import FACE_COEFFICIENTS from '../../../cam16-face.json' with { type: 'json' };
 
 export const ANALYSIS_PARTS = [
   'minde-3d',
@@ -50,86 +49,81 @@ function addGmaTarget(d) {
 // ---- Part 1: minde-3d (three weighted OKLab evaluations on one RGB face) ----
 export { buildMinde3dDag };
 
-// ---- Shared Zero-GN 1-Layer Fused ReLU Face Map Helper (1 barrier, 0 pow/sqrt/log/cos/sin/exp/hypot) ----
-// Maps target-encoded RGB e0 = (r, g, b) + gamut fingerprint g0 = color(from red tgt r g b) -> [0, 1]^3.
-// Layer 1 reads the algebraically-compact abs basis [r, g, b, |r|, |g|, |b|, |r-1|, |g-1|, |b-1|] + g0,
-// fusing ReLU max(0, c) directly into output weights V (0 Layer-2 hops, 0 extra barriers).
-// Exact 0/255 identity for all e0 in [0, 1]^3 via a single premultiplied-alpha E_inf gate:
-//   g = clamp(0, 30 * (max(|r - 0.5|, |g - 0.5|, |b - 0.5|) - 0.5), 1)
-//   sum = mix(skip / 1, mix(delta / none, none / g)) => alpha = 0.5*(1+g), 2*alpha*c = skip + g*delta.
-// When e0 in [0, 1]^3: g = 0 and excess skip = 0 => 2 * 0.5 * e0 = e0 identically in all 3 engines.
-function buildDeep1FaceMap(d, { e0, tgt, weights }) {
-  const { H1, W1, b1, V, Ws } = weights;
+// ---- Shared 0-hop sparse excess seed helper ----
+
+// Sparse factored bare-RGB excess polynomial seed (0 extra hops, strictly 0 inside [0, 1]^3):
+// Uses min(0, x) (negated weights) instead of max(0, -1*x) and factors shared clamps to cut calc() AST size.
+function sparseExcessSeedLane(d, row, chIdx) {
   const RGB = ['r', 'g', 'b'];
-  const rgb = (c, chs, al = 1) => d.rel(c, tgt, chs, al);
-  const mix = (a, b) => d.mix(tgt, a, b);
-  const clip = (x) => d.clamp(0, x, 1);
-  // Keep redLit inline (noBarrier) so scheduleDag does not allocate a @property barrier for a constant literal.
-  const redLit = d.color('srgb', [1, 0, 0], 1);
-  const rn = d.nodes[redLit.id];
-  d.nodes[redLit.id] = Object.freeze({ ...rn, type: Object.freeze({ ...rn.type, noBarrier: true }) });
-
-  const term = (w, expr) => (w === 0 ? null : w === 1 ? expr : d.mul(d.num(w, 5), expr));
-  const linSum = (pairs, bias = 0) => {
+  const bound = (x) => d.clamp(0, x, 1);
+  const lo = (x) => d.min(0, x);
+  const hi = (x) => d.max(0, d.sub(x, 1));
+  const mr = lo('r'), mg = lo('g'), mb = lo('b');
+  const hr = hi('r'), hg = hi('g'), hb = hi('b');
+  const cr = bound('r'), cg = bound('g'), cb = bound('b');
+  const lin = (pairs, negate = false) => {
     const ts = [];
-    for (const [w, expr] of pairs) {
-      const t = term(w, expr);
-      if (t !== null) ts.push(t);
+    for (const [idx, expr] of pairs) {
+      const w = row[idx];
+      if (!w) continue;
+      const v = negate ? -w : w;
+      ts.push(expr === null ? d.num(v, 4) : d.mul(d.num(v, 4), expr));
     }
-    if (bias !== 0) ts.push(d.num(bias, 5));
-    if (!ts.length) return d.num(0, 1);
-    return ts.length === 1 ? ts[0] : d.add(...ts);
+    return ts.length === 0 ? null : ts.length === 1 ? ts[0] : d.add(...ts);
   };
-
-  const eFeat = [
-    'r', 'g', 'b',
-    d.abs('r'), d.abs('g'), d.abs('b'),
-    d.abs(d.sub('r', 1)), d.abs(d.sub('g', 1)), d.abs(d.sub('b', 1)),
-  ];
-  const exFeat = [
-    d.max(0, d.neg('r')), d.max(0, d.neg('g')), d.max(0, d.neg('b')),
-    d.max(0, d.sub('r', 1)), d.max(0, d.sub('g', 1)), d.max(0, d.sub('b', 1)),
-  ];
-
-  // Fused hidden+output groups (nH1 = H1/3, fanout 1 each => 0 extra barriers).
-  // pre_g = mix(a_g, b_g) = 0.5*z_g => max(0, pre_g) = 0.5*h1_g.
-  // For H1=9: delta = mix(mix(o_0, o_1), o_2) = 0.25*o_0 + 0.25*o_1 + 0.5*o_2 => gScale = [8, 8, 4] gives delta = V*h1.
-  // For H1=6: delta = mix(o_0, o_1) = 0.5*o_0 + 0.5*o_1 => gScale = [4, 4] gives delta = V*h1.
-  const nH1 = H1 / 3;
-  const oGroups = [];
-  for (let g = 0; g < nH1; g++) {
-    const aCh = [0, 1, 2].map((i) => linSum(eFeat.map((f, j) => [W1[3 * g + i][j], f])));
-    const bCh = [0, 1, 2].map((i) => {
-      const w = W1[3 * g + i];
-      return linSum([[w[9], 'r'], [w[10], 'g'], [w[11], 'b']], b1[3 * g + i]);
-    });
-    const pre = mix(rgb(e0, aCh), rgb(redLit, bCh));
-    const gScale = nH1 === 2 ? 4 : (g < 2 ? 8 : 4);
-    const rPos = d.max(0, 'r'), gPos = d.max(0, 'g'), bPos = d.max(0, 'b');
-    const o = rgb(pre, [0, 1, 2].map((c) => linSum([
-      [gScale * V[c][3 * g], rPos],
-      [gScale * V[c][3 * g + 1], gPos],
-      [gScale * V[c][3 * g + 2], bPos],
-    ])), null);
-    oGroups.push(o);
+  const pairClamp = (iLin, cLin, iSec, cSec, neg) => {
+    const w1 = row[iLin], w2 = row[iSec];
+    if (!w1 && !w2) return null;
+    const s = neg ? -1 : 1;
+    if (!w2) return d.mul(d.num(s * w1, 4), cLin);
+    if (!w1) return d.mul(d.num(s * w2, 4), cLin, cSec);
+    return d.mul(cLin, d.add(d.num(s * w1, 4), d.mul(d.num(s * w2, 4), cSec)));
+  };
+  const lowGroup = (fac, i0, iA, cA, iB, cB, iSec, quadPairs, hiPairs) => {
+    const ts = [];
+    if (row[i0]) ts.push(d.num(-row[i0], 4));
+    const pA = pairClamp(iA, cA, iSec, cB, true);
+    if (pA) ts.push(pA);
+    if (row[iB]) ts.push(d.mul(d.num(-row[iB], 4), cB));
+    for (const [idx, expr] of quadPairs) if (row[idx]) ts.push(d.mul(d.num(row[idx], 4), expr));
+    for (const [idx, expr] of hiPairs) if (row[idx]) ts.push(d.mul(d.num(-row[idx], 4), expr));
+    return ts.length === 0 ? null : d.mul(fac, ts.length === 1 ? ts[0] : d.add(...ts));
+  };
+  const terms = [bound(RGB[chIdx])];
+  const gR = lowGroup(mr, 0, 6, cg, 7, cb, 30, [[18, mr], [21, mg], [22, mb]], [[24, hg], [25, hb]]);
+  const gG = lowGroup(mg, 1, 8, cr, 9, cb, 31, [[19, mg], [23, mb]], [[26, hr], [27, hb]]);
+  const gB = lowGroup(mb, 2, 10, cr, 11, cg, 32, [[20, mb]], [[28, hr], [29, hg]]);
+  if (gR) terms.push(gR);
+  if (gG) terms.push(gG);
+  if (gB) terms.push(gB);
+  for (const [fac, body] of [
+    [hr, lin([[3, null], [12, cg], [13, cb]])],
+    [hg, lin([[4, null], [14, cr], [15, cb]])],
+    [hb, lin([[5, null], [16, cr], [17, cg]])],
+  ]) {
+    if (body !== null) terms.push(d.mul(fac, body));
   }
-
-  const delta = nH1 === 2 ? mix(oGroups[0], oGroups[1]) : mix(mix(oGroups[0], oGroups[1]), oGroups[2]);
-  const eInf = d.sub(d.max(d.abs(d.sub('r', 0.5)), d.abs(d.sub('g', 0.5)), d.abs(d.sub('b', 0.5))), 0.5);
-  const gate = rgb(e0, [null, null, null], d.clamp(0, d.mul(30, eInf), 1));
-  const deltaGated = mix(delta, gate);
-
-  // Linear excess skip from e0 (0 when in-gamut!)
-  const skip = rgb(e0, RGB.map((c, i) => d.add(clip(c), linSum(exFeat.map((f, j) => [Ws[i][j], f])))));
-  const sum = mix(skip, deltaGated);
-  const solution = rgb(sum, RGB.map((c) => clip(d.mul(2, 'alpha', c))));
-  return { solution, barriers: [] };
+  return bound(terms.length === 1 ? terms[0] : d.add(...terms));
 }
 
-// ---- Part 2: ciede2000-fit (zero-GN 1-layer fused ReLU face map, 1 barrier, 0 CIEDE2000/trig/pow/sqrt) ----
+// ---- Part 2: ciede2000-fit (three exact CIEDE2000 evaluations on one RGB face from a 24-term 0-hop sparse seed) ----
 
-export function buildCiede2000FitDag({ weights = C2K_FACE_MLP } = {}) {
+const C2K_FACE_COEFF = [
+  [-0.3633, -0.2897, 0, 0, 1.797, 0.1737, 0, 0, 0, 0, 0, 0.964, 0, 0, 0, 0, 0, 0, 0, 0, 0.4778, 0, -1.48, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1.322],
+  [0.1271, 0.49, 0, 1.102, 0, -0.3602, -0.1711, 0, 0, 0, 0.9073, 0, -2.73, 0, 0, 0, 0, 0, 0, -2.601, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1.055],
+  [-0.3429, 0, 0.3055, -0.1416, 0, 0, 0.6884, -0.4459, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -0.05327, 0, 0, 0, -0.8765, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+export function buildCiede2000FitDag({
+  h = 0.006, half = 0.03, lift = 0.025, base = 0.01, bias = 50,
+  weights = [1.5, 1, 4, 1, 1.5, 1],
+  scale = 1,
+  coeff = C2K_FACE_COEFF,
+  asFunction = false,
+  project,
+} = {}) {
   const d = new Dag('ciede2000-fit');
+  d.sharePow = true;
   const lIn = d.input('--gamut-c2k-l', { kind: 'num', defaultVal: 55 });
   const cIn = d.input('--gamut-c2k-c', { kind: 'num', defaultVal: 110 });
   const hIn = d.input('--gamut-c2k-h', { kind: 'num', defaultVal: 40 });
@@ -137,29 +131,282 @@ export function buildCiede2000FitDag({ weights = C2K_FACE_MLP } = {}) {
   const rawIn = d.input('--gamut-in', { kind: 'color', fallback: lchFallback, noneSafe: false, symbolic: true });
   const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true, space: 'xyz' });
   const tgt = addGmaTarget(d);
-  const { encoded, guard } = rgbFace(d, tgt);
+  const { clipTgt, encoded, guard } = rgbFace(d, tgt);
 
+  // Angles are plain radians: an angle unit in a relative color of an unresolved color crashes Chrome 159's tab
+
+  const RGB = ['r', 'g', 'b'], empty = [null, null, null];
+  const rgb = (c, chs, al = 1) => d.rel(c, tgt, chs, al);
+  const lab = (c, chs, al = 1) => d.rel(c, 'lab', chs, al);
+  const mix = (a, b) => d.mix('lab', a, b), both = (a, b) => d.mix(tgt, a, b);
+  const bound = (x) => d.clamp(0, x, 1);
+  const on = (lane, v) => empty.with(lane, v);
+  const sq = d.add(d.mul(d.sub('l', 50), d.sub('l', 50)), d.mul('a', 'a'), d.mul('b', 'b'));
+
+  // The weights of DeltaE00 at a mean point in lch: c is ten times the mean chroma
+  const PI180 = d.num(Math.PI / 180, 6), PI90 = d.num(Math.PI / 90, 6), PI60 = d.num(Math.PI / 60, 6), PI45 = d.num(Math.PI / 45, 6);
+  const PI30 = d.num(Math.PI / 30, 6), PI6 = d.num(Math.PI / 6, 6), PI3 = d.num(Math.PI / 3, 6), PI35 = d.num(0.35 * Math.PI, 6);
+  const T = d.add(
+    1,
+    d.mul(-0.17, d.cos(d.sub(d.mul(PI180, 'h'), PI6))),
+    d.mul(0.24, d.cos(d.mul(PI90, 'h'))),
+    d.mul(0.32, d.cos(d.add(d.mul(PI60, 'h'), PI30))),
+    d.mul(-0.2, d.cos(d.sub(d.mul(PI45, 'h'), PI35))),
+  );
+  const SH = d.add(1, d.mul(0.0015, d.max(0, 'c'), T));
+  const hm275 = d.sub('h', 275);
+  const rtAl = d.sub(1, d.div(
+    d.sin(d.mul(PI3, d.exp(d.mul(d.num(-0.0016, 4), hm275, hm275)))),
+    d.sqrt(d.add(1, d.pow(d.div(250, d.max(0.01, 'c')), 7))),
+  ));
+  const lm50 = d.sub('l', 50);
+  const SL = d.add(1, d.div(d.mul(0.015, d.pow(lm50, 2)), d.hypot(d.num(4.472136, 7), lm50)));
+
+  // Test the encoded input against its clip. Both sides agree inside the cube and the outside path reuses e0.
   const first = encoded(inSafe);
-  const { solution, barriers } = buildDeep1FaceMap(d, { e0: first, tgt, weights });
 
-  guard(first, inSafe, solution, barriers);
-  d.output('--gamut-out', d.keepAlpha(solution, rawIn, { space: tgt }));
+  // The source, once: L, ten times the primed a and b (a' = (1 + G) a), and (1 + G) / 2 in alpha.
+  // Round alpha to 0.01 so Firefox's 2-decimal registered-color alpha serialization matches p1.a on in-gamut inputs.
+  const gAl = d.round(d.sub(0.75, d.div(0.25, d.sqrt(d.add(1, d.pow(d.div(25, d.max(0.001, d.hypot('a', 'b'))), 7))))), 0.01);
+  const sg0Lab = lab(first, ['l', 'a', 'b'], gAl);
+  const primed = (L) => [L, d.add(d.mul(20, 'alpha', 'a'), 0.005), d.mul(10, 'b')];
+  const p1 = d.pin(lab(sg0Lab, primed('l'), 'alpha'), { name: 'p1', reason: 'c2k-src' });
+  const sg0 = lab(p1, empty, 'alpha');
+
+  // The primed point, and its mean with the source by the shorter hue: l carries a quarter of the source's hue.
+  const p2Of = (e, opaque = false) => (opaque
+    ? lab(d.mix('lab', e, sg0), [null, d.add(d.mul(d.sub(d.mul(40, 'alpha'), 20), 'a'), 0.005), d.mul(10, 'b')])
+    : lab(d.mix('lab', lab(e, ['l', 'a', 'b'], null), sg0), primed(null)));
+  const srcLch = d.rel(p1, 'lch', [d.mul(0.25, 'h'), 'c', 'h'], 1);
+  const c1p = lab(p1, on(2, d.mul(0.1, d.hypot('a', 'b'))), null);
+  const meanOf = (e, opaque = false) => d.mix('lch', p2Of(e, opaque), srcLch, { hue: 'shorter' });
+
+  // A Euclidean residual for DeltaE00. Write the chroma and hue terms as (C - R H, sqrt(1 - R²) H)
+  // so their squared norm already includes the rotation term.
+  const residual = (e, { negate = false, opaque = false } = {}) => {
+    const light = lab(d.mix('lab', lab(e, on(0, 'l')), lab(p1, ['l', 'l', null])), on(0, d.add(50, d.div(d.sub('l', 'a'), SL))), null);
+    const m = meanOf(e, opaque);
+    const sine = d.sin(d.mul(PI180, d.sub('h', d.mul(4, 'l'))));
+    const polar = d.rel(m, 'lch', [
+      d.add(50, d.div(d.mul(50, sine), SH)), d.mul(0.1, 'c'), 0,
+    ], rtAl);
+    const partial = d.mix('lab', polar, c1p);
+    const C = d.div(d.sub('a', d.mul(2, 'b')), d.add(1, d.mul(0.045, d.max(0, 'a'))));
+    const H = d.mul(0.04, d.sub('l', 50), d.sqrt(d.max(0, d.mul('b', d.sub('a', 'b')))));
+    const terms = lab(partial, [null, C, H], 'alpha');
+    const rotA = d.sub('a', d.mul(d.sub(1, 'alpha'), 'b'));
+    const rotB = d.mul('b', d.sqrt(d.mul('alpha', d.sub(2, 'alpha'))));
+    return lab(
+      d.mix('lab', terms, light),
+      negate ? [d.sub(100, 'l'), d.sub(d.mul(d.sub(1, 'alpha'), 'b'), 'a'), d.neg(rotB)] : ['l', rotA, rotB],
+      1,
+    );
+  };
+
+  if (project) {
+    const inLab = lab(p1, ['l', d.div(d.sub('a', 0.005), d.mul(20, d.max(0.5, 'alpha'))), d.mul(0.1, 'b')], 'alpha');
+    return project({ d, tgt, rawIn, input: inLab, clip: clipTgt, residual, sq, shared: [rtAl] });
+  }
+
+  // Keep every saved intermediate that does not read rtAl or sq behind the in-gamut shortcut.
+  const saved = [p1];
+  const pin = (expr, name, needsGuard = true, extra = {}) => {
+    const result = d.pin(expr, { name, reason: 'face-' + name, ...extra });
+    if (needsGuard) saved.push(result);
+    return result;
+  };
+
+  // Pick one face of the target RGB cube by weighted overflow and warm-start the two free channels
+  // with a 0-hop sparse bare-RGB polynomial seed (0 decode/sqrt in FD; 2-sqrt quadratic update via faceMoves).
+  const high = (x) => d.max(0, d.sub(x, 1));
+  const overflow = rgb(first, RGB.map((x, i) => {
+    const neg = d.pow(d.min(0, x), 2);
+    const lo = weights[i] === 1 ? neg : d.mul(weights[i], neg);
+    const pos = high(x);
+    const hi = weights[i + 3] === 1 ? pos : d.mul(weights[i + 3], pos);
+    return d.sub(hi, lo);
+  }));
+  const win = RGB.map(x => d.pos(d.sub(d.abs(x), d.max(...RGB.filter(y => y !== x).map(y => d.abs(y))))));
+  const mask = rgb(overflow, RGB.map((x, i) => d.mul(d.sign(x), win[i])));
+  const code = rgb(mask, RGB.map((x, i) => {
+    const others = RGB.filter((_, j) => j !== i).map((y) => d.abs(y));
+    return lift ? d.add(x, d.mul(lift, d.add(...others))) : x;
+  }), d.add(0.5, d.mul(0.25, d.sub(d.abs('b'), d.abs('r')))));
+  const twice = RGB.map((x) => bound(d.mul(2, x)));
+  const seed = pin(rgb(both(rgb(first, RGB.map((_, i) => sparseExcessSeedLane(d, coeff[i], i)), null), code), twice, 'alpha'), 'seed', true);
+  const { red, blue, fr, fb, columns } = axes(d);
+
+  // Single exact coupled CIEDE2000 Gauss-Newton pass directly in encoded RGB; faceMoves recovers (x + half)².
+  const hn = Array.isArray(h) ? h.at(-1) : h;
+  const sc = Array.isArray(scale) ? scale.at(-1) : scale;
+  const w = pin(residual(seed, { negate: true }), 'w0', false);
+  const [A, B] = columns(hn, (channels, i) => {
+    const p = rgb(seed, channels);
+    const r = residual(asFunction ? pin(p, 'p0' + i, true) : p, { opaque: true });
+    return pin(mix(w, r), 'j0' + i, false);
+  });
+  const { gram, rhs } = normalEquations(d, { lab, mix, on, pin, A, B, w, sq, scale: sc, residualScale: base, n: 0, coupled: true });
+  const rows = faceRows(d, { lab, rgb, mix, on, pin, gram, rhs, point: seed, red, blue, half, step: hn / 4, n: 0, inline: false, coupled: true });
+  const moves = faceMoves(d, { lab, mix, rgb, on, rows, h: hn, half, coupled: true, bias, centered: true });
+  const move = rgb(both(both(...moves), rgb(seed, empty, 'alpha')), [d.mul('r', fr), d.add(d.mul(red, 'r'), d.mul(blue, 'b')), d.mul('b', fb)], 'alpha');
+  const point = rgb(both(rgb(seed, RGB, null), move), twice, 1);
+
+  // Build both sides of the in-gamut equality from inSafe so WebKit matches inside the cube.
+  guard(first, inSafe, point, [...saved, rtAl, sq]);
+  d.output('--gamut-out', d.keepAlpha(point, rawIn, { space: tgt }));
   return d;
 }
 
-// ---- Part 3: cam16-fit (zero-GN 1-layer fused ReLU face map, 1 barrier, 0 CAM16-UCS/pow/log/sqrt/hypot) ----
+// ---- Part 3: cam16-fit (four CAM16-UCS evaluations outside the target) ----
 
-export function buildCam16FitDag({ weights = CAM16_FACE_MLP, asFunction = false } = {}) {
+const M16 = [
+  [0.401288, 0.650173, -0.051461],
+  [-0.250268, 1.204414, 0.045854],
+  [-0.002079, 0.048952, 0.953127],
+];
+const WP16 = [95.047, 100, 108.883];
+const yFromL16 = (l) => { const f = (l + 16) / 116; return 100 * (f ** 3 > 216 / 24389 ? f ** 3 : l / (24389 / 27)); };
+const LA16 = (200 / Math.PI) * yFromL16(50) / 100;
+const W16 = M16.map((r) => r[0] * WP16[0] + r[1] * WP16[1] + r[2] * WP16[2]);
+const D_AD = Math.min(1, Math.max(0, 1 - Math.exp((-LA16 - 42) / 92) / 3.6));
+const RGB_D = W16.map((w) => D_AD * (100 / w) + 1 - D_AD);
+const K4_16 = (1 / (5 * LA16 + 1)) ** 4;
+const FL16 = K4_16 * LA16 + 0.1 * (1 - K4_16) ** 2 * Math.cbrt(5 * LA16);
+const NC16 = yFromL16(50) / 100;
+const CZ16 = 0.69 * (1.48 + Math.sqrt(NC16));
+const NBB16 = 0.725 / NC16 ** 0.2;
+const RGB_AW = W16.map((w, i) => { const f = (FL16 * RGB_D[i] * w / 100) ** 0.42; return 400 * f / (f + 27.13); });
+const AWN16 = 2 * RGB_AW[0] + RGB_AW[1] + 0.05 * RGB_AW[2];
+const P1K16 = (50000 / 13) * NBB16;
+const K73_16 = (1.64 - 0.29 ** NC16) ** 0.73;
+const FL25_16 = Math.pow(FL16, 0.25);
+const M16_AD = M16.map((r, i) => r.map((v) => v * RGB_D[i] * FL16 * 100));
+
+// Sparse 28-term 0-hop bare-RGB excess warm-start for CAM16-UCS (zero decode in FD, 2-sqrt quadratic step).
+const CAM16_FACE_COEFF = [
+  [0, -0.2705, 0.1768, -0.5914, 0, 1.706, 0, 0, 0.2823, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [-0.08728, 0, 0.1844, 0, 0, 0.91, 0, 0.3008, 0, 1.209, 0, 0, -0.556, 0, 0, 0, 0, 0, 0.1522, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -0.2403, -2.053, 0],
+  [-0.3602, -0.4383, 0.2385, -0.3851, -3.297, 1.551, 0.7711, -0.5167, 0.6709, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.3261, 0.5609, -2.072, 0, -0.7071, 0, 0, 0, 0, 0, 0, 0, 0, -0.875, 0],
+];
+
+export function buildCam16FitDag({ coeff = CAM16_FACE_COEFF, half = 0.025, h = 0.007, damp = 0, asFunction = false } = {}) {
   const d = new Dag('cam16-fit');
+  d.sharePow = true; // a pow() of the channels, read three times, is written once
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'transparent', noneSafe: false, symbolic: true });
-  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true, space: 'xyz' });
+  const guarded = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true, space: 'xyz' });
+  // Keep the cone response on XYZ directly. Sharing a function local
+  // for both conversions shifts two Chrome finite differences.
+  const inSafe = asFunction ? d.mix('xyz-d65', d.rel(guarded, 'xyz-d65', ['x', 'y', 'z'], 1),
+    d.rel(rawIn, 'oklab', ['l', 'a', 'b'], 1), { pB: 0 }) : guarded;
   const tgt = addGmaTarget(d);
   const { encoded, guard } = rgbFace(d, tgt);
+  const XYZ = 'xyz-d65', RGB = ['r', 'g', 'b'], V = ['x', 'y', 'z'];
+  const xyz = (c, chs, al = 1) => d.rel(c, XYZ, chs, al);
+  const on = (lane, v) => [0, 1, 2].map((i) => (i === lane ? v : null));
+  const sq = d.add(d.mul('x', 'x'), d.mul('y', 'y'), d.mul('z', 'z'));
 
+  // CAM16-UCS as [J', a', b']. Each cone row is divided by its largest coefficient and the scale goes into
+  // the response's constant; the response leaves out its 400. Then lightness travels in alpha (a third of it, so a white
+  // three times over still fits), where it needs no floor, beside [the adapted sum, a, b].
+  const piv = M16_AD.map((r) => Math.max(...r));
+  const X3 = (400 * 3.05 / AWN16) ** CZ16; // J / 100 for an alpha of one
+  const cc = (0.0228 * FL25_16 * K73_16 * Math.sqrt(X3)) ** (1 / 0.9) * P1K16 * 0.25 / 9; // a and b are nine times their size, which the radius divides back out
+  const lightness = d.pow(d.div(d.max(1e-9, d.sub(d.add(d.mul(2, 'x'), 'y', d.mul(0.05, 'z')), d.num(0.305 / 400, 5))), 3.05), d.num(CZ16, 5));
+  const j = 250 / 170;
+  const ucs = (src, { negate = false } = {}) => {
+    const cones = d.mat3(src, M16_AD.map((r, i) => r.map((v) => (v === piv[i] ? 1 : v / piv[i]))), { space: XYZ, alpha: 'alpha', minSf: 5 });
+    const resp = xyz(cones, V.map((c, i) => d.div(c, d.add(d.abs(c),
+      d.mul(d.num(27.13 * piv[i] ** -0.42, 5), d.pow(d.abs(c), d.num(0.58, 2))), 1e-30))), 'alpha');
+    const opp = xyz(resp, [
+      d.add('x', 'y', d.mul(1.05, 'z'), d.num(0.305 / 400, 5)),
+      d.add(d.sub(d.mul(9, 'x'), d.mul(d.num(108 / 11, 7), 'y')), d.mul(d.num(9 / 11, 7), 'z')),
+      d.sub(d.add('x', 'y'), d.mul(2, 'z')),
+    ], lightness);
+    // Only the divisor needs the neutral-axis floor. Use the true
+    // radius in the eccentricity term so a neutral has zero radius.
+    const rad = d.hypot(1e-8, 'y', 'z');
+    const ecc = d.add(d.sub(d.mul(d.num(cc * Math.cos(2), 5), 'y'), d.mul(d.num(cc * Math.sin(2), 5), 'z')), d.mul(d.num(cc * 3.8, 5), d.hypot('y', 'z')));
+    // Scale all three axes by 64 * 0.0228 to preserve small differences in stored colors.
+    const M = d.log(d.add(1, d.mul(d.pow(d.max(1e-12, d.div(ecc, d.max(1e-9, 'x'))), d.num(0.9, 2)), d.sqrt('alpha'))));
+    // 1.7 J / (1 + 0.007 J) scaled by 364.8 / (250/170) stays in [0, 1] through J = 100.
+    const polar = xyz(opp, [d.div(d.mul(M, 64), rad), 'y', 'z'], d.div('alpha', d.add(d.num(j / X3, 5), d.mul(d.num(0.7 * j, 5), 'alpha'))));
+    return xyz(polar, negate
+      ? [d.mul(-364.8, 'alpha'), d.mul(-1, 'x', 'y'), d.mul(-1, 'x', 'z')]
+      : [d.mul(364.8, 'alpha'), d.mul('x', 'y'), d.mul('x', 'z')]);
+  };
+
+  const clip = c => d.clamp(0, c, 1);
+  const rgb = (c, channels, al = 1) => d.rel(c, tgt, channels, al);
+  const empty = [null, null, null];
+  // Test the encoded input against its clip. Both sides agree inside
+  // the cube and the outside path reuses the unclipped coordinates.
   const e0 = encoded(inSafe);
-  const { solution, barriers } = buildDeep1FaceMap(d, { e0, tgt, weights });
+  const target = d.pin(ucs(e0), { name: 'ut', reason: 'target-ucs' });
 
-  guard(e0, inSafe, solution, barriers);
+  // Encode the fixed channel as 1/4, 1/2 or 3/4 in alpha using weights [0.45, 0.45, 1, 0.5, 0.8, 0.2]
+  // directly in `code` (no extra `mask` hop). Adding signed mask before clipping holds it at 0 or 1.
+  const low = x => d.pow(d.min(0, x), 2), high = x => d.max(0, d.sub(x, 1));
+  const wLo = [0.45, 0.45, 1], wHi = [0.5, 0.8, 0.2];
+  const overflow = rgb(e0, RGB.map((x, i) => d.sub(d.mul(wHi[i], high(x)), wLo[i] === 1 ? low(x) : d.mul(wLo[i], low(x)))));
+  const win = RGB.map(x => d.pos(d.sub(d.abs(x), d.max(...RGB.filter(y => y !== x).map(y => d.abs(y))))));
+  const mask = rgb(overflow, RGB.map((x, i) => d.mul(d.sign(x), win[i])));
+  const code = rgb(mask, RGB, d.add(0.5, d.mul(0.25, d.sub(d.abs('b'), d.abs('r')))));
+
+  // Warm-start directly in encoded target RGB (0 decode/sqrt in FD); recover final step in (x + half)².
+  const twice = RGB.map(x => clip(d.mul(2, x)));
+  const seed = d.pin(rgb(d.mix(tgt, rgb(e0, RGB.map((_, i) => sparseExcessSeedLane(d, coeff[i], i)), null), code), twice, 'alpha'),
+    { name: 'seed', reason: 'face-start' });
+
+  // Two finite differences along the active face axes directly in encoded target RGB.
+  const { red, blue, fr: freeR, fb: freeB, columns } = axes(d);
+  const at = d.pin(ucs(seed, { negate: true }), { name: 'us', reason: 'negative-start-ucs' });
+  const diff = (c, name) => d.pin(d.mix(XYZ, c, at), { name, reason: 'face-difference' });
+  const D = diff(target, 'res');
+  const [A, B] = columns(h, (channels, i) => diff(ucs(rgb(seed, channels)), i ? 'db' : 'da'));
+
+  // The squared norms of A, B and their midpoint give A.B, and
+  // similarly for A.D and B.D. Dampen both diagonals by |D|².
+  const mix = (a, b) => d.mix(XYZ, a, b);
+  const norms = (...args) => args.map((c, i) => xyz(c, on(i, sq))).reduceRight((a, b) => mix(b, a));
+  const gram = d.pin(xyz(norms(A, B, mix(A, B)), ['x', 'y', d.sub(d.mul(2, 'z'), d.mul(0.5, d.add('x', 'y')))]),
+    { name: 'gram', reason: 'face-normal' });
+  const rhs = d.pin(xyz(norms(mix(A, D), mix(B, D), D), [
+    d.sub(d.mul(4, 'x'), 'z'), d.sub(d.mul(4, 'y'), 'z'), d.add(d.mul(d.num(damp * h * h, 5), 'z'), 1e-12),
+  ]), { name: 'rhs', reason: 'face-rhs' });
+  const rows = ['x', 'y'].map((c, i) => {
+    const pair = mix(xyz(gram, [null, c, 'z'], null), xyz(rhs, [c, null, null], clip('z')));
+    const denom = d.max(1e-12, d.add('y', 'alpha'));
+    const ab = xyz(pair, [d.div(d.mul(h / 2, d.sub('x', 'y')), denom), d.div(d.neg('z'), denom), null], null);
+    const ch = i ? 'b' : 'r';
+    const xPos = d.add(ch, d.mul(i ? blue : red, d.sub('g', ch)));
+    // Store (xPos + half) in row.z (full float32 in all 3 engines; avoids Firefox's 2-decimal alpha quantization).
+    const pos = xyz(rgb(seed, empty, d.add(0.5 * half, d.mul(0.5, xPos))), [null, null, d.mul(2, 'alpha')], null);
+    return d.pin(mix(ab, pos), { name: 'row' + i, allowMissingAlpha: true, reason: 'face-row' });
+  });
+
+  // Each row carries [a, b, pos = x + half] in xyz with none alpha. Solve for the partner move,
+  // constrain it to the cube, and recover this coordinate in (pos)² without re-reading seed.
+  const shift = (p, i) => {
+    const q = rows[1 - i];
+    const third = (c, v) => xyz(c, [null, null, v], null);
+    const qInline = xyz(q, ['x', 'y', null], d.mul(0.5, 'z'));
+    const full = xyz(mix(qInline, third(p, 'x')), [d.add('x', d.mul('y', 'z')), 'y', null], 'alpha');
+    const qx = d.sub(d.mul(2, 'alpha'), half);
+    const partnerU = d.div('x', d.max(1e-8, d.sub(1, d.mul('y', 'z'))));
+    const partner = xyz(mix(full, third(p, 'y')), empty, d.add(0.5, d.mul(0.25, d.sub(clip(d.add(partnerU, qx)), qx))));
+    const input = mix(p, partner);
+    const step = d.add('x', d.mul('y', d.sub(d.mul(4, 'alpha'), 2)));
+    const next = d.sqrt(d.max(0, d.add(d.mul('z', 'z'), d.mul(d.add(d.mul(2, 'z'), h), step))));
+    const delta = d.add(0.5, d.mul(0.25, next), d.mul(-0.25, 'z'));
+    return rgb(xyz(input, empty, delta), on(2 * i, d.sub(d.mul(4, 'alpha'), 2)), null);
+  };
+  const carried = d.mix(tgt, d.mix(tgt, ...rows.map(shift)), rgb(seed, empty, 'alpha'));
+  // Strip seed's alpha to `none` so Chrome's registered-color alpha quantization never disagrees with `moved`'s alpha.
+  const moved = rgb(carried, [d.mul('r', freeR), d.add(d.mul(red, 'r'), d.mul(blue, 'b')), d.mul('b', freeB)]);
+  const solution = rgb(d.mix(tgt, rgb(seed, RGB, null), moved), twice);
+  // Build both sides from the input. WebKit misses the equality if
+  // the right hand side clips a var() of the register under test.
+  guard(e0, inSafe, solution, [lightness, sq, seed]);
   d.output('--gamut-out', d.keepAlpha(solution, rawIn, { space: tgt, floor: asFunction ? 0.5 : 0.001 }));
   return d;
 }
@@ -455,35 +702,15 @@ function buildDeltaEFnThunks() {
   return { de2000: mk('2000'), ok: mk('ok'), de76: mk('76') };
 }
 
-// ---- Part 6: color-extract (Fast 8-bit sRGB + 8-bit alpha base; opt-in .gamut-color-extract-hdr for 18-bit RGBE + 19-bit alpha) ----
+// ---- Part 6: color-extract (RGBE shared-exponent + exact 8-bit sRGB, opaque byte shortcut) ----
 
 const ALPHA_P = 2 ** 19 - 1; // 524,287 (19 bits over [0, 1], worst rounding < 1e-6)
 
-// Base 8-bit sRGB + 8-bit alpha host packer (0 log/exp/pow, 0 RGBE, 0 19-bit alpha):
-//   --gamut--cx-s8: color(srgb r8 g8 b8 / 1) with integer 0..255 channels
-//   --gamut--cx-p2: color(xyz 0 a8 0 / 1) with integer 0..255 inverted alpha (0 = opaque => literal color(xyz 0 0 0))
 export function buildColorExtractDag() {
   const d = new Dag('color-extract');
-  d.exactFloats = true;
-  const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'red', noneSafe: false, symbolic: true });
-  const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
-
-  const s8Base = d.rel(inSafe, 'srgb', [
-    d.round(d.mul(d.clamp(0, 'r', 1), 255)),
-    d.round(d.mul(d.clamp(0, 'g', 1), 255)),
-    d.round(d.mul(d.clamp(0, 'b', 1), 255)),
-  ], 1);
-  const a8Base = d.rel(rawIn, 'xyz-d65', [0, d.round(d.mul(d.sub(1, 'alpha'), 255)), 0], 1);
-
-  d.output('--gamut--cx-s8', s8Base);
-  d.output('--gamut--cx-p2', a8Base);
-  return d;
-}
-
-// Opt-in .gamut-color-extract-hdr host packer: full 18-bit floating-point RGBE + 19-bit alpha + 8-bit sRGB shortcut.
-export function buildColorExtractHdrDag() {
-  const d = new Dag('color-extract-hdr');
   d.sharePow = true; // a pow() of the channels, read three times, is written once
+  // its readers want the engine's own floats: no value of it passes through a register (WebKit keeps a registered
+  // <color> as 32-bit floats: the WebKit guard registered put x y z 15,575 units of an 18-bit step off)
   d.exactFloats = true;
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'red', noneSafe: false, symbolic: true });
   const inSafe = d.guardNoneHue(rawIn, { preserveAlpha: true, preserveHdr: true });
@@ -498,8 +725,14 @@ export function buildColorExtractHdrDag() {
     d.round(d.div(d.mul(129200, d.add(d.mul(-851781, 'x'), d.mul(1648619, 'y'), d.mul(36519, 'z'))), 878810)),
     d.round(d.div(d.mul(129200, d.add(d.mul(705, 'x'), d.mul(-2585, 'y'), d.mul(13395, 'z'))), 12673)),
   ], 'alpha');
+  // Pin s8x into the already-registered --gamut--cx-s8 (exact small integers 0..255 + {0,1} alpha):
+  // Firefox evaluates sNode + s8x ONCE instead of 3 times across p1, p2, and notS8; 0 new @property.
   const s8x = d.pin(s8xRaw, { name: '--gamut--cx-s8', reason: 'cx-s8-cache' });
 
+  // Shared-exponent RGBE host packing: 2-hop floor-log2 packer (1 log(), 0 pow()!).
+  // Adding +1e-6 before round(down, ..., 1) prevents exact powers of 2 from undershooting by 1,
+  // while keeping >=17-bit mantissa accuracy across the full HDR range (deletes eHop2, eHop3, and pow(2, -y)).
+  // Pin eNode into --gamut--cx-e so Firefox computes it ONCE (not twice across p1 & p2); Chrome/WebKit skip it on 8-bit sRGB via if().
   const M = d.max(d.abs('x'), d.abs('y'), d.abs('z'));
   const eHop1 = d.rel(inSafe, 'xyz-d65', [
     d.clamp(1, d.add(d.roundDown(d.add(d.mul(d.log(d.max(M, 1e-30)), d.num(Math.LOG2E, 8)), 1e-6), 1), 64), 127),
@@ -520,12 +753,19 @@ export function buildColorExtractHdrDag() {
 
   const aQuant = d.round(d.mul(d.sub(1, 'alpha'), ALPHA_P));
   const s8Alpha = d.rel(rawIn, 'xyz-d65', [0, d.mod(aQuant, 1024), d.roundDown(d.div(aQuant, 1024), 1)], 1);
+  // Pack [isFloat*(E + signs), al0, al1] in --gamut--cx-p2 (zero extra @property):
+  // - opaque 8-bit sRGB has p2 === color(xyz 0 0 0) (literal match, 0 relative-color parse)
+  // - any opaque color (8-bit OR float) has p2 === color(from p2 xyz x 0 0 / 1) (skips all 19 alpha queries!)
+  // - any 8-bit color (opaque OR translucent) has p2 === color(from p2 xyz 0 y z / 1)
   const p2Expr = d.rel(
     d.mix('xyz-d65', d.rel(eNode, 'xyz-d65', ['x', null, null], null), d.mix('xyz-d65', d.rel(s8Alpha, 'xyz-d65', [null, 'y', 'z'], null), notS8, { pB: 0 }), { pB: 0 }),
     'xyz-d65',
     [d.mul('x', 'alpha'), 'y', 'z'],
     1,
   );
+  // Expose pure float p1/p2 subtrees for @supports if so Chrome/WebKit skip notS8/s8x mixing on float inputs,
+  // and store exact 0..255 integers directly in color(srgb) on @supports if (+256 on r when translucent)
+  // so 8-bit inputs skip srgb->xyz, float32 1/255 rounding, and --gamut--cx-p2 on opaque colors.
   const p1Float = d.rel(fltMix, 'xyz-d65', ['x', 'y', 'z'].map((c) => d.min(262143, d.round(d.mul(d.abs(c), fltScale)))), 1);
   const p2Float = d.mix('xyz-d65', d.rel(eNode, 'xyz-d65', ['x', null, null], 1), d.rel(s8Alpha, 'xyz-d65', [null, 'y', 'z'], 1), { pB: 0 });
   const p2Byte = s8Alpha;
@@ -544,74 +784,46 @@ export function buildColorExtractHdrDag() {
   return d;
 }
 
-// Emit base 8-bit sRGB + 8-bit alpha readback AND opt-in .gamut-color-extract-hdr 18-bit RGBE + 19-bit alpha readback
-// + 13 derived CSS Color 4 spaces.
+// Emit the conditional class readback + 13 derived spaces for .gamut-color-extract
 function buildColorExtractReadbackRules() {
   const S8 = ['r', 'g', 'b'];
   const XYZ = ['x', 'y', 'z'];
   const mul = (M, v) => M.map((r) => r.flatMap((m, i) => (m === 0 ? [] : [m === 1 ? v[i] : `${m} * ${v[i]}`])).join(' + ').replace(/\+ -/g, '- '));
 
+  // RGBE reserves exponent zero (p2.x == 0) for byte inputs and y == z == 0 for opaque inputs:
+  // - opaque 8-bit hits literal color(xyz 0 0 0) in @supports if (0 relative-color parses)
+  // - opaque float hits color(from p2 xyz x 0 0 / 1) (skips all 19 alpha queries in all 3 engines!)
+  // - translucent 8-bit hits color(from p2 xyz 0 y z / 1) in Firefox (skips all 40 float queries!)
   const opaque = 'style(--gamut--cx-p2: color(xyz 0 0 0))';
   const isByte = 'style(--gamut--cx-p2: color(from var(--gamut--cx-p2) xyz 0 y z / 1))';
   const alphaOpaque = 'style(--gamut--cx-p2: color(from var(--gamut--cx-p2) xyz x 0 0 / 1))';
   const isFloat = 'style(--gamut--cx-is8: 0)';
   const isOpaqueByte = 'style(--gamut--cx-is8: 1)';
-
-  const bitCond = (src, kw, j, isTop, { keepTopMod = false } = {}) => {
+  const containerRules = [];
+  const readNoIfLow = [], readNoIfHi = [], readIf = [];
+  // Subtract u - 1 so the first integer with this bit set yields opaque alpha.
+  // For the top bit (j === count - 1), the packed integer is < 2*u so `mod(kw, 2*u)` is redundant
+  // (except r on --gamut--cx-s8, which carries +256 when translucent so bit 7 keeps mod(r, 256)).
+  const bitCond = (src, kw, j, isTop) => {
     const u = 2 ** j;
-    const needMod = !(isTop && !keepTopMod);
+    const needMod = !(isTop && !(src === '--gamut--cx-s8' && kw === 'r'));
     const bit = !j ? `mod(${kw}, 2)` : (needMod ? `calc(mod(${kw}, ${u * 2}) - ${u - 1})` : `calc(${kw} - ${u - 1})`);
     const qSrc = src === '--gamut--cx-p1' ? '--gamut--cx-q1' : (src === '--gamut--cx-s8' ? '--gamut--cx-q8' : '--gamut--cx-q2');
     return `style(${src}:color(from var(${qSrc}) / ${bit}))`;
   };
-
-  // ---- A. Base 8-bit sRGB + 8-bit alpha readback (32 flat bit queries, 33 @container total) ----
-  const baseContainers = [];
-  const baseNoIfDecls = [];
-  const baseIfDecls = [];
-  for (let ci = 0; ci < 3; ci++) {
-    const c = XYZ[ci], s = S8[ci];
-    const varTerms = [], ifTerms = [];
-    for (let j = 0; j < 8; j++) {
-      const name = `--gamut--cx-b8${s}${j}`;
-      const val = String(2 ** j);
-      const cond = bitCond('--gamut--cx-s8', s, j, j === 7, { keepTopMod: false });
-      baseContainers.push(`@container ${cond} { ${name}: ${val}; }`);
-      varTerms.push(`var(${name},0)`);
-      ifTerms.push(`if(${cond}: ${val}; else: 0)`);
-    }
-    baseNoIfDecls.push(`--gamut--cx-p1${c}: calc(${varTerms.join(' + ')});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
-    baseIfDecls.push(`--gamut--cx-p1${c}: calc(${ifTerms.join(' + ')});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
-  }
-  const baseAlphaVarTerms = [], baseAlphaIfTerms = [];
-  for (let j = 0; j < 8; j++) {
-    const name = `--gamut--cx-ba${j}`;
-    const val = String(2 ** j);
-    const cond = bitCond('--gamut--cx-p2', 'y', j, j === 7, { keepTopMod: false });
-    baseContainers.push(`@container (not ${opaque}) and ${cond} { ${name}: ${val}; }`);
-    baseAlphaVarTerms.push(`var(${name},0)`);
-    baseAlphaIfTerms.push(`if(${cond}: ${val}; else: 0)`);
-  }
-  baseNoIfDecls.push('--gamut-alpha: 1;');
-  const baseAlphaNoIfDecl = `--gamut-alpha: calc(1 - (${baseAlphaVarTerms.join(' + ')}) / 255);`;
-  baseIfDecls.push(`--gamut-alpha: if(${opaque}: 1; else: calc(1 - (${baseAlphaIfTerms.join(' + ')}) / 255));`);
-
-  // ---- B. Opt-in .gamut-color-extract-hdr 18-bit RGBE + 19-bit alpha readback ----
-  const hdrContainers = [];
-  const hdrNoIfLow = [], hdrNoIfHi = [], hdrIf = [];
-  const hdrBitsRange = (prefix, src, kw, count, { gate = null, emitContainers = true, keepTopMod = false } = {}) => {
+  const bitsRange = (prefix, src, kw, count, { gate = null, emitContainers = true } = {}) => {
     const varTerms = [], ifTerms = [];
     for (let j = 0; j < count; j++) {
       const name = `--gamut--cx-b${prefix}${j}`;
       const val = String(2 ** j);
-      const cond = bitCond(src, kw, j, j === count - 1, { keepTopMod });
+      const cond = bitCond(src, kw, j, j === count - 1);
       if (emitContainers) {
         if (prefix[0] === '1' && j < 8) {
-          hdrContainers.push(`@container ${cond} { ${name}: ${val}; }`);
+          containerRules.push(`@container ${cond} { ${name}: ${val}; }`);
         } else if (gate) {
-          hdrContainers.push(`@container (not ${opaque}) and ${gate} and ${cond} { ${name}: ${val}; }`);
+          containerRules.push(`@container (not ${opaque}) and ${gate} and ${cond} { ${name}: ${val}; }`);
         } else {
-          hdrContainers.push(`@container (not ${opaque}) and (not ${isByte}) and ${cond} { ${name}: ${val}; }`);
+          containerRules.push(`@container (not ${opaque}) and (not ${isByte}) and ${cond} { ${name}: ${val}; }`);
         }
       }
       varTerms.push(`var(${name},0)`);
@@ -621,28 +833,30 @@ function buildColorExtractReadbackRules() {
       varSum: varTerms.join(' + '),
       varLow: varTerms.slice(0, 8).join(' + '),
       ifSum: ifTerms.join(' + '),
+      low: ifTerms.slice(0, 8).join(' + '),
+      high: ifTerms.slice(8).join(' + '),
     };
   };
 
   for (let ci = 0; ci < 3; ci++) {
     const c = XYZ[ci], s = S8[ci];
-    const bits = hdrBitsRange(`1${c}`, '--gamut--cx-p1', c, 18);
-    const s8Bits = hdrBitsRange(`8${s}`, '--gamut--cx-s8', s, 8, { emitContainers: false, keepTopMod: s === 'r' });
-    hdrNoIfLow.push(`--gamut--cx-p1${c}: calc(${bits.varLow});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
-    hdrNoIfHi.push(`--gamut--cx-p1${c}: calc(${bits.varSum});`);
-    hdrIf.push(`--gamut--cx-p1${c}: if(${isFloat}: calc(${bits.ifSum}); else: calc(${s8Bits.ifSum}));`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
+    const bits = bitsRange(`1${c}`, '--gamut--cx-p1', c, 18);
+    const s8Bits = bitsRange(`8${s}`, '--gamut--cx-s8', s, 8, { emitContainers: false });
+    readNoIfLow.push(`--gamut--cx-p1${c}: calc(${bits.varLow});`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
+    readNoIfHi.push(`--gamut--cx-p1${c}: calc(${bits.varSum});`);
+    readIf.push(`--gamut--cx-p1${c}: if(${isFloat}: calc(${bits.ifSum}); else: calc(${s8Bits.ifSum}));`, `--gamut--cx-r${c}: var(--gamut--cx-p1${c});`);
   }
-  const eBits = hdrBitsRange('2e', '--gamut--cx-p2', 'x', 10);
-  const al0Bits = hdrBitsRange('a0', '--gamut--cx-p2', 'y', 10, { gate: `(not ${alphaOpaque})` });
-  const al1Bits = hdrBitsRange('a1', '--gamut--cx-p2', 'z', 9, { gate: `(not ${alphaOpaque})` });
-  hdrNoIfLow.push(
+  const eBits = bitsRange('2e', '--gamut--cx-p2', 'x', 10);
+  const al0Bits = bitsRange('a0', '--gamut--cx-p2', 'y', 10, { gate: `(not ${alphaOpaque})` });
+  const al1Bits = bitsRange('a1', '--gamut--cx-p2', 'z', 9, { gate: `(not ${alphaOpaque})` });
+  readNoIfLow.push(
     '--gamut--cx-re: var(--gamut--cx-p2e);',
     '--gamut--cx-p2e: 0;',
     '--gamut-alpha: 1;',
   );
-  hdrNoIfHi.push(`--gamut--cx-p2e: calc(${eBits.varSum});`);
-  const hdrAlphaNoIfDecl = `--gamut-alpha: calc(1 - (${al0Bits.varSum} + 1024 * (${al1Bits.varSum})) / ${ALPHA_P});`;
-  hdrIf.push(
+  readNoIfHi.push(`--gamut--cx-p2e: calc(${eBits.varSum});`);
+  const alphaNoIfDecl = `--gamut-alpha: calc(1 - (${al0Bits.varSum} + 1024 * (${al1Bits.varSum})) / ${ALPHA_P});`;
+  readIf.push(
     '--gamut--cx-re: var(--gamut--cx-p2e);',
     `--gamut--cx-p2e: if(${isFloat}: calc(${eBits.ifSum}); else: 0);`,
     `--gamut-alpha: if(${isOpaqueByte}: 1; ${alphaOpaque}: 1; else: calc(1 - (${al0Bits.ifSum} + 1024 * (${al1Bits.ifSum})) / ${ALPHA_P}));`,
@@ -676,6 +890,9 @@ function buildColorExtractReadbackRules() {
     `mod(round(down, ${reInh} / 256, 1), 2)`,
     `round(down, ${reInh} / 512, 1)`,
   ];
+  // Split byte-path vs float-path declarations so 8-bit sRGB inputs skip Ex, pow(2, Ex - 81), sg*, u*, and xf*
+  // in all 3 engines, delete redundant alias vars (x0x/y/z, x8*, xf*), and keep Ex/scl/u/i8 scoped only
+  // to srgb/hsl/hwb space blocks (Chrome/WebKit evaluate base XYZ on host and inherit; Firefox only on child).
   const byteOutDecls = XYZ.map((c, i) => `--gamut-${c}: calc(${xyz8Raw[i]});`);
   const floatNoIfDecls = [
     `--gamut--cx-Ex: mod(${reLocal}, 128);`,
@@ -738,15 +955,14 @@ function buildColorExtractReadbackRules() {
   const hueOnly = `mod(60 * var(--gamut--cx-h6,0) * ${hasD}, 360)`;
   const hslH = `mod(${hasD} * (60 * var(--gamut--cx-h6,0) + 180 * ${turn}), 360)`;
 
-  // Base 13 spaces: srgb, srgb-linear, hsl, hwb run directly off decoded 8-bit sRGB (0 pow() / 0 Ex / 0 scl!)
   const spaceBlocks = [
     `${subSel(['oklab', 'oklch'])} { ${['l', 'm', 's'].map((c, i) => `--gamut--cx-${c}l: calc(${lmsRaw[i]});`).join(' ')} ${['l', 'm', 's'].map((c, i) => `--gamut--cx-${c}c: calc(${expPow(lmsLin[i], '1 / 3')});`).join(' ')} ${['l', 'a', 'b'].map((c, i) => `--gamut-oklab-${c}: calc(${okRaw[i]});`).join(' ')} }`,
     `${subSel(['a98-rgb'])} { ${S8.map((c, i) => `--gamut--cx-a9${c}: calc(${a98Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-a98-rgb-${c}: calc(${expPow(a98Lin[i], '256 / 563')});`).join(' ')} }`,
     `${subSel(['rec2020'])} { ${S8.map((c, i) => `--gamut--cx-r2${c}: calc(${r20Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-rec2020-${c}: calc(${expPow(r20Lin[i], '5 / 12')});`).join(' ')} }`,
-    `${subSel(['srgb-linear'])} { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }`,
-    `${subSel(['srgb', 'hsl', 'hwb'])} { ${S8.map((c, i) => `--gamut-srgb-${c}: calc(var(--gamut--cx-r${XYZ[i]},0) / 255);`).join(' ')} }`,
+    `${subSel(['srgb', 'srgb-linear', 'hsl', 'hwb'])} { ${srgbFloatDecls.join(' ')} ${S8.map((c, i) => `--gamut--cx-ul${c}: calc(${uLinRaw[i]});`).join(' ')} ${S8.map((c) => `--gamut--cx-sl${c}: calc(var(--gamut--cx-ul${c},0) * var(--gamut--cx-scl,0));`).join(' ')} ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }`,
+    `${subSel(['srgb', 'hsl', 'hwb'])} { ${S8.map((c, i) => `--gamut-srgb-${c}: calc(${gamExp(SL[i])} + ${is8} * var(--gamut--cx-r${XYZ[i]},0) / 255);`).join(' ')} }`,
     `${subSel(['display-p3'])} { ${S8.map((c, i) => `--gamut--cx-p3${c}: calc(${p3Raw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-display-p3-${c}: calc(${gamExp(p3Lin[i])});`).join(' ')} }`,
-    `${subSel(['hsl', 'hwb'])} { --gamut--cx-mx: calc(max(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-mn: calc(min(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-dr: max(0, sign(max(var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) - var(--gamut--cx-rx,0))); --gamut--cx-db: max(0, sign(var(--gamut--cx-rz,0) - max(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0)))); --gamut--cx-h6: calc(${h6}); }`,
+    `${subSel(['hsl', 'hwb'])} { --gamut--cx-lmx: calc(max(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-lmn: calc(min(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-mx: calc(${gamExp('var(--gamut--cx-lmx,0)')} + ${is8} * max(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-mn: calc(${gamExp('var(--gamut--cx-lmn,0)')} + ${is8} * min(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-dr: max(0, sign(max(${lin[1]}, ${lin[2]}) - ${lin[0]})); --gamut--cx-db: max(0, sign(${lin[2]} - max(${lin[0]}, ${lin[1]}))); --gamut--cx-h6: calc(${h6}); }`,
     `${subSel(['xyz-d50', 'prophoto-rgb', 'lab', 'lch'])} { ${XYZ.map((c, i) => `--gamut-xyz-d50-${c}: calc(${d50Raw[i]});`).join(' ')} }`,
     `${subSel(['prophoto-rgb'])} { ${S8.map((c, i) => `--gamut--cx-pr${c}: calc(${proRaw[i]});`).join(' ')} ${S8.map((c, i) => `--gamut-prophoto-rgb-${c}: calc(${gamPro(proLin[i])});`).join(' ')} }`,
     `${subSel(['lab', 'lch'])} { ${XYZ.map((c, i) => `--gamut--cx-f${c}: calc(${fRaw[i]});`).join(' ')} --gamut-lab-l: calc(116 * ${f[1]} - 16); --gamut-lab-a: calc(500 * (${f[0]} - ${f[1]})); --gamut-lab-b: calc(200 * (${f[1]} - ${f[2]})); }`,
@@ -756,25 +972,12 @@ function buildColorExtractReadbackRules() {
     `${subSel(['hwb'])} { --gamut-hwb-h: ${hueOnly}; --gamut-hwb-w: calc(100 * ${mn}); --gamut-hwb-b: calc(100 * (1 - ${mx})); }`,
   ];
 
-  // Opt-in HDR overrides for float-capable srgb / srgb-linear / hsl / hwb (higher specificity via .gamut-color-extract-hdr)
-  const hdrSpaceBlocks = [
-    `${subSel(['srgb', 'srgb-linear', 'hsl', 'hwb'])} { ${srgbFloatDecls.join(' ')} ${S8.map((c, i) => `--gamut--cx-ul${c}: calc(${uLinRaw[i]});`).join(' ')} ${S8.map((c) => `--gamut--cx-sl${c}: calc(var(--gamut--cx-ul${c},0) * var(--gamut--cx-scl,0));`).join(' ')} ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }`,
-    `${subSel(['srgb', 'hsl', 'hwb'])} { ${S8.map((c, i) => `--gamut-srgb-${c}: calc(${gamExp(SL[i])} + ${is8} * var(--gamut--cx-r${XYZ[i]},0) / 255);`).join(' ')} }`,
-    `${subSel(['hsl', 'hwb'])} { --gamut--cx-lmx: calc(max(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-lmn: calc(min(${UL[0]}, ${UL[1]}, ${UL[2]}) * var(--gamut--cx-scl,0)); --gamut--cx-mx: calc(${gamExp('var(--gamut--cx-lmx,0)')} + ${is8} * max(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-mn: calc(${gamExp('var(--gamut--cx-lmn,0)')} + ${is8} * min(var(--gamut--cx-rx,0), var(--gamut--cx-ry,0), var(--gamut--cx-rz,0)) / 255); --gamut--cx-dr: max(0, sign(max(${lin[1]}, ${lin[2]}) - ${lin[0]})); --gamut--cx-db: max(0, sign(${lin[2]} - max(${lin[0]}, ${lin[1]}))); }`,
-  ];
-
-  const hostProbe = [
-    `.gamut-color-extract { --gamut--cx-q2: ${readbackSource('var(--gamut--cx-p2)', 'xyz')}; --gamut--cx-q8: ${readbackSource('var(--gamut--cx-s8)', 'srgb')}; }`,
-    `.gamut-color-extract.gamut-color-extract-hdr { --gamut--cx-q1: ${readbackSource('var(--gamut--cx-p1)', 'xyz')}; }`,
-  ].join('\n');
+  const hostProbe = `.gamut-color-extract { --gamut--cx-q1: ${readbackSource('var(--gamut--cx-p1)', 'xyz')}; --gamut--cx-q2: ${readbackSource('var(--gamut--cx-p2)', 'xyz')}; --gamut--cx-q8: ${readbackSource('var(--gamut--cx-s8)', 'srgb')}; }`;
   const sharedRule = `:is(.gamut-color-extract, .gamut-color-extract-read) {\n  ${spaceBlocks.join('\n  ')}\n}`;
-  const hdrSharedRule = `:is(.gamut-color-extract, .gamut-color-extract-read).gamut-color-extract-hdr {\n  ${hdrSpaceBlocks.join('\n  ')}\n}`;
+  const ifBlock = `${IF_SUPPORTS} {\n  .gamut-color-extract { ${[...readIf, ...l8Decls, ...ifPartsDecls].join(' ')} }\n  :is(.gamut-color-extract, .gamut-color-extract-read):is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: if(${isFloat}: var(--gamut--cx-sl${c},0); else: var(--gamut--cx-e8${c},0));`).join(' ')} }\n}`;
+  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${readNoIfLow.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) and (not ${alphaOpaque}) { ${alphaNoIfDecl} }\n    @container (not ${opaque}) and (not ${isByte}) { ${readNoIfHi.join(' ')} ${floatNoIfDecls.join(' ')} }\n    ${containerRules.join('\n    ')}\n  }\n  .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  @container (not ${opaque}) and (not ${isByte}) {\n    .gamut-color-extract-read:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }\n  }\n}`;
 
-  const ifBlock = `${IF_SUPPORTS} {\n  .gamut-color-extract { ${[...baseIfDecls, ...l8Decls, ...byteOutDecls].join(' ')} }\n  .gamut-color-extract.gamut-color-extract-hdr { ${[...hdrIf, ...ifPartsDecls].join(' ')} }\n  :is(.gamut-color-extract, .gamut-color-extract-read).gamut-color-extract-hdr:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: if(${isFloat}: var(--gamut--cx-sl${c},0); else: var(--gamut--cx-e8${c},0));`).join(' ')} }\n}`;
-
-  const noIfBlock = `${NOT_IF_SUPPORTS} {\n  .gamut-color-extract-read {\n    ${baseNoIfDecls.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) { ${baseAlphaNoIfDecl} }\n    ${baseContainers.join('\n    ')}\n  }\n  .gamut-color-extract-read.gamut-color-extract-hdr {\n    ${hdrNoIfLow.join(' ')} ${l8Decls.join(' ')} ${byteOutDecls.join(' ')}\n    @container (not ${opaque}) and (not ${alphaOpaque}) { ${hdrAlphaNoIfDecl} }\n    @container (not ${opaque}) and (not ${isByte}) { ${hdrNoIfHi.join(' ')} ${floatNoIfDecls.join(' ')} }\n    ${hdrContainers.join('\n    ')}\n  }\n  .gamut-color-extract-read.gamut-color-extract-hdr:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-e8${c},0);`).join(' ')} }\n  @container (not ${opaque}) and (not ${isByte}) {\n    .gamut-color-extract-read.gamut-color-extract-hdr:is(.gamut-extract-srgb-linear, .gamut-extract-hsl, .gamut-extract-hwb) { ${S8.map((c) => `--gamut-srgb-linear-${c}: var(--gamut--cx-sl${c},0);`).join(' ')} }\n  }\n}`;
-
-  return [hostProbe, sharedRule, hdrSharedRule, ifBlock, noIfBlock];
+  return [hostProbe, sharedRule, ifBlock, noIfBlock];
 }
 
 // ---- Exact Export Contract ----
@@ -807,9 +1010,9 @@ export function buildAnalysisDags() {
   // 2. ciede2000-fit
   map.set('ciede2000-fit', {
     dag: buildCiede2000FitDag(ANALYSIS_VARIANTS['ciede2000-fit']),
-    fnDag: buildCiede2000FitDag(ANALYSIS_VARIANTS['ciede2000-fit']),
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: ANALYSIS_VARIANTS['ciede2000-fit']?.maxBarriers ?? 3 },
-    fnScheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: ANALYSIS_VARIANTS['ciede2000-fit']?.fnMaxBarriers ?? 3 },
+    fnDag: buildCiede2000FitDag({ ...ANALYSIS_VARIANTS['ciede2000-fit'], asFunction: true }),
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: ANALYSIS_VARIANTS['ciede2000-fit']?.maxBarriers ?? 20 },
+    fnScheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: ANALYSIS_VARIANTS['ciede2000-fit']?.fnMaxBarriers ?? 24 },
     clsOpts: {
       selector: '.gamut-ciede2000-fit',
       prefix: '--gamut--c2-',
@@ -827,9 +1030,10 @@ export function buildAnalysisDags() {
   // 3. cam16-fit
   map.set('cam16-fit', {
     dag: buildCam16FitDag(ANALYSIS_VARIANTS['cam16-fit']),
+    // The function engines keep alpha precision through the mix. Share
+    // the standard half-range expression with the other functions there.
     fnDag: buildCam16FitDag({ ...ANALYSIS_VARIANTS['cam16-fit'], asFunction: true }),
-    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 4 },
-    fnScheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 4 },
+    scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 19 },
     clsOpts: {
       selector: '.gamut-cam16-fit',
       prefix: '--gamut--uc-',
@@ -882,10 +1086,9 @@ export function buildAnalysisDags() {
     },
   });
 
-  // 5. color-extract (no @function in registry.mjs; base 8-bit sRGB + opt-in .gamut-color-extract-hdr)
+  // 5. color-extract (no @function in registry.mjs)
   map.set('color-extract', {
     dag: buildColorExtractDag(),
-    hdrDag: buildColorExtractHdrDag(),
     scheduleOpts: { strictIntervals: true, strictSymbolic: false, maxBarriers: 0 },
     clsOpts: {
       selector: '.gamut-color-extract',
@@ -1006,12 +1209,17 @@ const hueInput = part => GMA_PARTS.has(part) ? '--gamut--fixed-xyz'
 function analysisHueRule() {
   const selectors = names => [...names].map(p => '.gamut-' + p).join(', ');
   const src = 'var(--gamut-in)';
+  // In Chrome and WebKit CAM16 reads XYZ directly, where missing red survives as missing X.
+  // A zero-weight OKLab mix fills only missing channels; WebKit Q3 grey repair uses its own
+  // `--gamut--cx-res` / `--gamut--fixed-extract` on `.gamut-color-extract` (disjoint output) so FL4 stays clean.
   const fillXYZ = color => `color-mix(in xyz, color(from ${color} xyz x y z / 1), oklab(from ${src} l a b / 1) 0%)`;
   const greyHop = `color-mix(in oklab, oklch(from ${src} l c calc(h) / sign(c - .000001)), lch(from ${src} l c calc(h) / calc(1 / max(1073741824, l))))`;
   const linGrey = `color(from color-mix(in srgb-linear, color(from ${greyHop} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear calc(r + 0) calc(g + 0) calc(b + 0) / calc(2 * alpha - 1))`;
   const isGrey = 'style(--gamut--res: color(srgb-linear 0 0 0))';
   const isGreyCx = 'style(--gamut--cx-res: color(srgb-linear 0 0 0))';
-  return `${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT} {
+  const gmaNoCam = [...GMA_PARTS].filter((p) => p !== 'cam16-fit');
+  return `${IF_SUPPORTS} { .gamut-cam16-fit { --gamut--fixed-xyz: ${fillXYZ(src)}; } }
+  ${IF_SUPPORTS} and ${APPLE_SYSTEM_FONT} {
     ${selectors([...GMA_PARTS, 'paint-unmix'])} {
       --gamut--res: ${hueFlag(SEED)};
     }
@@ -1019,8 +1227,11 @@ function analysisHueRule() {
       --gamut--cx-res: ${hueFlag(SEED)};
       --gamut--fixed-extract: if(${isGreyCx}: ${linGrey}; else: ${src});
     }
-    ${selectors(GMA_PARTS)} {
+    ${selectors(gmaNoCam)} {
       --gamut--fixed-xyz: if(${isGrey}: ${fillXYZ(greyHop)}; else: ${src});
+    }
+    .gamut-cam16-fit {
+      --gamut--fixed-xyz: if(${isGrey}: ${fillXYZ(greyHop)}; else: ${fillXYZ(src)});
     }
     .gamut-paint-unmix {
       --gamut--fixed-linear: if(${isGrey}: ${linGrey}; else: ${src});
@@ -1042,10 +1253,11 @@ function compactCss(css) {
     .trim();
 }
 
-// Emit opt-in .gamut-color-extract.gamut-color-extract-hdr host packing rules (no-if full RGBE + if() 8-bit fast-path).
-// Preserves shared DAG locals emitted on `.gamut-color-extract.gamut-color-extract-hdr` (e.g. s8Flag, fltMix, fltScale, s8Alpha).
-function emitColorExtractHdrHostRules(hdrCss) {
-  const grab = (name) => hdrCss.match(new RegExp(`(${escapeRe(name)}:\\s*)([^;]+)(;)`));
+// Bypass RGBE float packer on exact 8-bit sRGB inputs in Chrome/WebKit.
+// Keep --gamut--cx-s8 directly in srgb (0..255) on the fast path so byte inputs skip
+// srgb->xyz, --gamut--cx-e, --gamut--cx-p1, --gamut--cx-p2, and --gamut--cx-p2e completely.
+function patchColorExtractFastIf(css) {
+  const grab = (name) => css.match(new RegExp(`(${escapeRe(name)}:\\s*)([^;]+)(;)`));
   const me = grab('--gamut--cx-e');
   const ms8 = grab('--gamut--cx-s8');
   const ms8d = grab('--gamut--cx-s8d');
@@ -1054,8 +1266,8 @@ function emitColorExtractHdrHostRules(hdrCss) {
   const m1f = grab('--gamut--cx-p1f');
   const m2f = grab('--gamut--cx-p2f');
   const m2b = grab('--gamut--cx-p2b');
-  if (!m1 || !m2 || !ms8 || !ms8d || !m1f || !m2f || !m2b) return '';
-  let out = hdrCss
+  if (!m1 || !m2 || !ms8 || !ms8d || !m1f || !m2f || !m2b) return css;
+  let out = css
     .replace(m1[0], '')
     .replace(m2[0], '')
     .replace(ms8[0], '')
@@ -1085,7 +1297,7 @@ function emitColorExtractHdrHostRules(hdrCss) {
     `--gamut--cx-p1: if(style(--gamut--cx-is8: 0): ${p1fVal}; else: initial);`,
     `--gamut--cx-p2: if(style(--gamut--cx-is8: 1): initial; style(--gamut--cx-is8: 2): ${p2bVal}; else: ${p2fVal});`,
   ].join('\n    ');
-  return `${out}\n${NOT_IF_SUPPORTS} {\n  .gamut-color-extract.gamut-color-extract-hdr { ${noIfDecls} }\n}\n${IF_SUPPORTS} {\n  .gamut-color-extract.gamut-color-extract-hdr {\n    ${ifDecls}\n  }\n}`;
+  return `${out}\n${NOT_IF_SUPPORTS} {\n  .gamut-color-extract { ${noIfDecls} }\n}\n${IF_SUPPORTS} {\n  .gamut-color-extract {\n    ${ifDecls}\n  }\n}`;
 }
 
 export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
@@ -1108,16 +1320,7 @@ export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {
     if (part === 'delta-e') {
       partCss = flattenDeltaEIfSelect(partCss);
     } else if (part === 'color-extract') {
-      const hdrSched = scheduleDag(entry.hdrDag, scheduleOpts);
-      const hdrCls = lowerClass(entry.hdrDag, hdrSched, {
-        selector: '.gamut-color-extract.gamut-color-extract-hdr',
-        prefix: '--gamut--cx-',
-        publicRegisters: [],
-        extraRegisters: clsOpts.extraRegisters,
-        extraRules: [],
-        sharedHue: hueInput(part),
-      });
-      partCss = `${partCss}\n${emitColorExtractHdrHostRules(hdrCls.css)}`;
+      partCss = patchColorExtractFastIf(partCss);
     }
     classChunksByPart.set(part, partCss);
 

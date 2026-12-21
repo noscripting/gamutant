@@ -19,8 +19,6 @@ import { exactMinDe2000 } from './ciede2000-collapse.mjs';
 import { extendChain, clippedResponse, linearValue } from './linear-chain.mjs';
 
 const PAINT_DATA = JSON.parse(readFileSync(new URL('../paint.json', import.meta.url), 'utf8'));
-const CAM16_FACE_MLP = JSON.parse(readFileSync(new URL('../cam16-face.json', import.meta.url), 'utf8'));
-const C2K_FACE_MLP = JSON.parse(readFileSync(new URL('../c2k-face.json', import.meta.url), 'utf8'));
 
 let ColorCls;
 try { const C0 = createRequire(import.meta.url)('colorjs.io'); ColorCls = C0.default ?? C0; } catch { ColorCls = null; }
@@ -700,7 +698,7 @@ export function fixedEndpoints({from,to,target}) {
   // its refusals for missing, malformed and unbounded components.
   const variable=/^var\(\s*--[\w-]+\s*\)$/;
   if (variable.test(to)) return {0:fixedEndpoint(from,target)};
-  if (variable.test(from)) return {4:fixedEndpoint(to,target)};
+  if (variable.test(from)) return {8:fixedEndpoint(to,target)};
 }
 
 function fixedEndpoint(input,target) {
@@ -720,8 +718,8 @@ function staticFitGradient(fromStr, toStr, hue, target) {
   if (a.none[2] && !b.none[2]) { a.coords[2] = b.coords[2]; a.none[2] = false; }
   if (b.none[2] && !a.none[2]) { b.coords[2] = a.coords[2]; b.none[2] = false; }
   const stops = [];
-  for (let k = 0; k < 5; k++) {
-    const m = mixTwoInSpace(a, b, k / 4, 'oklch', hue);
+  for (let k = 0; k < 9; k++) {
+    const m = mixTwoInSpace(a, b, k / 8, 'oklch', hue);
     stops.push(staticFitGamut(spaceToXyz65('oklch', m.coords), m.alpha, target));
   }
   return stops.join(', ');
@@ -1352,33 +1350,29 @@ const CAM16_UCS_ENV = (() => {
   };
   return { toUcs };
 })();
-function evalDeep1FaceMapJs(xyz65, alpha, target, mlp) {
-  const e0 = xyz65ToTarget(xyz65, target);
-  if (inUnitCube(e0, 1e-6)) return fmtColor(target, e0.map(clamp01), alpha);
-  const g0 = xyz65ToTarget([M_SRGB_XYZ65[0][0], M_SRGB_XYZ65[1][0], M_SRGB_XYZ65[2][0]], target);
-  const [r, g, b] = e0;
-  const feat = [r, g, b, Math.abs(r), Math.abs(g), Math.abs(b), Math.abs(r - 1), Math.abs(g - 1), Math.abs(b - 1), g0[0], g0[1], g0[2]];
-  const ex = [Math.max(0, -r), Math.max(0, -g), Math.max(0, -b), Math.max(0, r - 1), Math.max(0, g - 1), Math.max(0, b - 1)];
-  const { H1, W1, b1, V, Ws } = mlp;
-  const h1 = new Array(H1);
-  for (let i = 0; i < H1; i++) {
-    let s = b1[i];
-    const row = W1[i];
-    for (let j = 0; j < 12; j++) s += row[j] * feat[j];
-    h1[i] = Math.max(0, s);
-  }
-  const eInf = Math.max(Math.abs(r - 0.5), Math.abs(g - 0.5), Math.abs(b - 0.5)) - 0.5;
-  const gate = clamp01(30 * eInf);
-  const out = [0, 1, 2].map((c) => {
-    let d = 0, sk = clamp01(e0[c]);
-    for (let i = 0; i < H1; i++) d += V[c][i] * h1[i];
-    for (let j = 0; j < 6; j++) sk += Ws[c][j] * ex[j];
-    return clamp01(sk + gate * d);
-  });
-  return fmtColor(target, out, alpha);
-}
 function staticCam16Fit(xyz65, alpha, target = 'srgb') {
-  return evalDeep1FaceMapJs(xyz65, alpha, target, CAM16_FACE_MLP);
+  const lin = xyz65ToTargetLin(xyz65, target);
+  if (inUnitCube(lin, 1e-6)) return fmtColor(target, lin.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), alpha);
+  const uT = CAM16_UCS_ENV.toUcs(xyz65);
+  const d2 = (e) => {
+    const u = CAM16_UCS_ENV.toUcs(targetToXyz65(e, target));
+    return (u[0] - uT[0]) ** 2 + (u[1] - uT[1]) ** 2 + (u[2] - uT[2]) ** 2;
+  };
+  let bestE = lin.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), bestF = d2(bestE);
+  for (let ax = 0; ax < 3; ax++) for (const b of [0, 1]) for (let i = 0; i <= 14; i++) for (let j = 0; j <= 14; j++) {
+    const e = [0, 0, 0]; e[ax] = b; e[(ax + 1) % 3] = i / 14; e[(ax + 2) % 3] = j / 14;
+    const f = d2(e); if (f < bestF) { bestF = f; bestE = e; }
+  }
+  let x = [...bestE], step = 0.04;
+  for (let it = 0; it < 60; it++) {
+    let imp = false;
+    for (let k = 0; k < 3; k++) for (const dir of [-1, 1]) {
+      const q = [...x]; q[k] = clamp01(q[k] + dir * step);
+      const f = d2(q); if (f < bestF) { x = q; bestF = f; imp = true; }
+    }
+    if (!imp) step *= 0.5;
+  }
+  return fmtColor(target, x, alpha);
 }
 
 function staticContrastScore(fg, bg, outProp, target = 'srgb') {
@@ -1797,7 +1791,12 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
   }
   if (name === '--gamut-ciede2000-fit') {
     const col = parseStaticColor(map.get('--gamut-in'));
-    return col ? evalDeep1FaceMapJs(col.xyz65, col.alpha, target, C2K_FACE_MLP) : null;
+    if (!col) return null;
+    const lin = xyz65ToTargetLin(col.xyz65, target);
+    if (inUnitCube(lin, 1e-6)) return fmtColor(target, lin.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), col.alpha);
+    const res = exactMinDe2000(target, xyz65ToLab(col.xyz65));
+    const linOut = res.e.map((v) => srgbToLin(clamp01(v)));
+    return fmtColor(target, linOut.map((v) => clamp01(TRANSFER[target].fromLin(clamp01(v)))), col.alpha);
   }
   if (name === '--gamut-cam16-fit') {
     const col = parseStaticColor(map.get('--gamut-in'));
@@ -1884,7 +1883,7 @@ export function tryStaticFold(name, got, { target = 'srgb', allowProfileScreenEd
     const bpc = parseStaticNum(map.get('--gamut-bpc'), 0);
     const paperSim = parseStaticNum(map.get('--gamut-paper-sim'), 0);
     if (!col || ![gcr, bpc, paperSim].every(Number.isFinite) || (tac !== null && !Number.isFinite(tac))) return null;
-    const res = solveSoftProofJs(mv3(M_XYZ65_SRGB, col.xyz65), { press, gcr, tac, bpc, paperSim, exact: false });
+    const res = solveSoftProofJs(mv3(M_XYZ65_SRGB, col.xyz65), { press, gcr, tac, bpc, paperSim });
     if (name === '--gamut-cmyk-from') return fmtColor('srgb-linear', res.cmyk.slice(0,3), 1);
     return fmtColor('srgb-linear', res.lin, col.alpha);
   }
