@@ -436,13 +436,9 @@ function paletteData() {
   }
   // Keep `yellowVar` (e.g. `--gamut--mt-yellow` / `--gamut--n3`) out of unconditional `bodyDecls` / `yesIfEdgeDecls`
   // so static `yellow === 0 || yellow === 1` overrides emitted in `emitPaletteGroup` are never clobbered!
+  // Keep `--gamut--ph-fo` / `--gamut--ph-edge` / `--gamut--ps-*` in `yesIfEdgeDecls` so static calls still run
+  // the interior fast path (`--gamut--ph-sk`) without falling through to skipped secant macros.
   const dynYellowProps = new Set([yellowVar]);
-  for (let i = yesIfEdgeDecls.length - 1; i >= 0; i--) {
-    if (yesIfEdgeDecls[i][1].includes('--gamut--mt-yf')) {
-      dynYellowProps.add(yesIfEdgeDecls[i][0]);
-      onStepIfDecls.push(yesIfEdgeDecls.splice(i, 1)[0]);
-    }
-  }
   const notIfEdgeDecls = rawNotIfEdgeDecls.filter(([prop]) => !dynYellowProps.has(prop));
   const notIfYellowDecls = rawNotIfEdgeDecls.filter(([prop]) => dynYellowProps.has(prop));
   for (let i = bodyDecls.length - 1; i >= 0; i--) {

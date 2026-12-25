@@ -7,5 +7,5 @@
 @property --gamut-out{syntax:'<color>';inherits:true;initial-value:transparent}
 @layer gamutant{
 :root{--gamut-surround-average:1;--gamut-surround-dark:.8;--gamut-surround-dim:.9}
-.gamut-rec2100-hlg{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--s7) xyz calc(x*.63696 + .14462*y + .16888*z) calc(x*.2627 + .678*y + .059302*z) calc(y*.028073 + 1.061*z))}
-.gamut-rec2100-hlg{--gamut--s7:color(from var(--gamut--v0) xyz calc(x*1.2581*x + max(0,sign(x - .5))*(exp(5.5918*x - 4.2876) + .089536 - 1.2581*x*x)) calc(y*1.2581*y + max(0,sign(y - .5))*(exp(5.5918*y - 4.2876) + .089536 - 1.2581*y*y)) calc(z*1.2581*z + max(0,sign(z - .5))*(exp(5.5918*z - 4.2876) + .089536 - 1.2581*z*z)))}}
+.gamut-rec2100-hlg{--gamut--v0:color(xyz var(--gamut-rec2100-r,0) var(--gamut-rec2100-g,0) var(--gamut-rec2100-b,0)/var(--gamut-rec2100-alpha,1));--gamut-out:color(from var(--gamut--s2) xyz calc(x*.63696 + .14462*y + .16888*z) calc(x*.2627 + .678*y + .059302*z) calc(y*.028073 + 1.061*z))}
+.gamut-rec2100-hlg{--gamut--s2:color(from var(--gamut--v0) xyz calc(x*1.2581*x + max(0,sign(x - .5))*(exp(5.5918*x - 4.2876) + .089536 - 1.2581*x*x)) calc(y*1.2581*y + max(0,sign(y - .5))*(exp(5.5918*y - 4.2876) + .089536 - 1.2581*y*y)) calc(z*1.2581*z + max(0,sign(z - .5))*(exp(5.5918*z - 4.2876) + .089536 - 1.2581*z*z)))}}

@@ -283,13 +283,14 @@ const FL25_16 = Math.pow(FL16, 0.25);
 const M16_AD = M16.map((r, i) => r.map((v) => v * RGB_D[i] * FL16 * 100));
 
 // Sparse 28-term 0-hop bare-RGB excess warm-start for CAM16-UCS (zero decode in FD, 2-sqrt quadratic step).
+// Trained on independent 3,000-color split (seed 1987074713) + multi-gamut anchors; half=0.02 stays exact in Firefox 0.001 color-mix alpha.
 const CAM16_FACE_COEFF = [
-  [0, -0.2705, 0.1768, -0.5914, 0, 1.706, 0, 0, 0.2823, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [-0.08728, 0, 0.1844, 0, 0, 0.91, 0, 0.3008, 0, 1.209, 0, 0, -0.556, 0, 0, 0, 0, 0, 0.1522, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -0.2403, -2.053, 0],
-  [-0.3602, -0.4383, 0.2385, -0.3851, -3.297, 1.551, 0.7711, -0.5167, 0.6709, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.3261, 0.5609, -2.072, 0, -0.7071, 0, 0, 0, 0, 0, 0, 0, 0, -0.875, 0],
+  [0, -0.3861, 0.143, -0.5197, 0, 1.697, 0, 0, 0.4208, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [-0.09331, 0, 0.1802, 0, 0, 1.106, 0, 0.2518, 0, 1.331, 0, 0, -0.6324, 0, 0, 0, 0, 0, 0.2537, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -0.2443, -2.656, 0],
+  [-0.3288, -0.385, 0.1201, -0.3828, -3.012, 1.559, 0.7526, -0.5121, 0.6015, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2739, 0.6345, -1.441, 0, -0.7129, 0, 0, 0, 0, 0, 0, 0, 0, -0.8786, 0],
 ];
 
-export function buildCam16FitDag({ coeff = CAM16_FACE_COEFF, half = 0.025, h = 0.007, damp = 0, asFunction = false } = {}) {
+export function buildCam16FitDag({ coeff = CAM16_FACE_COEFF, half = 0.02, h = 0.006, damp = 0, asFunction = false } = {}) {
   const d = new Dag('cam16-fit');
   d.sharePow = true; // a pow() of the channels, read three times, is written once
   const rawIn = d.input('--gamut-in', { kind: 'color', defaultVal: 'transparent', noneSafe: false, symbolic: true });
@@ -329,10 +330,14 @@ export function buildCam16FitDag({ coeff = CAM16_FACE_COEFF, half = 0.025, h = 0
     // Scale all three axes by 64 * 0.0228 to preserve small differences in stored colors.
     const M = d.log(d.add(1, d.mul(d.pow(d.max(1e-12, d.div(ecc, d.max(1e-9, 'x'))), d.num(0.9, 2)), d.sqrt('alpha'))));
     // 1.7 J / (1 + 0.007 J) scaled by 364.8 / (250/170) stays in [0, 1] through J = 100.
-    const polar = xyz(opp, [d.div(d.mul(M, 64), rad), 'y', 'z'], d.div('alpha', d.add(d.num(j / X3, 5), d.mul(d.num(0.7 * j, 5), 'alpha'))));
+    // Pass `alpha` (already clamped to [0, 1] at Hop 3) through Hop 4 untouched and fold the rational into Hop 5 (-4 calc()s, -4 muls).
+    const polar = xyz(opp, [d.div(d.mul(M, 64), rad), 'y', 'z'], 'alpha');
+    const jScale = d.num(364.8 / (0.7 * j), 5);
+    const jOff = d.num(1 / (0.7 * X3), 5);
+    const jOut = d.div(d.mul(negate ? d.num(-364.8 / (0.7 * j), 5) : jScale, 'alpha'), d.add(jOff, 'alpha'));
     return xyz(polar, negate
-      ? [d.mul(-364.8, 'alpha'), d.mul(-1, 'x', 'y'), d.mul(-1, 'x', 'z')]
-      : [d.mul(364.8, 'alpha'), d.mul('x', 'y'), d.mul('x', 'z')]);
+      ? [jOut, d.mul(-1, 'x', 'y'), d.mul(-1, 'x', 'z')]
+      : [jOut, d.mul('x', 'y'), d.mul('x', 'z')]);
   };
 
   const clip = c => d.clamp(0, c, 1);
@@ -370,12 +375,13 @@ export function buildCam16FitDag({ coeff = CAM16_FACE_COEFF, half = 0.025, h = 0
   const norms = (...args) => args.map((c, i) => xyz(c, on(i, sq))).reduceRight((a, b) => mix(b, a));
   const gram = d.pin(xyz(norms(A, B, mix(A, B)), ['x', 'y', d.sub(d.mul(2, 'z'), d.mul(0.5, d.add('x', 'y')))]),
     { name: 'gram', reason: 'face-normal' });
+  const hasDamp = damp !== 0;
   const rhs = d.pin(xyz(norms(mix(A, D), mix(B, D), D), [
-    d.sub(d.mul(4, 'x'), 'z'), d.sub(d.mul(4, 'y'), 'z'), d.add(d.mul(d.num(damp * h * h, 5), 'z'), 1e-12),
+    d.sub(d.mul(4, 'x'), 'z'), d.sub(d.mul(4, 'y'), 'z'), hasDamp ? d.add(d.mul(d.num(damp * h * h, 5), 'z'), 1e-12) : null,
   ]), { name: 'rhs', reason: 'face-rhs' });
   const rows = ['x', 'y'].map((c, i) => {
-    const pair = mix(xyz(gram, [null, c, 'z'], null), xyz(rhs, [c, null, null], clip('z')));
-    const denom = d.max(1e-12, d.add('y', 'alpha'));
+    const pair = mix(xyz(gram, [null, c, 'z'], null), xyz(rhs, [c, null, null], hasDamp ? clip('z') : null));
+    const denom = d.max(1e-12, hasDamp ? d.add('y', 'alpha') : 'y');
     const ab = xyz(pair, [d.div(d.mul(h / 2, d.sub('x', 'y')), denom), d.div(d.neg('z'), denom), null], null);
     const ch = i ? 'b' : 'r';
     const xPos = d.add(ch, d.mul(i ? blue : red, d.sub('g', ch)));
@@ -1209,10 +1215,10 @@ const hueInput = part => GMA_PARTS.has(part) ? '--gamut--fixed-xyz'
 function analysisHueRule() {
   const selectors = names => [...names].map(p => '.gamut-' + p).join(', ');
   const src = 'var(--gamut-in)';
-  // In Chrome and WebKit CAM16 reads XYZ directly, where missing red survives as missing X.
-  // A zero-weight OKLab mix fills only missing channels; WebKit Q3 grey repair uses its own
-  // `--gamut--cx-res` / `--gamut--fixed-extract` on `.gamut-color-extract` (disjoint output) so FL4 stays clean.
-  const fillXYZ = color => `color-mix(in xyz, color(from ${color} xyz x y z / 1), oklab(from ${src} l a b / 1) 0%)`;
+  // In Chrome and WebKit CAM16 reads XYZ directly, where missing red in sRGB survives as missing X.
+  // A 0%-weight `srgb-linear calc(c + 0)` mix fills ONLY missing XYZ channels (0% weight keeps exact
+  // `oklch -> xyz` on normal inputs in Blink while skipping OKLab cbrt conversions).
+  const fillXYZ = color => `color-mix(in xyz, color(from ${color} xyz x y z / 1), color(from ${src} srgb-linear calc(r + 0) calc(g + 0) calc(b + 0) / 1) 0%)`;
   const greyHop = `color-mix(in oklab, oklch(from ${src} l c calc(h) / sign(c - .000001)), lch(from ${src} l c calc(h) / calc(1 / max(1073741824, l))))`;
   const linGrey = `color(from color-mix(in srgb-linear, color(from ${greyHop} srgb-linear r g b / none), color(from ${src} srgb-linear none none none / calc(.5 + .5 * alpha))) srgb-linear calc(r + 0) calc(g + 0) calc(b + 0) / calc(2 * alpha - 1))`;
   const isGrey = 'style(--gamut--res: color(srgb-linear 0 0 0))';
@@ -1300,6 +1306,102 @@ function patchColorExtractFastIf(css) {
   return `${out}\n${NOT_IF_SUPPORTS} {\n  .gamut-color-extract { ${noIfDecls} }\n}\n${IF_SUPPORTS} {\n  .gamut-color-extract {\n    ${ifDecls}\n  }\n}`;
 }
 
+// Collapse disjoint 2-arg nested `color-mix(in S, A, color-mix(in S, B, C))` and
+// `color-mix(in S, color-mix(in S, A, B), C)` into 1 single 3-arg `color-mix(in S, A, B, C)`
+// for WebKit 27.2 & Firefox 162 behind `@supports (color: color-mix(in xyz, red, red, red))`.
+function collapseDisjointMix3(val) {
+  const splitArgs = (str) => {
+    const out = [];
+    let cur = '', d = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '(') d++;
+      else if (ch === ')') d--;
+      if (ch === ',' && d === 0) { out.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  const parseMix = (expr) => {
+    if (!expr.startsWith('color-mix(') || !expr.endsWith(')')) return null;
+    let d = 0;
+    for (let i = 9; i < expr.length; i++) {
+      if (expr[i] === '(') d++;
+      else if (expr[i] === ')' && --d === 0) {
+        if (i !== expr.length - 1) return null;
+        break;
+      }
+    }
+    const args = splitArgs(expr.slice(10, -1));
+    if (args.length !== 3 || !args[0].startsWith('in ')) return null;
+    if (args.slice(1).some((x) => /%\s*$/.test(x))) return null;
+    return { space: args[0], a: args[1], b: args[2] };
+  };
+  const rewrite = (s) => {
+    let out = '', i = 0;
+    while (i < s.length) {
+      const idx = s.indexOf('color-mix(', i);
+      if (idx < 0) { out += s.slice(i); break; }
+      out += s.slice(i, idx);
+      let d = 0, end = -1;
+      for (let j = idx + 9; j < s.length; j++) {
+        if (s[j] === '(') d++;
+        else if (s[j] === ')' && --d === 0) { end = j; break; }
+      }
+      if (end < 0) { out += s.slice(idx); break; }
+      const raw = s.slice(idx, end + 1);
+      const m = parseMix(raw);
+      if (!m) {
+        out += raw.slice(0, 10) + rewrite(raw.slice(10, -1)) + ')';
+      } else {
+        const a = rewrite(m.a), b = rewrite(m.b);
+        const ma = parseMix(a), mb = parseMix(b);
+        if (ma && ma.space === m.space && !ma.a.startsWith('color-mix(') && !ma.b.startsWith('color-mix(') && !b.startsWith('color-mix(')) {
+          out += `color-mix(${m.space}, ${ma.a}, ${ma.b}, ${b})`;
+        } else if (mb && mb.space === m.space && !mb.a.startsWith('color-mix(') && !mb.b.startsWith('color-mix(') && !a.startsWith('color-mix(')) {
+          out += `color-mix(${m.space}, ${a}, ${mb.a}, ${mb.b})`;
+        } else {
+          out += `color-mix(${m.space}, ${a}, ${b})`;
+        }
+      }
+      i = end + 1;
+    }
+    return out;
+  };
+  return rewrite(val);
+}
+
+function appendGmaMix3Css(partCss, selector) {
+  const re = new RegExp(`^(${escapeRe(selector)}\\s*\\{\\s*)([^}]+)(\\s*\\})`, 'm');
+  const m = re.exec(partCss);
+  if (!m) return partCss;
+  const decls = [];
+  let cur = '', d = 0;
+  for (let i = 0; i < m[2].length; i++) {
+    const ch = m[2][i];
+    if (ch === '(') d++;
+    else if (ch === ')') d--;
+    if (ch === ';' && d === 0) { if (cur.trim()) decls.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  if (cur.trim()) decls.push(cur.trim());
+  const mix3 = [];
+  for (const dec of decls) {
+    const idx = dec.indexOf(':');
+    if (idx < 0) continue;
+    const k = dec.slice(0, idx).trim(), v = dec.slice(idx + 1).trim();
+    // Only collapse gram/rhs norms (`none` disjoint channels) on `--gamut--v*` (skipping `--gamut-out` avoids duplicating 2.5 KB!).
+    if (!/^--gamut--v\d+$/.test(k)) continue;
+    const isNorms = v.includes('none none ') && (v.includes(' none none') || v.includes(' none '));
+    if (!isNorms) continue;
+    const c3 = collapseDisjointMix3(v);
+    if (c3 !== v) mix3.push(`${k}: ${c3};`);
+  }
+  if (!mix3.length) return partCss;
+  return `${partCss}\n@supports (color: color-mix(in xyz, red, red, red)) {\n  ${selector} { ${mix3.join(' ')} }\n}`;
+}
+
 export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {}) {
   const dags = buildAnalysisDags();
   const fnByPart = new Map();
@@ -1316,6 +1418,7 @@ export function compileAnalysisBundle({ pool = new DagFnPool('--gamut--d') } = {
     let partCss = BANK_O_PARTS.has(part) ? poolBankORegisters(clsOut.css, clsOut.registers) : clsOut.css;
     if (GMA_PARTS.has(part)) {
       partCss = partCss.replaceAll('var(--gamut-target, srgb)', `var(${GMA_TARGET_PROP})`);
+      if (part === 'ciede2000-fit') partCss = appendGmaMix3Css(partCss, clsOpts.selector);
     }
     if (part === 'delta-e') {
       partCss = flattenDeltaEIfSelect(partCss);

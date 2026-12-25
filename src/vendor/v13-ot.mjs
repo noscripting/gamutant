@@ -99,6 +99,30 @@ export function revChainSub({ cov, back = [], ahead = [], subst }) {
   ]);
 }
 
+export function revChainCascade(stages, { markSet = null, flag = 0 } = {}) {
+  if (!Array.isArray(stages) || !stages.length) {
+    throw new RangeError('punchcut: revChainCascade requires at least one stage');
+  }
+  const subs = stages.map((s) => (s instanceof Uint8Array ? s : revChainSub(s)));
+  const hasMs = markSet != null;
+  const effFlag = (flag | (hasMs ? 0x0010 : 0)) & 0xffff;
+  let off = 6 + subs.length * 2 + (hasMs ? 2 : 0);
+  const offs = subs.map((s) => {
+    const cur = off;
+    off += s.length;
+    return cur;
+  });
+  if (offs[offs.length - 1] > 65535) {
+    throw new RangeError(`punchcut: revChainCascade subtable offset overflow (${offs[offs.length - 1]})`);
+  }
+  return cat([
+    pack('HHH', 8, effFlag, subs.length),
+    ...offs.map((o) => pack('H', o)),
+    ...(hasMs ? [pack('H', markSet)] : []),
+    ...subs,
+  ]);
+}
+
 export function buildGposDeviceTable(startSize, deltas, format = 3) {
   if (!Array.isArray(deltas) || !deltas.length) throw new RangeError('punchcut: buildGposDeviceTable requires non-empty deltas');
   if (format !== 1 && format !== 2 && format !== 3) throw new RangeError(`punchcut: buildGposDeviceTable invalid format ${format}`);
@@ -139,6 +163,47 @@ export function ligSubst2(groups) {
     off += s.length;
     return cur;
   });
+  return cat([pack('HHH', 1, covOff, sets.length), ...sOffs.map((o) => pack('H', o)), cov, ...sets]);
+}
+
+export function ligSubst(groups) {
+  if (!Array.isArray(groups) || !groups.length) {
+    throw new RangeError('punchcut: ligSubst requires at least one ligature group');
+  }
+  const sorted = [...groups].sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i][0] === sorted[i - 1][0]) {
+      throw new RangeError(`punchcut: ligSubst duplicate firstGid ${sorted[i][0]}`);
+    }
+  }
+  const cov = cov1(sorted.map((g) => g[0]));
+  const sets = sorted.map(([, ligs]) => {
+    if (!Array.isArray(ligs) || !ligs.length) {
+      throw new RangeError('punchcut: ligSubst group requires at least one ligature rule');
+    }
+    const ligBufs = ligs.map(([tail, out]) => {
+      if (!Array.isArray(tail) || !tail.length) {
+        throw new RangeError('punchcut: ligSubst rule requires non-empty tail component array');
+      }
+      return cat([pack('HH', out, 1 + tail.length), ...tail.map((g) => pack('H', g))]);
+    });
+    let lo = 2 + ligBufs.length * 2;
+    const lOffs = ligBufs.map((b) => {
+      const cur = lo;
+      lo += b.length;
+      return cur;
+    });
+    return cat([pack('H', ligBufs.length), ...lOffs.map((o) => pack('H', o)), ...ligBufs]);
+  });
+  let off = 6 + sets.length * 2;
+  const covOff = off;
+  off += cov.length;
+  const sOffs = sets.map((s) => {
+    const cur = off;
+    off += s.length;
+    return cur;
+  });
+  if (off > 65535) throw new RangeError(`punchcut: ligSubst subtable (${off} B) exceeds 16-bit offset cap`);
   return cat([pack('HHH', 1, covOff, sets.length), ...sOffs.map((o) => pack('H', o)), cov, ...sets]);
 }
 
@@ -260,6 +325,9 @@ export const chainSubst2 = ({ covGids, backCD, inpCD, aheadCD, classSets }) => {
     off += s.length;
     return cur;
   });
+  if (setOffs.some((o) => o > 65535)) {
+    throw new RangeError(`punchcut: chainSubst2 subtable offset overflow (${off} B > 65535)`);
+  }
   return cat([pack('HHHHHH', 2, covOff, bOff, iOff, aOff, encSets.length), ...setOffs.map((x) => pack('H', x)), cov, backCD, inpCD, aheadCD, ...encSets.filter(Boolean)]);
 };
 
@@ -434,18 +502,33 @@ export function buildGsubExt({ entries, featIdx, tag = 'rlig' }) {
 export function buildGsubExtAliased({ entries, llEntryIdx, features, scripts = ['DFLT', 'latn'], padBytes = 0 }) {
   const idx = llEntryIdx || entries.map((_, i) => i);
   const isRaw = (e) => e instanceof Uint8Array;
-  const hdrLens = entries.map((e) => (isRaw(e) ? e.length : 6 + e.subs.length * 2 + (e.markSet != null ? 2 : 0) + e.subs.length * 8));
+  const inlineLens = entries.map((e) => (isRaw(e) ? e.length : 6 + e.subs.length * 2 + (e.markSet != null ? 2 : 0) + e.subs.length * 8));
   let hOff = 2 + idx.length * 2;
-  const entryOffs = hdrLens.map((l) => {
+  let entryOffs = inlineLens.map((l) => {
     const o = hOff;
     hOff += l;
     return o;
   });
-  if (entryOffs.length && entryOffs[entryOffs.length - 1] > 65535) {
-    throw new RangeError(`punchcut: buildGsubExtAliased LookupList header offset overflow (${entryOffs[entryOffs.length - 1]})`);
+  const splitStubs = entryOffs.length > 0 && entryOffs[entryOffs.length - 1] > 65535;
+  if (splitStubs) {
+    const pureHdrLens = entries.map((e) => (isRaw(e) ? e.length : 6 + e.subs.length * 2 + (e.markSet != null ? 2 : 0)));
+    hOff = 2 + idx.length * 2;
+    entryOffs = pureHdrLens.map((l) => {
+      const o = hOff;
+      hOff += l;
+      return o;
+    });
+    if (entryOffs[entryOffs.length - 1] > 65535) {
+      throw new RangeError(`punchcut: buildGsubExtAliased LookupList header offset overflow (${entryOffs[entryOffs.length - 1]})`);
+    }
   }
-  let tailOff = hOff;
+  let stubBase = hOff;
+  const totalStubBytes = splitStubs
+    ? entries.reduce((acc, e) => acc + (isRaw(e) ? 0 : e.subs.length * 8), 0)
+    : 0;
+  let tailOff = hOff + totalStubBytes;
   const hdrs = [];
+  const stubs = [];
   const tails = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
@@ -460,24 +543,39 @@ export function buildGsubExtAliased({ entries, llEntryIdx, features, scripts = [
     const subOffs = [];
     const extRecs = [];
     for (let j = 0; j < n; j++) {
-      const recOff = recStart + j * 8;
-      subOffs.push(recOff);
-      const extAbs = entryOffs[i] + recOff;
+      const extAbs = splitStubs ? stubBase + j * 8 : entryOffs[i] + recStart + j * 8;
+      const relSubOff = extAbs - entryOffs[i];
+      if (relSubOff > 65535) {
+        throw new RangeError(`punchcut: buildGsubExtAliased Extension stub offset overflow (${relSubOff})`);
+      }
+      subOffs.push(relSubOff);
       extRecs.push(pack('HHI', 1, e.extType, tailOff - extAbs));
       tails.push(e.subs[j]);
       tailOff += e.subs[j].length;
     }
-    hdrs.push(
-      cat([
-        pack('HHH', 7, flag, n),
-        ...subOffs.map((o) => pack('H', o)),
-        ...(hasMs ? [pack('H', e.markSet)] : []),
-        ...extRecs,
-      ]),
-    );
+    if (splitStubs) {
+      stubBase += n * 8;
+      hdrs.push(
+        cat([
+          pack('HHH', 7, flag, n),
+          ...subOffs.map((o) => pack('H', o)),
+          ...(hasMs ? [pack('H', e.markSet)] : []),
+        ]),
+      );
+      stubs.push(...extRecs);
+    } else {
+      hdrs.push(
+        cat([
+          pack('HHH', 7, flag, n),
+          ...subOffs.map((o) => pack('H', o)),
+          ...(hasMs ? [pack('H', e.markSet)] : []),
+          ...extRecs,
+        ]),
+      );
+    }
   }
   const llOffs = idx.map((bi) => entryOffs[bi]);
-  const lookupList = cat([pack('H', llOffs.length), ...llOffs.map((o) => pack('H', o)), ...hdrs, ...tails]);
+  const lookupList = cat([pack('H', llOffs.length), ...llOffs.map((o) => pack('H', o)), ...hdrs, ...stubs, ...tails]);
   const sorted = [...features].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const fTabs = sorted.map(([, ls]) => cat([pack('HH', 0, ls.length), ...ls.map((i) => pack('H', i))]));
   let fAt = 2 + sorted.length * 6;
@@ -531,7 +629,7 @@ export function buildGsubFeatVars({ bodies, tag = 'calt', defaultLookups = [], r
   return cat([pack('HHHHHI', 1, 1, slOff, flOff, llOff, fvTableOff), scriptList, featureList, lookupList, featVars]);
 }
 
-export function gsubShared(lookups, feats, { ceilings = true } = {}) {
+export function gsubShared(lookups, feats, { ceilings = true, autoPad = false } = {}) {
   const blobs = [];
   const blobOf = new Map();
   const uniq = [];
@@ -552,10 +650,13 @@ export function gsubShared(lookups, feats, { ceilings = true } = {}) {
   };
   const entry = lookups.map((l) => {
     const ids = l.subs.map(blobId);
-    const k = l.type + ':' + ids.join(',');
+    const hasMs = l.markSet != null;
+    const effFlag = ((l.flag ?? 0) | (hasMs ? 0x0010 : 0)) & 0xffff;
+    const ms = hasMs ? l.markSet : -1;
+    const k = `${l.type}:${effFlag}:${ms}:${ids.join(',')}`;
     if (!uniqOf.has(k)) {
       uniqOf.set(k, uniq.length);
-      uniq.push({ type: l.type, ids });
+      uniq.push({ type: l.type, flag: effFlag, markSet: hasMs ? l.markSet : null, ids });
     }
     return uniqOf.get(k);
   });
@@ -574,7 +675,7 @@ export function gsubShared(lookups, feats, { ceilings = true } = {}) {
     uOrder.splice(big, 1);
     uOrder.push(big);
   }
-  const uSize = (u) => 6 + 2 * u.ids.length + 8 * u.ids.length;
+  const uSize = (u) => 6 + 2 * u.ids.length + (u.markSet != null ? 2 : 0) + 8 * u.ids.length;
   const uAt = new Array(uniq.length);
   let at = 2 + 2 * lookups.length;
   for (const i of uOrder) {
@@ -594,10 +695,10 @@ export function gsubShared(lookups, feats, { ceilings = true } = {}) {
   if (fOff.length && fOff[fOff.length - 1] > 65535) throw new Error(`${sorted.length} features: FeatureList takes ${fo} bytes, over 65,535`);
   const featureList = cat([pack('H', sorted.length), ...sorted.map(([tag], i) => pack('tH', tag, fOff[i])), ...fTabs]);
   const sOff = 10;
-  const lOff = sOff + scriptList.length;
-  const fOffAt = lOff + lookupListLen;
-  const bOff = fOffAt + featureList.length;
-  if (fOffAt > 65535) throw new Error(`gsubShared: FeatureList starts at ${fOffAt}, past GSUB header's 16-bit offsets`);
+  const fOffAt = sOff + scriptList.length;
+  const lOff = fOffAt + featureList.length;
+  const bOff = lOff + lookupListLen;
+  if (lOff > 65535) throw new Error(`gsubShared: LookupList starts at ${lOff}, past GSUB header's 16-bit offsets`);
   const bAt = [];
   let bPos = bOff;
   for (const x of blobs) {
@@ -608,16 +709,25 @@ export function gsubShared(lookups, feats, { ceilings = true } = {}) {
   for (const i of uOrder) {
     const u = uniq[i];
     const n = u.ids.length;
-    const head = 6 + 2 * n;
-    parts.push(pack('HHH', 7, 0, n), ...u.ids.map((_, j) => pack('H', head + 8 * j)));
+    const hasMs = u.markSet != null;
+    const head = 6 + 2 * n + (hasMs ? 2 : 0);
+    parts.push(
+      pack('HHH', 7, u.flag, n),
+      ...u.ids.map((_, j) => pack('H', head + 8 * j)),
+      ...(hasMs ? [pack('H', u.markSet)] : []),
+    );
     u.ids.forEach((id, j) => {
       const extAt = lOff + uAt[i] + head + 8 * j;
       parts.push(pack('HHI', 1, u.type, bAt[id] - extAt));
     });
   }
   const lookupList = cat([pack('H', lookups.length), ...entry.map((e) => pack('H', uAt[e])), ...parts]);
-  const table = cat([pack('HHHHH', 1, 0, sOff, fOffAt, lOff), scriptList, lookupList, featureList, ...blobs]);
+  let table = cat([pack('HHHHH', 1, 0, sOff, fOffAt, lOff), scriptList, featureList, lookupList, ...blobs]);
   const expanded = entry.reduce((a, e) => a + uSize(uniq[e]) + uniq[e].ids.reduce((s, id) => s + blobs[id].length, 0), 0);
+  if (autoPad && expanded > 64 * table.length) {
+    const need = Math.ceil(expanded / 64) - table.length;
+    table = cat([table, new Uint8Array(need)]);
+  }
   if (ceilings && expanded > 64 * table.length) throw new Error(`gsubShared: expanded size ${expanded} exceeds 64x GSUB (${table.length})`);
   return { table, lookups: lookups.length, kept: uniq.length, features: sorted.length, featureList: featureList.length };
 }
@@ -844,6 +954,115 @@ export function buildMarkAttachSub(markGid, baseGid, markAnc, baseAnc) {
   const maOff = bOff + bCov.length;
   const baOff = maOff + mArr.length;
   return cat([pack('HHHHHH', 1, mOff, bOff, 1, maOff, baOff), mCov, bCov, mArr, bArr]);
+}
+
+export function buildMarkToMarkSub(mark1Entries, mark2Entries, { classCount = 1 } = {}) {
+  if (!Array.isArray(mark1Entries) || !mark1Entries.length) {
+    throw new RangeError('punchcut: buildMarkToMarkSub requires non-empty mark1Entries');
+  }
+  if (!Array.isArray(mark2Entries) || !mark2Entries.length) {
+    throw new RangeError('punchcut: buildMarkToMarkSub requires non-empty mark2Entries');
+  }
+  if (!Number.isInteger(classCount) || classCount < 1) {
+    throw new RangeError(`punchcut: buildMarkToMarkSub invalid classCount ${classCount}`);
+  }
+  const toAnc = (a) => {
+    if (a instanceof Uint8Array) return a;
+    if (Array.isArray(a) && a.length === 2) return anchor1(a[0], a[1]);
+    throw new TypeError('punchcut: buildMarkToMarkSub anchor must be Uint8Array or [x, y]');
+  };
+  const normM1 = mark1Entries
+    .map((e) => {
+      if (Array.isArray(e)) {
+        return e.length === 3 ? { gid: e[0], cls: e[1], anc: toAnc(e[2]) } : { gid: e[0], cls: 0, anc: toAnc(e[1]) };
+      }
+      return { gid: e.gid, cls: e.class ?? 0, anc: toAnc(e.anchor) };
+    })
+    .sort((a, b) => a.gid - b.gid);
+  for (let i = 0; i < normM1.length; i++) {
+    if (i > 0 && normM1[i].gid === normM1[i - 1].gid) {
+      throw new RangeError(`punchcut: buildMarkToMarkSub duplicate mark1 gid ${normM1[i].gid}`);
+    }
+    if (normM1[i].cls < 0 || normM1[i].cls >= classCount) {
+      throw new RangeError(`punchcut: buildMarkToMarkSub mark1 class ${normM1[i].cls} out of bounds (0..${classCount - 1})`);
+    }
+  }
+  const normM2 = mark2Entries
+    .map((e) => {
+      const [gid, raw] = Array.isArray(e) ? e : [e.gid, e.anchors ?? e.anchor];
+      if (classCount === 1 && (raw instanceof Uint8Array || (Array.isArray(raw) && raw.length === 2 && typeof raw[0] === 'number'))) {
+        return { gid, ancs: [toAnc(raw)] };
+      }
+      if (!Array.isArray(raw) || raw.length !== classCount) {
+        throw new RangeError(`punchcut: buildMarkToMarkSub mark2 gid ${gid} must supply ${classCount} anchor(s)`);
+      }
+      return { gid, ancs: raw.map((a) => (a == null ? null : toAnc(a))) };
+    })
+    .sort((a, b) => a.gid - b.gid);
+  for (let i = 1; i < normM2.length; i++) {
+    if (normM2[i].gid === normM2[i - 1].gid) {
+      throw new RangeError(`punchcut: buildMarkToMarkSub duplicate mark2 gid ${normM2[i].gid}`);
+    }
+  }
+
+  const m1Cov = cov1(normM1.map((e) => e.gid));
+  const m2Cov = cov1(normM2.map((e) => e.gid));
+  const ancKey = (b) => Array.from(b).join(',');
+
+  let m1At = 2 + normM1.length * 4;
+  const m1Dedup = new Map();
+  const m1Blobs = [];
+  const m1Recs = normM1.map(({ cls, anc }) => {
+    const k = ancKey(anc);
+    let off = m1Dedup.get(k);
+    if (off === undefined) {
+      off = m1At;
+      m1Dedup.set(k, off);
+      m1Blobs.push(anc);
+      m1At += anc.length;
+    }
+    return pack('HH', cls, off);
+  });
+  const m1Arr = cat([pack('H', normM1.length), ...m1Recs, ...m1Blobs]);
+
+  let m2At = 2 + normM2.length * classCount * 2;
+  const m2Dedup = new Map();
+  const m2Blobs = [];
+  const m2Offs = [];
+  for (const { ancs } of normM2) {
+    for (const anc of ancs) {
+      if (!anc) {
+        m2Offs.push(pack('H', 0));
+        continue;
+      }
+      const k = ancKey(anc);
+      let off = m2Dedup.get(k);
+      if (off === undefined) {
+        off = m2At;
+        m2Dedup.set(k, off);
+        m2Blobs.push(anc);
+        m2At += anc.length;
+      }
+      m2Offs.push(pack('H', off));
+    }
+  }
+  const m2Arr = cat([pack('H', normM2.length), ...m2Offs, ...m2Blobs]);
+
+  const m1CovOff = 12;
+  const m2CovOff = m1CovOff + m1Cov.length;
+  const m1ArrOff = m2CovOff + m2Cov.length;
+  const m2ArrOff = m1ArrOff + m1Arr.length;
+  const totalLen = m2ArrOff + m2Arr.length;
+  if (totalLen > 65535) {
+    throw new RangeError(`punchcut: buildMarkToMarkSub subtable (${totalLen} B) exceeds 16-bit offset cap`);
+  }
+  return cat([
+    pack('HHHHHH', 1, m1CovOff, m2CovOff, classCount, m1ArrOff, m2ArrOff),
+    m1Cov,
+    m2Cov,
+    m1Arr,
+    m2Arr,
+  ]);
 }
 
 export function buildGposChain3Sub({ back = [], inp, look = [], pos = [] }) {

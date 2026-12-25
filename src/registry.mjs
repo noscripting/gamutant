@@ -114,7 +114,9 @@ export const FN_SHEET = 'dist/fn.css';
 export const SIZE_LIMITS = {
   allRegisters: 141,
   mixRegisters: 65,
-  mixBr11: 9600,
+  // Budget the Firefox live-palette branch separately from the six shared parts.
+  mixBaseBr11: 9500,
+  mixBr11: 9950,
   paletteStepRegisters: 14,
   // Compiled declarations. Limits are raw bytes, Brotli 11 bytes, registrations.
   // Maximum raw bytes per trimmed bound class, including wide target overrides.

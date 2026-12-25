@@ -107,6 +107,10 @@ const EXTRA = [['transparent', 'rgb(0 0 0 / 0)'], ['transparent', 'rgb(255 0 0 /
   ['color(srgb 1 0 0 / none)', 'color(srgb 1 0 0 / .314)'], ['color(srgb 1 0 0 / none)', 'color(srgb 1 0 0 / none)'], ['color(srgb 1 0 0 / none)', 'color(srgb 1 0 0 / 0)'],
   // two hsl() of one black, hues apart: srgb's components for §12, equal (a review, 2026-10-29)
   ['hsl(0 100% 0%)', 'hsl(120 100% 0%)'], ['hwb(0 0% 100%)', 'hwb(200 0% 100%)'],
+  // HDR L > 1 colors: WebKit/Firefox pre-clamp L > 1 in color-mix(in oklab)
+  ['color(srgb-linear 2 2 2)', 'color(srgb-linear 2 2 2)'],
+  ['color(srgb-linear 2 2 2)', 'color(srgb-linear 4 4 4)'],
+  ['color(srgb-linear 1 1 1)', 'color(srgb-linear 2 2 2)'],
   ['lab(50 none 20)', ((c) => `oklab(${+c[0].toPrecision(10)} none ${+c[2].toPrecision(10)})`)(new Color('lab(50 0 20)').to('oklab').coords)]];
 const pairs = [...SPEC.map((p) => [...p, '§12']), ...EXTRA.map((p) => [...p, 'extra']), ...WPT.map((p) => [...p, 'WPT']), ...random.map((p) => [...p, 'random'])];
 const truth = pairs.map(([a, b]) => equivalent(ORACLE_AS[a] ?? a, ORACLE_AS[b] ?? b)), why = pairs.map(([a, b]) => blind(ORACLE_AS[a] ?? a, ORACLE_AS[b] ?? b));

@@ -1,5 +1,5 @@
 import { readStoredBrotli } from './v10-brotli-store.mjs';
-import { alloc, cat, checksum, fromBytes, pack, pad4, readTag } from './v01-binary.mjs';
+import { alloc, cat, checksum, f2dot14, fromBytes, pack, pad4, readTag } from './v01-binary.mjs';
 
 const _isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
 const _zlib = _isNode ? (await import('node:zlib')).default : null;
@@ -161,6 +161,68 @@ export function glyphRect(x0, y0, x1, y1) {
   ]);
 }
 
+export function glyphComposite(components, bbox = null) {
+  if (!Array.isArray(components) || !components.length) {
+    throw new RangeError('punchcut: glyphComposite requires at least one component');
+  }
+  const clamp16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v)));
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const recs = components.map((c, idx) => {
+    const obj = Array.isArray(c) ? { gid: c[0], dx: c[1] ?? 0, dy: c[2] ?? 0 } : c;
+    const gid = obj.gid;
+    if (!Number.isInteger(gid) || gid < 0 || gid > 0xffff) {
+      throw new RangeError(`punchcut: glyphComposite invalid component gid ${gid}`);
+    }
+    const dx = clamp16(obj.dx ?? 0);
+    const dy = clamp16(obj.dy ?? 0);
+    minX = Math.min(minX, dx);
+    minY = Math.min(minY, dy);
+    maxX = Math.max(maxX, dx + 500);
+    maxY = Math.max(maxY, dy + 500);
+    const words = dx < -128 || dx > 127 || dy < -128 || dy > 127;
+    let flags = 0x0002 | (words ? 0x0001 : 0) | (obj.roundToGrid !== false ? 0x0004 : 0);
+    if (idx < components.length - 1) flags |= 0x0020;
+    let xform = null;
+    if (Array.isArray(obj.matrix)) {
+      if (obj.matrix.length !== 4) throw new RangeError('punchcut: glyphComposite matrix must have 4 numbers [a, b, c, d]');
+      flags |= 0x0080;
+      xform = pack('hhhh', f2dot14(obj.matrix[0]), f2dot14(obj.matrix[1]), f2dot14(obj.matrix[2]), f2dot14(obj.matrix[3]));
+    } else if (obj.scaleX != null || obj.scaleY != null) {
+      flags |= 0x0040;
+      xform = pack('hh', f2dot14(obj.scaleX ?? 1), f2dot14(obj.scaleY ?? 1));
+    } else if (obj.scale != null) {
+      flags |= 0x0008;
+      xform = pack('h', f2dot14(obj.scale));
+    }
+    const args = words ? pack('hh', dx, dy) : fromBytes([dx & 0xff, dy & 0xff]);
+    return xform ? cat([pack('HH', flags, gid), args, xform]) : cat([pack('HH', flags, gid), args]);
+  });
+  const [x0, y0, x1, y1] = bbox
+    ? bbox.map(clamp16)
+    : [clamp16(Math.min(0, minX)), clamp16(Math.min(0, minY)), clamp16(maxX), clamp16(maxY)];
+  return cat([pack('hhhhh', -1, x0, y0, x1, y1), ...recs]);
+}
+
+function parseCompositeChildren(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const children = [];
+  let p = 10;
+  let flags = 0x0020;
+  while ((flags & 0x0020) && p + 4 <= buf.length) {
+    flags = dv.getUint16(p, false);
+    const cgid = dv.getUint16(p + 2, false);
+    children.push(cgid);
+    p += 4 + ((flags & 0x0001) ? 4 : 2);
+    if (flags & 0x0008) p += 2;
+    else if (flags & 0x0040) p += 4;
+    else if (flags & 0x0080) p += 8;
+  }
+  return children;
+}
+
 export function buildBaseTables({
   family = 'Punchcut',
   advances,
@@ -169,6 +231,7 @@ export function buildBaseTables({
   upm = 1000,
   variable = false,
   axisNames = ['Index'],
+  headBBox = null,
   extra = {},
 }) {
   const n = advances.length;
@@ -177,15 +240,34 @@ export function buildBaseTables({
   let indexToLocFormat = 0; // 0 = short (u16 / 2), 1 = long (u32)
   let maxPoints = 4;
   let maxContours = 1;
+  let maxCompositePoints = 0;
+  let maxCompositeContours = 0;
+  let maxComponentElements = 0;
+  let maxComponentDepth = 0;
+  let minX = 0;
+  let minY = 0;
+  let maxX = upm;
+  let maxY = upm;
+  let maxAdv = 0;
+  for (let i = 0; i < n; i++) {
+    if (advances[i] > maxAdv) maxAdv = advances[i];
+    if (advances[i] > maxX) maxX = advances[i];
+  }
 
   if (shapes) {
+    const rawGlyphs = new Array(n);
     const parts = [];
     const offs = [];
     let len = 0;
     for (let i = 0; i < n; i++) {
       offs.push(len);
       const s = shapes[i];
-      const g = s && s.length === 4 ? glyphRect(s[0], s[1], s[2], s[3]) : glyphBox(s?.[0] ?? 0, s?.[1] ?? 0);
+      const g = s instanceof Uint8Array
+        ? s
+        : s && s.length === 4
+          ? glyphRect(s[0], s[1], s[2], s[3])
+          : glyphBox(s?.[0] ?? 0, s?.[1] ?? 0);
+      rawGlyphs[i] = g;
       parts.push(g);
       len += g.length;
       if (g.length % 2) {
@@ -194,12 +276,79 @@ export function buildBaseTables({
       }
     }
     offs.push(len);
-    glyf = len ? cat(parts) : glyphBox(upm, upm);
-    if (len > 0x1fffe) {
+    if (len === 0) {
+      const box = glyphBox(upm, upm);
+      glyf = box;
+      for (let i = 1; i <= n; i++) offs[i] = box.length;
+    } else {
+      glyf = cat(parts);
+    }
+    if (offs[n] > 0x1fffe) {
       indexToLocFormat = 1;
       loca = cat(offs.map((o) => pack('I', o)));
     } else {
       loca = cat(offs.map((o) => pack('H', o >>> 1)));
+    }
+
+    const simpleStats = new Array(n);
+    const compositeChildren = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const g = rawGlyphs[i];
+      if (!g || g.length < 10) {
+        simpleStats[i] = [0, 0];
+        continue;
+      }
+      const gdv = new DataView(g.buffer, g.byteOffset, g.byteLength);
+      const nCont = gdv.getInt16(0, false);
+      const x0 = gdv.getInt16(2, false);
+      const y0 = gdv.getInt16(4, false);
+      const x1 = gdv.getInt16(6, false);
+      const y1 = gdv.getInt16(8, false);
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+      if (nCont > 0 && g.length >= 10 + nCont * 2) {
+        const pts = gdv.getUint16(10 + (nCont - 1) * 2, false) + 1;
+        simpleStats[i] = [pts, nCont];
+        if (pts > maxPoints) maxPoints = pts;
+        if (nCont > maxContours) maxContours = nCont;
+      } else if (nCont < 0) {
+        const ch = parseCompositeChildren(g);
+        compositeChildren[i] = ch;
+        if (ch.length > maxComponentElements) maxComponentElements = ch.length;
+      } else {
+        simpleStats[i] = [0, 0];
+      }
+    }
+    if (maxComponentElements > 0) {
+      const memo = new Map();
+      const measureComp = (gid, stack = new Set()) => {
+        if (gid < 0 || gid >= n || stack.has(gid)) return [0, 0, 0];
+        if (simpleStats[gid]) return [simpleStats[gid][0], simpleStats[gid][1], 0];
+        if (memo.has(gid)) return memo.get(gid);
+        stack.add(gid);
+        let pts = 0;
+        let conts = 0;
+        let depth = 1;
+        for (const c of compositeChildren[gid] || []) {
+          const [cp, cc, cd] = measureComp(c, stack);
+          pts += cp;
+          conts += cc;
+          if (cd + 1 > depth) depth = cd + 1;
+        }
+        stack.delete(gid);
+        const res = [pts, conts, depth];
+        memo.set(gid, res);
+        return res;
+      };
+      for (let i = 0; i < n; i++) {
+        if (!compositeChildren[i]) continue;
+        const [pts, conts, depth] = measureComp(i);
+        if (pts > maxCompositePoints) maxCompositePoints = pts;
+        if (conts > maxCompositeContours) maxCompositeContours = conts;
+        if (depth > maxComponentDepth) maxComponentDepth = depth;
+      }
     }
   } else {
     const box = glyphBox(upm, upm);
@@ -207,21 +356,16 @@ export function buildBaseTables({
     loca = cat([pack('H', 0), ...Array.from({ length: n }, () => pack('H', box.length >>> 1))]);
   }
 
-  let maxX = upm;
-  let maxY = upm;
-  for (let i = 0; i < advances.length; i++) if (advances[i] > maxX) maxX = advances[i];
-  if (shapes) {
-    for (let i = 0; i < shapes.length; i++) {
-      const s = shapes[i];
-      if (!s) continue;
-      const sx = s.length === 4 ? s[2] : s[0];
-      const sy = s.length === 4 ? s[3] : s[1];
-      if (sx > maxX) maxX = sx;
-      if (sy > maxY) maxY = sy;
-    }
+  if (headBBox) {
+    if (headBBox[0] < minX) minX = headBBox[0];
+    if (headBBox[1] < minY) minY = headBBox[1];
+    if (headBBox[2] > maxX) maxX = headBBox[2];
+    if (headBBox[3] > maxY) maxY = headBBox[3];
   }
-  maxX = Math.min(32767, maxX);
-  maxY = Math.min(32767, maxY);
+  minX = Math.max(-32768, Math.min(32767, Math.round(minX)));
+  minY = Math.max(-32768, Math.min(32767, Math.round(minY)));
+  maxX = Math.max(-32768, Math.min(32767, Math.round(maxX)));
+  maxY = Math.max(-32768, Math.min(32767, Math.round(maxY)));
 
   const head = alloc(54);
   const hdv = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -230,6 +374,8 @@ export function buildBaseTables({
   hdv.setUint32(12, 0x5f0f3cf5, false);
   hdv.setUint16(16, 3, false);
   hdv.setUint16(18, upm, false);
+  hdv.setInt16(36, minX, false);
+  hdv.setInt16(38, minY, false);
   hdv.setInt16(40, maxX, false);
   hdv.setInt16(42, maxY, false);
   hdv.setUint16(46, 8, false);
@@ -251,10 +397,10 @@ export function buildBaseTables({
     cmap: buildCmap4(segments),
     glyf,
     head,
-    hhea: pack('HHhhhHhhhhhhhhhhhH', 1, 0, upm, 0, 0, Math.max(0, ...advances), 0, 0, maxX, 1, 0, 0, 0, 0, 0, 0, 0, n),
+    hhea: pack('HHhhhHhhhhhhhhhhhH', 1, 0, upm, 0, 0, Math.min(65535, maxAdv), 0, 0, maxX, 1, 0, 0, 0, 0, 0, 0, 0, n),
     hmtx: cat(advances.map((a) => pack('Hh', a, 0))),
     loca,
-    maxp: pack('IHHHHHHHHHHHHHH', 0x10000, n, maxPoints, maxContours, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0),
+    maxp: pack('IHHHHHHHHHHHHHH', 0x10000, n, maxPoints, maxContours, maxCompositePoints, maxCompositeContours, 2, 0, 0, 0, 0, 0, 0, maxComponentElements, maxComponentDepth),
     name: buildNameTable(family, { variable, axisNames }),
     post,
     ...extra,

@@ -181,10 +181,13 @@ function specializePressIf(ifDecls, decls, o) {
   const constants = new Map(decls.filter(([p,v])=>p.startsWith(P+'e') && /^-?(?:\d+|\d*\.\d+)$/.test(v) && v!=='.001'));
   for (const k of ['tac','gcr','bpc','paperSim']) constants.set(G+(k==='paperSim'?'paper-sim':k),String(o[k]));
   const isFogra = o.press === 'fogra39';
+  const hasBoolFlags = ifDecls.some(([p]) => p === P + 'es-1d');
   const zkEntry = ifDecls.find(([, v]) => v.includes('sign(min(r,g,b))'));
   const zkProp = zkEntry?.[0] ?? null;
-  const zkCond = zkProp ? `(not style(${zkProp}:color(srgb-linear 1 1 0)))` : null;
-  const is1DPrefix = zkProp ? `style(${zkProp}:color(srgb-linear 0 0 1)):` : null;
+  const zkCond = hasBoolFlags ? `style(${P}es-zk)` : (zkProp ? `(not style(${zkProp}:color(srgb-linear 1 1 0)))` : null);
+  const is1DCond = hasBoolFlags ? `style(${P}es-1d)` : (zkProp ? `style(${zkProp}:color(srgb-linear 0 0 1))` : null);
+  const skipKCond = hasBoolFlags ? `style(${P}es-sk)` : (zkProp ? `((not style(${zkProp}:color(srgb-linear 1 1 0))) and (not style(${zkProp}:color(srgb-linear 0 1 0))))` : null);
+  const is1DPrefix = is1DCond ? `${is1DCond}:` : null;
   const tacDefault = '((not style(--gamut-tac)) or style(--gamut-tac:3))';
   const unwrapIfBranch = (val, prefix) => {
     if (!val.startsWith(prefix)) return null;
@@ -211,12 +214,16 @@ function specializePressIf(ifDecls, decls, o) {
     if (v.includes('--gamut-bpc')) continue;
     if (!isFogra) {
       // On uncoated/newsprint, restoreRules override yn0/g2/cmyk-cmy/out and pin zkReg to (r, 1, 0),
-      // so only the press-independent zero-K shortcuts (zkReg, xB, k0, cmy0) remain active.
+      // so only the press-independent zero-K shortcuts (zkReg, zk flag, xB, k0, cmy0) remain active.
       if (p === zkProp) {
         const m = v.match(/color\(from var\((--gamut--v\d+)\) srgb-linear max\(0,sign\(min\(r,g,b\)\)\)/);
         if (!m) continue;
         v = `color(from var(${m[1]}) srgb-linear max(0,sign(min(r,g,b))) 1 0/1)`;
-      } else if (zkCond && v.includes(zkCond) && !v.includes('color(srgb-linear 0 1 0)') && !v.includes('--gamut--es-yn0')) {
+      } else if (hasBoolFlags && p === P + 'es-zk') {
+        v = `if(not style(${zkProp}:color(srgb-linear 1 1 0)):1;else:initial)`;
+      } else if (hasBoolFlags && (p === P + 'es-1l' || p === P + 'es-1d' || p === P + 'es-sk')) {
+        continue;
+      } else if (zkCond && v.includes(zkCond) && !v.includes('color(srgb-linear 0 1 0)') && !v.includes('--gamut--es-yn0') && p !== P + 'es-sk') {
         v = stripFirstBranch(v, is1DPrefix);
       } else {
         continue;
@@ -225,15 +232,25 @@ function specializePressIf(ifDecls, decls, o) {
       outDecls.push([p, v]);
       continue;
     }
-    if (p === zkProp) {
-      const mPress = v.match(/^if\((?:not style\(--gamut--e[\da-f]+\)|\(not style\(--gamut-press\)\) or style\(--gamut-press:fogra39\)):/);
-      const inner = mPress ? unwrapIfBranch(v, mPress[0]) : null;
-      if (inner) v = inner;
+    if (p === P + 'es-1l' || (hasBoolFlags && v.startsWith(`if(style(${P}es-1l):`) && p !== zkProp)) {
+      continue;
+    } else if (p === P + 'es-1d') {
+      v = v.replace(`style(${P}es-1l) or `, '');
+    } else if (p === zkProp) {
+      const m1l = v.match(/^if\(style\(--gamut--es-1l\):[^;]+;(?:\(not style\(--gamut--e[\da-f]+\)\)|not style\(--gamut--e[\da-f]+\)|\(\(not style\(--gamut-press\)\) or style\(--gamut-press:fogra39\)\)):([\s\S]+)$/);
+      if (m1l) {
+        const inner = unwrapIfBranch('if(' + m1l[1], 'if(');
+        if (inner) v = inner;
+      } else {
+        const mPress = v.match(/^if\((?:not style\(--gamut--e[\da-f]+\)|\(not style\(--gamut-press\)\) or style\(--gamut-press:fogra39\)):/);
+        const inner = mPress ? unwrapIfBranch(v, mPress[0]) : null;
+        if (inner) v = inner;
+      }
     } else if (p === G + 'cmyk-k') {
       continue;
     } else if (v.includes('round(clamp(.54,')) {
       continue;
-    } else if (v.includes('color(srgb-linear 0 1 0)') && v.includes(':lab(50 0 0);else:')) {
+    } else if ((v.includes('color(srgb-linear 0 1 0)') || (skipKCond && v.startsWith(`if(${skipKCond}:`))) && v.includes(':lab(50 0 0);else:')) {
       continue;
     }
     if (p === out && v.startsWith('if((not style(--gamut-paper-sim))')) {
@@ -244,20 +261,21 @@ function specializePressIf(ifDecls, decls, o) {
     }
     if (v.includes(tacDefault)) {
       const escTac = tacDefault.replace(/[()]/g, '\\$&');
+      const esc1D = is1DCond.replace(/[()]/g, '\\$&');
       if (o.tac === 3) {
         if (p === G + 'cmyk-cmy') {
-          const m1 = v.match(new RegExp(`^if\\(${escTac} and (style\\(${zkProp}:color\\(srgb-linear 0 0 1\\)\\):[^;]+);else:`));
+          const m1 = v.match(new RegExp(`^if\\(${escTac} and (${esc1D}:[^;]+);else:`));
           if (m1) v = `if(${m1[1]};else:${decls.find(([dp]) => dp === p)?.[1] ?? ''})`;
         } else {
           v = v.replaceAll(` and ${tacDefault}`, '').replaceAll(`${tacDefault} and `, '');
         }
       } else {
         if (p === out) {
-          v = stripFirstBranch(v, `style(${zkProp}:color(srgb-linear 0 0 1)) and ${tacDefault}:`);
+          v = stripFirstBranch(v, `${is1DCond} and ${tacDefault}:`);
         } else if (p === G + 'cmyk-cmy') {
-          const inner = v.match(new RegExp(`^if\\(${escTac} and style\\(${zkProp}:color\\(srgb-linear 0 0 1\\)\\):[^;]+;else:([\\s\\S]+)\\)$`))?.[1];
+          const inner = v.match(new RegExp(`^if\\(${escTac} and ${esc1D}:[^;]+;else:([\\s\\S]+)\\)$`))?.[1];
           if (inner) {
-            const tacMarker = `if(${tacDefault} and ((not style(${zkProp}:color(srgb-linear 1 1 0))) and (not style(${zkProp}:color(srgb-linear 0 1 0)))):.75;else:`;
+            const tacMarker = `if(${tacDefault} and ${skipKCond}:.75;else:`;
             const idx = inner.indexOf(tacMarker);
             if (idx >= 0) {
               let depth = 1, end = -1;
@@ -417,10 +435,12 @@ export function controlCall(part,got,decls,rules,reachable) {
     if (validPress(profile)) rows=press(decls,profile);
   }
   if (!rows) return;
+  let pressZkProp = null;
   const keepRules = rules.flatMap((r) => {
     const isPressIf = (part === 'soft-proof' || part === 'cmyk-from') && r.chain.some(([n, p]) => n === 'supports' && isFastIfParams(p) && !p.includes('-apple-system-body'));
     if (isPressIf) {
       const next = specializePressIf(r.decls, decls, profile);
+      pressZkProp ??= next.find(([, v]) => v.includes('sign(min(r,g,b))'))?.[0] ?? null;
       return next.length ? [{ ...r, decls: next }] : [];
     }
     if (r.chain.some(([n, p]) =>
@@ -428,6 +448,18 @@ export function controlCall(part,got,decls,rules,reachable) {
         || ((contrast.includes(part) || part === 'soft-proof' || part === 'cmyk-from') && isNaryMixParams(p))))) return [];
     return [r];
   });
+  if (pressZkProp) {
+    const rowsMap = new Map(rows);
+    const g0BaseVal = rowsMap.get(pressZkProp);
+    if (g0BaseVal && /^lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)$/.test(g0BaseVal)) {
+      const refZk = `var(${pressZkProp})`;
+      for (const [rp, rv] of rowsMap) {
+        if (rp !== pressZkProp && rv.includes(refZk)) rowsMap.set(rp, rv.replaceAll(refZk, g0BaseVal));
+      }
+      rowsMap.delete(pressZkProp);
+      rows = [...rowsMap];
+    }
+  }
   const wide=wideRows(part,decls,rows);
   const atRules=wide.length ? [...keepRules,{chain:[['container','style(--gamut-target:display-p3) or style(--gamut-target:rec2020)']],decls:wide}] : keepRules;
   return {key:JSON.stringify(profile),decls:reachable(rows,atRules.flatMap(r=>r.decls)),atRules};
@@ -807,7 +839,33 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
   if (pressIfRule) {
     const rowsMap = new Map(rows);
     const next = specializePressIf(entries(pressIfRule), decls, o);
+    // Align base k1/cmy1 with @supports(if) where g0 was inlined (since zkReg holds the 7-state flag inside if()):
+    // substituting g0Expr into base lets k1/cmy1 share `--gamut--v*b` and dedupTargets factors g0 once into `--gamut--b*`.
+    const zkPropInIf = next.find(([, v]) => v.includes('sign(min(r,g,b))'))?.[0];
+    const g0BaseVal = zkPropInIf ? rowsMap.get(zkPropInIf) : null;
+    if (g0BaseVal && /^lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)$/.test(g0BaseVal)) {
+      const refZk = `var(${zkPropInIf})`;
+      for (const [rp, rv] of rowsMap) {
+        if (rp !== zkPropInIf && rv.includes(refZk)) rowsMap.set(rp, rv.replaceAll(refZk, g0BaseVal));
+      }
+      rowsMap.delete(zkPropInIf);
+    }
     pressIfRule.removeAll();
+    // Hoist the shared inner stage-1 forward color inside `g2` (`v9`) so base and @supports(if) share `v9b` cleanly.
+    for (let i = 0; i < next.length; i++) {
+      const [prop, val] = next[i];
+      const baseV = rowsMap.get(prop);
+      if (!baseV || !val.startsWith('if(') || !val.includes('var(--gamut--es-yn0)')) continue;
+      const mG2 = val.match(/if\((style\(--gamut--v\d+:color\(srgb-linear 0 0 0\)\):color\(from var\(--gamut--v\d+\) var\(--gamut--es-yn0\)\/1\));else:(color\(from color-mix\(in srgb-linear,[^;]+?var\(--gamut--e[\da-f]+\)\/1\))\)/);
+      if (mG2 && baseV.includes(mG2[2])) {
+        const innerProp = P + 'g2s', innerBk = P + 'g2sb';
+        rowsMap.set(innerBk, mG2[2]);
+        rowsMap.set(innerProp, `var(${innerBk})`);
+        rowsMap.set(prop, baseV.replace(mG2[2], `var(${innerProp})`));
+        next[i] = [prop, val.replace(mG2[0], `var(${innerProp})`)];
+        pressIfRule.append({ prop: innerProp, value: `if(${mG2[1]};else:var(${innerBk}))` });
+      }
+    }
     for (let [prop, val] of next) {
       if (val.startsWith('if(') && val.endsWith(')') && rowsMap.has(prop)) {
         let depth = 1, splitAt = -1;
@@ -819,13 +877,16 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
         if (splitAt > 0 && val.length - splitAt > 40 && !val.slice(splitAt + 6, -1).includes('if(')) {
           const bk = prop + 'b';
           const elseVal = val.slice(splitAt + 6, -1);
-          rowsMap.set(bk, prop === out ? elseVal : rowsMap.get(prop));
-          rowsMap.set(prop, prop === out && o.paperSim ? rowsMap.get(prop) : `var(${bk})`);
-          val = `${val.slice(0, splitAt)};else:var(${bk}))`;
+          const canShare = prop === out || elseVal === rowsMap.get(prop);
+          if (canShare) {
+            rowsMap.set(bk, prop === out ? elseVal : rowsMap.get(prop));
+            rowsMap.set(prop, prop === out && o.paperSim ? rowsMap.get(prop) : `var(${bk})`);
+            val = `${val.slice(0, splitAt)};else:var(${bk}))`;
+          }
         }
       } else if (prop === G + 'cmyk-cmy' && !val.startsWith('if(') && rowsMap.has(prop)) {
         // Non-default TAC (`o.tac !== 3`): hoist shared inner cmy2 expression between base & @supports!
-        const mC2 = val.match(/if\(style\(--gamut--v\d+:color\(srgb-linear 0 0 1\)\):var\(--gamut--v\d+\);else:(color\(from color-mix\(in srgb-linear,var\(--gamut--v\d+\),.+?progress\(b,0,\.5\)\))\)/);
+        const mC2 = val.match(/if\((?:style\(--gamut--es-1d\)|style\(--gamut--v\d+:color\(srgb-linear 0 0 1\)\)):var\(--gamut--v\d+\);else:(color\(from color-mix\(in srgb-linear,var\(--gamut--v\d+\),.+?progress\(b,0,\.5\)\))\)/);
         if (mC2 && rowsMap.get(prop).includes(mC2[1])) {
           rowsMap.set(P + 'c2b', mC2[1]);
           rowsMap.set(prop, rowsMap.get(prop).replace(mC2[1], `var(${P}c2b)`));
@@ -838,14 +899,29 @@ export function bindControls(sheet,part,o,postcss,read,reachable,fit,pressSurfac
     const dedupTargets = [
       /lch\(from var\(--gamut--v\d+\) none none none\/calc\(h\*\.0055\)\)/,
       /lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)/,
-      /l c calc\(h - 183\.66\*\(alpha - \.01\)\)\/none/,
+      /lab\(from var\(--gamut--v9\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)/,
+      /l c calc\(h - (?:183\.66\*\(alpha - \.01\)|181\.82\*alpha)\)\/none/,
       /calc\(alpha\*30\*\(l - 50\) \+ 50\) a b\/none/,
       /50 0 0\/clamp\(\.15,\.5 \+ a,\.85\)/,
       /pow\(hypot\(l - 50,a,b\),2\)/,
       /calc\(min\(100,l\)\*\.1 \+ 45\) a b/,
       /min\(1,4\*alpha\/max\(1e-6,r \+ g \+ b\)\)/,
       /l calc\(a\*alpha\) b\/var\(--gamut--e[\da-f]+\)/,
+      /l calc\(a\*alpha\) b\/calc\(\.0242\/\(pow\(hypot\(l - 50,a\*alpha,b\),2\) \+ \.0242\)\)/,
+      /calc\(alpha\*18\.182\*\(l - 50\) \+ 50\) calc\(a\*18\.182\*alpha\) calc\(b\*18\.182\*alpha\)\/1/,
+      /color\(from var\(--gamut--v\d+\) srgb-linear none none none\/calc\(r\*\.5 \+ \.5\)\)/,
+      /color-mix\(in lab,lab\(from var\(--gamut--v10\) calc\(55 - \.1\*l\) calc\(a\*-1\) calc\(b\*-1\)\/none\),var\(--gamut--es-wl\)\)/,
+      /color\(srgb-linear 0 0 0\)/,
+      /\(b - \(\.64334 \+ r\*\(-\.13575 - \.095223\*g\) - \.40479\*g \+ alpha\*\(-1\.2867 \+ r\*\(\.13994 \+ \.091358\*g\) \+ \.39964\*g\)\)\)\/min\(-\.01,-1\.8878 \+ r\*\(\.58587 - \.42486\*g\) \+ 1\.1903\*g \+ alpha\*\(1\.8528 \+ r\*\(-\.58384 \+ \.41511\*g\) - 1\.1733\*g\)\)/,
+      /r\*\(-\.468 \+ g\*\(\.588 - \.0655\*b\) \+ \.0584\*b\) \+ g\*\(-1 \+ \.118\*b\) - \.0937\*b/,
+      /r\*\(-\.144 \+ g\*\(\.165 - \.25\*b\) \+ \.318\*b\) \+ g\*\(-\.602 \+ \.654\*b\) - b/,
       /max\(0,sign\(min\(r,g \+ \.04,b\)\),min\(max\(0,sign\(r\)\),max\(0,sign\(max\(r,g,b\) - 1\)\)\),min\(max\(0,sign\(g - 1\)\),max\(0,sign\(1 - b\)\)\)\)/,
+      /\(-51\.833 \+ alpha\*\(39\.684 \+ alpha\*\(-131\.163 \+ 123\.324\*alpha\)\)\)/,
+      /\(-14\.728 \+ alpha\*\(-178\.108 \+ alpha\*\(686\.373 - 479\.1\*alpha\)\)\)/,
+      /\(-37\.749 \+ alpha\*\(-92\.11 \+ alpha\*\(-\.924 \+ 112\.068\*alpha\)\)\)/,
+      /\(88\.848 \+ alpha\*\(-14\.728 \+ alpha\*\(-89\.054 \+ alpha\*\(228\.791 - 119\.775\*alpha\)\)\)\)/,
+      /pow\(1 \+ \.015\*abs\(l - 50\),-2\)/,
+      /pow\(1 \+ \.02925\*c,-2\)/,
     ];
     let bIdx = 0;
     for (const re of dedupTargets) {

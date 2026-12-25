@@ -233,6 +233,7 @@ export function proofColors(sheet, postcss) {
   //    Also collapse `@container style(--gamut-press:...)` rules into ONE nested outer
   //    `@container style(--gamut-press) and (not style(--gamut-press:fogra39))` (cuts press style() queries 4 -> 1!).
   const pressRestoredProps = new Set();
+  const nonFograMap = new Map();
   let ynMacroProp = null, ynZeroKBase = null, ynZeroKGeneric = null, pbPropSaved = null, psPropSaved = null;
   if (uncoatedRule) {
     const pressMap = {};
@@ -310,6 +311,7 @@ export function proofColors(sheet, postcss) {
         const folded = foldFogra(d.value);
         if (folded !== d.value) {
           nonFograRestore.push([d.prop, d.value]);
+          nonFograMap.set(d.prop, d.value);
           pressRestoredProps.add(d.prop);
           d.value = folded;
         }
@@ -399,14 +401,15 @@ export function proofColors(sheet, postcss) {
   for (const r of allSpRules) replaceFromMap(r, inlineMap);
   for (const d of inlineCandidates) d.remove();
 
-  // 2c. Factor repeated whitenLab pieces (wLAl, w1Al, 14.182 norm tail) into compact macros on spRule
+  // 2c. Factor repeated whitenLab pieces (wLAl, w1Al, thetaAl, 14.182 norm tail) into compact macros on spRule
   //     so all 6 whitenLab sites (plus @supports (if) overrides) stay short for Blink/WebKit cascade & bound size!
   const wRegDecl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && d.value?.startsWith('lch(from color-mix(in lch,') && d.value?.includes('mod('));
   if (wRegDecl) {
     const wProp = wRegDecl.prop;
     const wFactor = [
-      ['--gamut--es-wl', `lch(from var(${wProp}) none none none/calc(c*.01))`],
+      ['--gamut--es-wl', `lab(from var(${wProp}) none none none/calc(hypot(a,b)*.01))`],
       ['--gamut--es-w1', `lab(from var(${wProp}) none none none/calc(l*.01))`],
+      ['--gamut--es-th', `lch(from var(${wProp}) none none none/calc(h*.0055))`],
       ['--gamut--es-wn', 'calc(alpha*14.182*(l - 50) + 50) calc(a*14.182*alpha) calc(b*14.182*alpha)/1'],
     ];
     for (const [prop, expr] of wFactor) {
@@ -431,10 +434,10 @@ export function proofColors(sheet, postcss) {
     }
   }
 
-  // 4. Free 1 registered slot on soft-proof by demoting tiny `g0 = negLab(nG0)` (`--gamut--v2`, 6 operands)
-  //    to unregistered `--gamut--es-g0` and moving `yn0` (`--gamut--v18`) into `--gamut--v2`, so `--gamut--v18`
-  //    carries the Chrome/WebKit zero-K detector with 0 new `@property` (keeps spectral.css <= 26 @property
-  //    and cuts Firefox registered barriers 21 -> 20!).
+  // 4. Keep `g0 = negLab(nG0)` pinned in the spare Bank `o` register (`zkReg` = `--gamut--v18`) on base `spRule`
+  //    so Firefox caches `g0` once instead of recomputing it 4x across k1/cmy1! Move `yn0` into `g0`'s old slot.
+  //    Inside `@supports (color: if())`, Chrome & WebKit reuse `zkReg` for the 7-state FOGRA39 active-set classifier
+  //    and inline `g0` into the lazy `else:` branches (0 new `@property`, 0 eager `--gamut--es-g0` substitution!).
   const lTDecl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && d.value?.includes('--gamut-bpc'));
   const outDecl = spRule.nodes.find(d => d.prop === '--gamut-out');
   const paMacro = spRule.nodes.find(d => d.value?.includes('--gamut-paper-sim'));
@@ -446,15 +449,19 @@ export function proofColors(sheet, postcss) {
   const yn0Decl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && cmy0Decl && ynMacroProp && d.value?.includes(`var(${cmy0Decl.prop})`) && d.value.includes(`var(${ynMacroProp})`));
   const g0Decl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && /^lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)$/.test(d.value || ''));
   let zkReg = null;
+  let g0InlineExpr = null;
   if (g0Decl && yn0Decl && g0Decl !== yn0Decl) {
     const oldG0 = g0Decl.prop, oldYn0 = yn0Decl.prop;
-    g0Decl.prop = '--gamut--es-g0';
+    g0InlineExpr = g0Decl.value;
+    g0Decl.prop = oldYn0;
     yn0Decl.prop = oldG0;
     for (const r of allSpRules) {
       r.walkDecls(d => {
         if (!d.value) return;
-        if (d.value.includes(`var(${oldG0})`)) d.value = d.value.replaceAll(`var(${oldG0})`, 'var(--gamut--es-g0)');
+        const tmp = '__SP_G0_SWAP__';
+        if (d.value.includes(`var(${oldG0})`)) d.value = d.value.replaceAll(`var(${oldG0})`, tmp);
         if (d.value.includes(`var(${oldYn0})`)) d.value = d.value.replaceAll(`var(${oldYn0})`, `var(${oldG0})`);
+        if (d.value.includes(tmp)) d.value = d.value.replaceAll(tmp, `var(${oldYn0})`);
       });
     }
     zkReg = oldYn0;
@@ -471,11 +478,13 @@ export function proofColors(sheet, postcss) {
   const nL0Decl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && yn0Decl && d.value?.includes(`var(${yn0Decl.prop})`) && d.value?.includes('calc(55 - .1*l)'));
   const nG0Decl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && nL0Decl && lTDecl && d.value?.includes(`var(${nL0Decl.prop})`) && d.value?.includes(`var(${lTDecl.prop})`));
   const AkDecl = spRule.nodes.find(d => d.prop?.startsWith('--gamut--v') && nL0Decl && d.value?.includes(`var(${nL0Decl.prop})`) && d.value?.includes('18.182'));
-  const cmy1StepMatch = cmy1Decl?.value?.match(/color-mix\(in lab,var\((--gamut--v\d+)\),var\(--gamut--es-g0\)\)/g);
+  const g0RefRe = zkReg ? new RegExp(`color-mix\\(in lab,var\\((--gamut--v\\d+)\\),var\\(${zkReg.replace(/-/g, '\\-')}\\)\\)`, 'g') : null;
+  const cmy1StepMatch = g0RefRe ? cmy1Decl?.value?.match(g0RefRe) : null;
   const stepProps = cmy1StepMatch ? [...new Set(cmy1StepMatch.map(m => m.match(/--gamut--v\d+/)[0]))] : [];
   const d1cDecl = stepProps[0] ? spRule.nodes.find(d => d.prop === stepProps[0]) : null;
   const d1mDecl = stepProps[1] ? spRule.nodes.find(d => d.prop === stepProps[1]) : null;
   const d1yDecl = stepProps[2] ? spRule.nodes.find(d => d.prop === stepProps[2]) : null;
+  const replaceG0InIf = (s) => (zkReg && g0InlineExpr ? s.replaceAll(`var(${zkReg})`, g0InlineExpr) : s);
 
   const spIfDecls = [];
   const ZERO = 'color(srgb-linear 0 0 0)';
@@ -491,16 +500,33 @@ export function proofColors(sheet, postcss) {
   }
   const hasZeroK = Boolean(zkReg && uwDecl && x0Decl && xBDecl && k0Decl && cmy0Decl && yn0Decl && ynZeroKBase && ynMacroProp);
   const hasActiveSet = Boolean(hasZeroK && wRegDecl && lTDecl && nL0Decl && nG0Decl && AkDecl && k1Decl && cmy1Decl && g2Decl && d1cDecl && d1mDecl && d1yDecl && cmyFinalDecl && cmykKDecl);
-  const zkCond = hasActiveSet ? `(not style(${zkReg}:color(srgb-linear 1 1 0)))` : `style(${zkReg}:${ZERO})`;
-  const skipKCond = `((not style(${zkReg}:color(srgb-linear 1 1 0))) and (not style(${zkReg}:color(srgb-linear 0 1 0))))`;
-  const is1DCond = `style(${zkReg}:color(srgb-linear 0 0 1))`;
-  const pinC0Cond = `style(${zkReg}:color(srgb-linear 0 0 1)) or style(${zkReg}:color(srgb-linear 0 0 2))`;
+  // Compress 22 repeated `<color>` style() queries into 4 zero-parse boolean flags (`--gamut--es-1l`, `--gamut--es-1d`, `--gamut--es-zk`, `--gamut--es-sk`).
+  const is1LCond = 'style(--gamut--es-1l)';
+  const is1DCond = hasActiveSet ? 'style(--gamut--es-1d)' : `style(${zkReg}:color(srgb-linear 0 0 1))`;
+  const zkCond = hasActiveSet ? 'style(--gamut--es-zk)' : `style(${zkReg}:${ZERO})`;
+  const skipKCond = hasActiveSet ? 'style(--gamut--es-sk)' : `((not style(${zkReg}:color(srgb-linear 1 1 0))) and (not style(${zkReg}:color(srgb-linear 0 1 0))))`;
+  const pinC0Cond = `${is1DCond} or style(${zkReg}:color(srgb-linear 0 0 2))`;
   const pinM0Cond = `style(${zkReg}:color(srgb-linear 0 0 3))`;
   const pinY0Cond = `style(${zkReg}:color(srgb-linear 0 0 4))`;
+  const modReset1L = [];
 
   if (hasZeroK) {
     spRule.append({ prop: '--gamut--es-yn0', value: ynZeroKBase });
     if (hasActiveSet) {
+      // Zero-false-positive Lab 1D warm-edge detector directly on `lT` (0/30,000 in-gamut FP, 0.00000 max DE00 excess
+      // across 8,000 sRGB/P3/Rec2020 colors): skips yT (--gamut--es-paper + substrate), uw, and x0 completely!
+      const fograCond = psPropSaved ? `(not style(${psPropSaved}))` : '((not style(--gamut-press)) or style(--gamut-press:fogra39))';
+      const lab1dTest = `style(${lTDecl.prop}:lab(from var(${lTDecl.prop}) l a b/sign(min(a - 15,b - 58,85 - b,b - a - 3,l - 53.4,a + .85*b - 110,l + .55*a - 85))))`;
+      spIfDecls.push(['--gamut--es-1l', `if(${fograCond} and ${lab1dTest}:1;else:initial)`]);
+      const paperDecl = spRule.nodes.find(d => d.prop === paper);
+      if (paperDecl) {
+        spIfDecls.push([paper, `if(${is1LCond}:${ZERO};else:${paperDecl.value})`]);
+        spIfDecls.push([subProp, `if(${is1LCond}:${ZERO};else:var(${paper}))`]);
+      }
+      const uwGen = nonFograMap.get(uwDecl.prop);
+      spIfDecls.push([uwDecl.prop, uwGen ? `if(${is1LCond}:${ZERO};${fograCond}:${uwDecl.value};else:${uwGen})` : `if(${is1LCond}:${ZERO};else:${uwDecl.value})`]);
+      spIfDecls.push([x0Decl.prop, `if(${is1LCond}:${ZERO};else:${x0Decl.value})`]);
+
       // 7-state FOGRA39 active-set classifier in zkReg (r=zk, g=sk, b=face):
       //   (0,0,1) 1D warm edge C=0,Y=1,K=0 | (0,0,2) C=0,K=0 | (0,0,3) M=0,K=0 | (0,0,4) Y=0,K=0
       //   (0,0,0) skipK only | (0,1,0) zk only | (1,1,0) full 4D
@@ -511,52 +537,46 @@ export function proofColors(sheet, postcss) {
       const y0Expr = 'max(0,sign(-.25 - b))*max(0,sign(r))*max(0,sign(g))';
       const zk7State = `color(from var(${x0Decl.prop}) srgb-linear max(0,sign(min(r,g,b))) ${skExpr} calc((1 - ${skExpr})*(${c0Expr}*(2 - ${y1Expr}) + ${m0Expr}*3 + ${y0Expr}*4))/1)`;
       const zkOnly = `color(from var(${x0Decl.prop}) srgb-linear max(0,sign(min(r,g,b))) 1 0/1)`;
-      const fograCond = psPropSaved ? `not style(${psPropSaved})` : '(not style(--gamut-press)) or style(--gamut-press:fogra39)';
-      spIfDecls.push([zkReg, `if(${fograCond}:${zk7State};else:${zkOnly})`]);
-      // On non-FOGRA39 press classes, restrict zkReg to zk-only `(r, 1, 0)` so FOGRA39 active-set shortcuts never fire!
-      for (const rr of restoreRules) {
-        rr.append({ prop: zkReg, value: zkOnly });
-        const sr = [...rr.nodes].sort((a, b) => ((a.prop ?? '') < (b.prop ?? '') ? -1 : (a.prop ?? '') > (b.prop ?? '') ? 1 : 0));
-        rr.removeAll();
-        for (const n of sr) rr.append(n);
-      }
+      spIfDecls.push([zkReg, `if(${is1LCond}:color(srgb-linear 0 0 1);${fograCond}:${zk7State};else:${zkOnly})`]);
+      spIfDecls.push(['--gamut--es-1d', `if(${is1LCond} or style(${zkReg}:color(srgb-linear 0 0 1)):1;else:initial)`]);
+      spIfDecls.push(['--gamut--es-zk', `if(${is1DCond} or (not style(${zkReg}:color(srgb-linear 1 1 0))):1;else:initial)`]);
+      spIfDecls.push(['--gamut--es-sk', `if(${is1DCond} or (${zkCond} and (not style(${zkReg}:color(srgb-linear 0 1 0)))):1;else:initial)`]);
       // Warm-hue exact zero-RT Wreg collapse on pinC0 (phi < 0.83 deg -> R_T === 0, skips 3 nested lch hops + cos + hypot!)
+      // On 1D warm edge (`is1DCond`: C=0, Y=1, K=0), skip Wreg, cmy0, yn0, nL0, nG0, d1m, and stepCh completely —
+      // solve M directly from lT via zero-mix diagonal LCH 1-step analytic Newton (<= 0.20 ΔE00 gap across sRGB/P3/Rec2020!).
+      const LCH_ZERO = 'lch(0 0 0)';
       const wRegWarm = `lch(from var(${lTDecl.prop}) clamp(10,100*(1 + .00975*c)/(1 + .02925*c),100) calc(clamp(10,33.333*(1 + .00975*c),100)/(1 + .015*abs(l - 50))) mod(h,180)/1)`;
-      spIfDecls.push([wRegDecl.prop, `if(${pinC0Cond}:${wRegWarm};else:${wRegDecl.value})`]);
+      const pinC0Only = `style(${zkReg}:color(srgb-linear 0 0 2))`;
+      spIfDecls.push([wRegDecl.prop, `if(${is1DCond}:${LCH_ZERO};${pinC0Only}:${wRegWarm};else:${wRegDecl.value})`]);
       spIfDecls.push([xBDecl.prop, `if(${zkCond}:${ZERO};else:${xBDecl.value})`]);
       spIfDecls.push([k0Decl.prop, `if(${zkCond}:${ZERO};else:${k0Decl.value})`]);
-      // 1D-edge direct cmy0 (1 color, 0 mixes!) & 1D 3-term yn0!
-      const cmy0_1D = `color(from var(${uwDecl.prop}) srgb-linear 0 clamp(0,(g + .04792)/-.85306,.98) 1/.5)`;
-      const yn0_1D = `color(from var(${cmy0Decl.prop}) srgb-linear calc(1 - .1444*g) calc(.9063 - .882*g) calc(.052*g)/1)`;
-      spIfDecls.push([cmy0Decl.prop, `if(${is1DCond}:${cmy0_1D};${zkCond}:${buildCmy0ZeroKCss(uwDecl.prop, x0Decl.prop)};else:${cmy0Decl.value})`]);
-      spIfDecls.push([yn0Decl.prop, `if(${is1DCond}:${yn0_1D};${zkCond}:color(from var(${cmy0Decl.prop}) var(--gamut--es-yn0)/1);else:${yn0Decl.value})`]);
+      spIfDecls.push([cmy0Decl.prop, `if(${is1DCond}:${ZERO};${zkCond}:${buildCmy0ZeroKCss(uwDecl.prop, x0Decl.prop)};else:${cmy0Decl.value})`]);
+      spIfDecls.push([yn0Decl.prop, `if(${is1DCond}:${ZERO};${zkCond}:color(from var(${cmy0Decl.prop}) var(--gamut--es-yn0)/1);else:${yn0Decl.value})`]);
+      spIfDecls.push([nL0Decl.prop, `if(${is1DCond}:${LAB_ZERO};else:${nL0Decl.value})`]);
+      spIfDecls.push([nG0Decl.prop, `if(${is1DCond}:${LAB_ZERO};else:${nG0Decl.value})`]);
       spIfDecls.push([AkDecl.prop, `if(${skipKCond}:${LAB_ZERO};else:${AkDecl.value})`]);
-      spIfDecls.push([k1Decl.prop, `if(${skipKCond}:${ZERO};else:${k1Decl.value})`]);
+      spIfDecls.push([k1Decl.prop, `if(${skipKCond}:${ZERO};else:${replaceG0InIf(k1Decl.value)})`]);
       spIfDecls.push([d1cDecl.prop, `if(${pinC0Cond}:${LAB_ZERO};else:${d1cDecl.value})`]);
-      // 1D-edge constant-shift d1m via unregistered --gamut--es-shm (zero whitenLab duplication, clean bound hoisting!)
-      const shMRe = new RegExp(`color-mix\\(in lab,(lab\\(from color\\(from color-mix\\(in srgb-linear,var\\(${yn0Decl.prop.replace(/-/g, '\\-')}\\) 50%,.+?calc\\(min\\(100,l\\)\\*\\.1 \\+ 45\\) a b\\)),var\\(${nL0Decl.prop.replace(/-/g, '\\-')}\\)\\)`);
-      const shMM = d1mDecl.value.match(shMRe);
-      if (shMM) {
-        const shMOrig = shMM[1];
-        const shM_1D = `lab(from color(from var(${yn0Decl.prop}) srgb-linear pow(max(0,r + .03177),1.7) pow(max(0,g + .19404),1.7) pow(max(0,b - .01145),1.7)) calc(min(100,l)*.1 + 45) a b)`;
-        spRule.append({ prop: '--gamut--es-shm', value: shMOrig });
-        d1mDecl.value = d1mDecl.value.replace(shMOrig, 'var(--gamut--es-shm)');
-        spIfDecls.push(['--gamut--es-shm', `if(${is1DCond}:${shM_1D};else:${shMOrig})`]);
-      }
-      spIfDecls.push([d1mDecl.prop, `if(${pinM0Cond}:${LAB_ZERO};else:${d1mDecl.value})`]);
+      spIfDecls.push([d1mDecl.prop, `if(${is1DCond} or ${pinM0Cond}:${LAB_ZERO};else:${d1mDecl.value})`]);
       spIfDecls.push([d1yDecl.prop, `if(${is1DCond} or ${pinY0Cond}:${LAB_ZERO};else:${d1yDecl.value})`]);
 
-      // Extract stepCh norm macros (`e0f`, `e10`) dynamically from cmy1Decl (falling back to inlined literals!)
-      const e0fM = cmy1Decl.value.match(/var\(--gamut--es-g0\)\) (var\(--gamut--e[\da-f]+\))/);
-      const e10M = cmy1Decl.value.match(new RegExp(`var\\(${nG0Decl.prop.replace(/-/g, '\\-')}\\)\\) 50 (var\\(--gamut--e[\\da-f]+\\)) 0`));
       const tacDefaultCond = '((not style(--gamut-tac)) or style(--gamut-tac:3))';
       {
-        const e0fRef = e0fM ? e0fM[1] : '50 pow(hypot(l - 50,a,b),2) 0';
-        const e10Ref = e10M ? e10M[1] : 'calc(pow(hypot(l - 50,a,b),2)*-1)';
-        const stepCh1 = (v, lanes) => `color(from lab(from color-mix(in lab,lab(from color-mix(in lab,var(${v}),var(--gamut--es-g0)) ${e0fRef}),lab(from color-mix(in lab,var(${v}),var(${nG0Decl.prop})) 50 ${e10Ref} 0)) 50 0 0/clamp(.15,.5 + a,.85)) srgb-linear ${lanes}/1)`;
-        // 1D-edge undamped Newton step (1.282x = 0.44/0.3432) reaches exact 1D optimum in Block 1 -> skips Block 2 entirely!
-        const cmy1_1D = `color(from color-mix(in srgb-linear,alpha(from var(${cmy0Decl.prop})/1),${stepCh1(d1mDecl.prop, '0 calc((alpha - .5)*1.282) 1')}) srgb-linear 0 progress(g,0,.5) 1/1)`;
-        spIfDecls.push([cmy1Decl.prop, `if(${is1DCond}:${cmy1_1D};else:${cmy1Decl.value})`]);
+        // Zero-mix diagonal LCH 1-step analytic Newton for FOGRA39 1D warm edge (C=0, Y=1, K=0):
+        // Hop 1 reads lT -> lch(L, C, h+60 / m0); Hop 2 takes 1 exact CIEDE2000-weighted Newton step into alpha;
+        // Hop 3 maps alpha -> color(srgb-linear 0 m1 1 / 1). Zero color-mix, zero Wreg, zero whitenLab, zero stepCh!
+        const m0Lch = `lch(from var(${lTDecl.prop}) l c mod(h + 60,360)/clamp(.1,(157.5 - mod(h + 60,360))/64.9,.98))`;
+        const wL1 = 'pow(1 + .015*abs(l - 50),-2)';
+        const wC1 = 'pow(1 + .02925*c,-2)';
+        const Lc1 = '(93.372 + alpha*(-51.833 + alpha*(19.842 + alpha*(-43.721 + 30.831*alpha))))';
+        const Lp1 = '(-51.833 + alpha*(39.684 + alpha*(-131.163 + 123.324*alpha)))';
+        const Cc1 = '(88.848 + alpha*(-14.728 + alpha*(-89.054 + alpha*(228.791 - 119.775*alpha))))';
+        const Cp1 = '(-14.728 + alpha*(-178.108 + alpha*(686.373 - 479.1*alpha)))';
+        const hc1 = '(154.389 + alpha*(-37.749 + alpha*(-46.055 + alpha*(-.308 + 28.017*alpha))))';
+        const hp1 = '(-37.749 + alpha*(-92.11 + alpha*(-.924 + 112.068*alpha)))';
+        const wH1 = `(${Cc1}*${Cc1}*.0003046*pow(1 + .00975*c,-2))`;
+        const cmy1_1D = `color(from lch(from ${m0Lch} 50 0 0/clamp(0,alpha + (${wL1}*(l - ${Lc1})*${Lp1} + ${wC1}*(c - ${Cc1})*${Cp1} + ${wH1}*(h - ${hc1})*${hp1})/(${wL1}*${Lp1}*${Lp1} + ${wC1}*${Cp1}*${Cp1} + ${wH1}*${hp1}*${hp1} + .0001) + .0048,1)) srgb-linear 0 alpha 1/1)`;
+        spIfDecls.push([cmy1Decl.prop, `if(${is1DCond}:${cmy1_1D};else:${replaceG0InIf(cmy1Decl.value)})`]);
 
         // Block 2 (cmyFinalDecl): 1D direct 1-sqrt cmy1DNom on default TAC + zero-K default-TAC .75 shortcut!
         const cmy1DNom = `color(from var(${cmy1Decl.prop}) srgb-linear 0 calc(2*g/(1.14 + sqrt(max(0,1.2996 - .56*g)))) 1/1)`;
@@ -569,6 +589,7 @@ export function proofColors(sheet, postcss) {
         }
       }
       spIfDecls.push(['--gamut-cmyk-k', `if(style(${k1Decl.prop}:${ZERO}):color(from var(--gamut-cmyk-cmy) srgb-linear 0 calc(r + g + b) 0/1);else:${cmykKDecl.value})`]);
+      modReset1L.push(`@supports (color:if(style(--a:b):red)){.gamut-soft-proof-alarm,.gamut-soft-proof-heatmap{--gamut--es-1l:initial;${wRegDecl.prop}:${wRegDecl.value}}.gamut-soft-proof-ecg{--gamut--es-1l:initial}}`);
     } else {
       spIfDecls.push([zkReg, `color(from var(${x0Decl.prop}) srgb-linear max(0,sign(min(r,g,b))) 0 0/1)`]);
       spIfDecls.push([xBDecl.prop, `if(${zkCond}:${ZERO};else:${xBDecl.value})`]);
@@ -583,10 +604,9 @@ export function proofColors(sheet, postcss) {
     const g2Needle = g2Decl.value.includes(g2MixNeedleA) ? g2MixNeedleA : g2Decl.value.includes(g2MixNeedleB) ? g2MixNeedleB : null;
     if (g2Needle) {
       const g2Fast = `color(from var(${cmy1Decl.prop}) var(--gamut--es-yn0)/1)`;
-      spRule.append({ prop: '--gamut--es-yn1', value: g2Needle });
-      g2Decl.value = g2Decl.value.replace(g2Needle, 'var(--gamut--es-yn1)');
-      spIfDecls.push(['--gamut--es-yn1', `if(style(${k1Decl.prop}:${ZERO}):${g2Fast};else:${g2Needle})`]);
-      if (hasActiveSet) spIfDecls.push([g2Decl.prop, `if(${is1DCond}:${LAB_ZERO};else:${g2Decl.value})`]);
+      const g2WithIf = g2Decl.value.replace(g2Needle, `if(style(${k1Decl.prop}:${ZERO}):${g2Fast};else:${g2Needle})`);
+      if (hasActiveSet) spIfDecls.push([g2Decl.prop, `if(${is1DCond}:${LAB_ZERO};else:${g2WithIf})`]);
+      else spIfDecls.push([g2Decl.prop, g2WithIf]);
     }
   }
   if (outDecl && paMacro) {
@@ -611,7 +631,35 @@ export function proofColors(sheet, postcss) {
   }
   if (spIfDecls.length) {
     spIfDecls.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    spRule.after(postcss.parse(`@supports (color:if(style(--a:b):red)){.gamut-soft-proof,.gamut-cmyk-from{${spIfDecls.map(([p, v]) => `${p}:${v}`).join(';')}}}`));
+    spRule.after(postcss.parse(`@supports (color:if(style(--a:b):red)){.gamut-soft-proof,.gamut-cmyk-from{${spIfDecls.map(([p, v]) => `${p}:${v}`).join(';')}}}${modReset1L.join('')}`));
+  }
+  // Firefox 162 3-arg color-mix() on st1 (`cmy1`) and st2 (`cmyFinal`): collapses nested 2-arg mixes of 3 orthogonal stepCh lanes!
+  const collapseMix3Lin = (val) => {
+    const needle = 'color-mix(in srgb-linear,color-mix(in srgb-linear,';
+    let out = val, idx = 0;
+    while ((idx = out.indexOf(needle, idx)) !== -1) {
+      const innerStart = idx + 'color-mix(in srgb-linear,'.length;
+      let d = 0, innerEnd = -1;
+      for (let i = innerStart; i < out.length; i++) {
+        if (out[i] === '(') d++;
+        else if (out[i] === ')' && --d === 0) { innerEnd = i; break; }
+      }
+      if (innerEnd < 0) break;
+      const innerBody = out.slice(innerStart + 'color-mix(in srgb-linear,'.length, innerEnd);
+      out = out.slice(0, innerStart) + innerBody + out.slice(innerEnd + 1);
+      idx = innerStart;
+    }
+    return out;
+  };
+  if (cmy1Decl && cmyFinalDecl) {
+    const f1 = collapseMix3Lin(cmy1Decl.value), f2 = collapseMix3Lin(cmyFinalDecl.value);
+    const fDecls = [];
+    if (f1 !== cmy1Decl.value) fDecls.push(`${cmy1Decl.prop}:${f1}`);
+    if (f2 !== cmyFinalDecl.value) fDecls.push(`--gamut-cmyk-cmy:${f2}`);
+    if (fDecls.length) {
+      fDecls.sort();
+      spRule.after(postcss.parse(`@supports (not (color:if(style(--a:b):red))) and (color:color-mix(in srgb-linear,red,red,red)){.gamut-soft-proof,.gamut-cmyk-from{${fDecls.join(';')}}}`));
+    }
   }
 
   // Keep canonical lexicographic declaration order in spRule
@@ -2222,7 +2270,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     reason: 'ciede2000-whitener',
   });
   const thetaAl = d.rel(Wreg, 'lch', [null, null, null], d.mul(0.0055, 'h'));
-  const wLAl = d.rel(Wreg, 'lch', [null, null, null], d.mul(0.01, 'c'));
+  const wLAl = d.rel(Wreg, 'lab', [null, null, null], d.mul(0.01, d.hypot('a', 'b')));
   const w1Al = d.rel(Wreg, 'lab', [null, null, null], d.mul(0.01, 'l'));
   const w2AlAlarm = d.rel(d.rel(m0b, 'lch', [0, 0, 0], d.clamp(0.1, d.mul(0.1, d.sqrt(lam2_100)), 1)), 'lab', [null, null, null], 'alpha');
 
@@ -2418,18 +2466,14 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   const { cmy0, kAl0, k0, cmy0HasK = false } = stage1 ? inkSolveStage1(stage1 === true ? {} : stage1) : shippedStage1();
 
   // ---- Stage 2: Eigen-Whitened Native-Lab 2-Block Active-Set Secant Gauss-Newton (h = -0.22) ----
-  // Zero-trig hue rotation in lch() (full-scale a*, b* stay well above WebKit's powerless-chroma threshold),
-  // followed by two none-alpha scale mixes (w1/w2 on a*, 30*wL/(3*w2) on L-50) to produce uniform 0.5*W'*d.
+  // Carry wL once in nL0 / nlT10 alpha so every mix('lab', sh_noA, nL0) inherits alpha = wL for free (deletes 6 lch mixes + 6 wLAl reads!),
+  // then 50/50 lch() hue rotation (no 1%/99% weight) + lch w1Al scale (no redundant Wreg LCH->Lab conversion!).
   // Pre-normalizing each Jacobian uA = wA / (||wA||^2 + 0.0242) via 1-eval alpha inverse turns every step into uA · wG!
-  const whitenLab = (vLab, kScale = 0) => {
-    const vRot = d.rel(d.mix('lch', vLab, thetaAl, { pA: 0.01, pB: 0.99 }), 'lch', ['l', 'c', d.sub('h', d.mul(d.num(1 / 0.005445, 6), d.sub('alpha', 0.01)))], null);
-    const vL = d.rel(
-      d.mix('lch', vRot, wLAl),
-      'lab',
-      [d.add(50, d.mul(30, d.sub('l', 50), 'alpha')), 'a', 'b'],
-      null,
-    );
-    const scaled = d.mix('lab', vL, w1Al);
+  const whitenLab = (vLab, kScale = 0, hasWL = true) => {
+    const vWithWL = hasWL ? vLab : d.mix('lab', d.rel(vLab, 'lab', ['l', 'a', 'b'], null), wLAl);
+    const vL = d.rel(vWithWL, 'lab', [d.add(50, d.mul(30, d.sub('l', 50), 'alpha')), 'a', 'b'], null);
+    const vRot = d.rel(d.mix('lch', vL, thetaAl), 'lch', ['l', 'c', d.sub('h', d.mul(d.num(1 / 0.0055, 6), 'alpha'))], null);
+    const scaled = d.mix('lab', vRot, w1Al);
     const sa = d.mul('a', 'alpha');
     if (!kScale) return d.rel(scaled, 'lab', ['l', sa, 'b'], 1);
     // Fuse normJac hop 1 directly into the w1Al scale rel(): 0.0242 / den is in (0, 1] (zero clamp, zero max, 1 den eval!).
@@ -2484,7 +2528,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     ),
     'lab',
     LAB_SCALE,
-    1,
+    null,
   );
   // The step of -0.22 is in the coefficients, and C0 + (2 alpha - 1) D1 is C0 - D1 + alpha 2 D1.
   const fig3 = (row, k) => row.map((v) => k * Number(v.toPrecision(3)));
@@ -2493,18 +2537,21 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
     return d.add(dPoly(c0.map((v, m) => v - d1[m]), j), d.mul(d.ch('alpha'), dPoly(d1.map((v) => 2 * v), j)));
   }));
   const NLAB_SCALE = [d.sub(55, d.mul(0.1, 'l')), d.neg('a'), d.neg('b')];
-  const nL0 = d.pin(d.rel(secant ? applyPn(yn0) : applyPn(evalYNSingle(cmy0, kAl0)), 'lab', NLAB_SCALE, 1), { name: 'l0', reason: 'sp-L0' });
-  const nlT10 = d.rel(lT, 'lab', [d.sub(55, d.mul(0.1, d.ch('l'))), d.neg('a'), d.neg('b')], 1);
-  const nD0 = d.mix('lab', nL0, d.rel(lT, 'lab', [d.add(45, d.mul(0.1, d.ch('l'))), 'a', 'b'], 1));
+  const nL0 = d.pin(
+    d.mix('lab', d.rel(secant ? applyPn(yn0) : applyPn(evalYNSingle(cmy0, kAl0)), 'lab', NLAB_SCALE, null), wLAl),
+    { name: 'l0', reason: 'sp-L0' },
+  );
+  const nlT10 = d.mix('lab', d.rel(lT, 'lab', [d.sub(55, d.mul(0.1, d.ch('l'))), d.neg('a'), d.neg('b')], null), wLAl);
+  const nD0 = d.mix('lab', nL0, d.rel(lT, 'lab', [d.add(45, d.mul(0.1, d.ch('l'))), 'a', 'b'], null));
   const nG0 = d.pin(whitenLab(nD0), { name: 'd0k', reason: 'sp-grad0' });
   const g0 = negLab(nG0);
 
-  const d1c = d.pin(whitenLab(d.mix('lab', secant ? inkShift(0) : evalLab(d.rel(cmy0, 'srgb-linear', [d.sub(d.ch('r'), 0.22), 'g', 'b'], null), kAl0, false), nL0), 0.3432), { name: 'd1c', reason: 'sp-jac-c' });
-  const d1m = d.pin(whitenLab(d.mix('lab', secant ? inkShift(1) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', d.sub(d.ch('g'), 0.22), 'b'], null), kAl0, false), nL0), 0.3432), { name: 'd1m', reason: 'sp-jac-m' });
-  const d1y = d.pin(whitenLab(d.mix('lab', secant ? inkShift(2) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', 'g', d.sub(d.ch('b'), 0.22)], null), kAl0, false), nL0), 0.3432), { name: 'd1y', reason: 'sp-jac-y' });
+  const d1c = d.pin(whitenLab(d.mix('lab', secant ? inkShift(0) : evalLab(d.rel(cmy0, 'srgb-linear', [d.sub(d.ch('r'), 0.22), 'g', 'b'], null), kAl0, false, null), nL0), 0.3432), { name: 'd1c', reason: 'sp-jac-c' });
+  const d1m = d.pin(whitenLab(d.mix('lab', secant ? inkShift(1) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', d.sub(d.ch('g'), 0.22), 'b'], null), kAl0, false, null), nL0), 0.3432), { name: 'd1m', reason: 'sp-jac-m' });
+  const d1y = d.pin(whitenLab(d.mix('lab', secant ? inkShift(2) : evalLab(d.rel(cmy0, 'srgb-linear', ['r', 'g', d.sub(d.ch('b'), 0.22)], null), kAl0, false, null), nL0), 0.3432), { name: 'd1y', reason: 'sp-jac-y' });
 
   const kAlM = d.rel(k0, 'srgb-linear', [null, null, null], d.add(0.39, d.mul(0.5, d.ch('r'))));
-  const Ak = d.pin(whitenLab(d.mix('lab', secant ? shiftedLab(F.D1.map((row) => pressPolynomial(d, fig3(row, -0.22), true, 4))) : evalLab(cmy0, kAlM), nL0), 0.44), { name: 'ak', reason: 'sp-Ak' });
+  const Ak = d.pin(whitenLab(d.mix('lab', secant ? shiftedLab(F.D1.map((row) => pressPolynomial(d, fig3(row, -0.22), true, 4))) : evalLab(cmy0, kAlM, true, null), nL0), 0.44), { name: 'ak', reason: 'sp-Ak' });
   const k1 = d.pin(d.rel(d.mix('srgb-linear', k0, stepCh(Ak, g0, nG0, 3)), 'srgb-linear', [d.clamp(0, d.mul(2, d.ch('r')), 1), 0, 0], 1), { name: 'c0k', reason: 'sp-k1' });
   const kAl1 = kToAl(k1);
 
@@ -2513,7 +2560,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   const cmy1 = d.pin(d.rel(d.mix('srgb-linear', cmy0Opaque, st1), 'srgb-linear', ['r', 'g', 'b'].map((c) => d.clamp(0, d.mul(2, d.ch(c)), 1)), 1), { name: 'c1m', reason: 'sp-cmy1' });
 
   // Block 2 (fuses d2 + whitened g2 into ONE barrier — deletes d2 barrier!)
-  const g2 = d.pin(whitenLab(d.mix('lab', evalLab(cmy1, kAl1), nlT10)), { name: 'd20', reason: 'sp-grad2' });
+  const g2 = d.pin(whitenLab(d.mix('lab', evalLab(cmy1, kAl1, true, null), nlT10)), { name: 'd20', reason: 'sp-grad2' });
   const nG2 = negLab(g2);
   const st2 = d.mix('srgb-linear', d.mix('srgb-linear', stepCh(d1c, g2, nG2, 0), stepCh(d1m, g2, nG2, 1)), stepCh(d1y, g2, nG2, 2));
   const cmy2 = d.rel(d.mix('srgb-linear', cmy1, st2), 'srgb-linear', ['r', 'g', 'b'].map((c) => d.clamp(0, d.mul(2, d.ch(c)), 1)), 1);
@@ -2553,7 +2600,7 @@ export function buildSoftProofPart({ stage1 = softProofDefaults.stage1, secant =
   // 1. .soft-proof-alarm & .soft-proof-heatmap (live press DeltaE00 + OOG warning + heatmap)
   const dLabAl = d.rel(d.mix('lab', d.rel(finalLin, 'lab', ['l', 'a', 'b'], 1), nlT), 'lab', [d.add(50, d.mul(0.1, d.sub('l', 50))), 'a', 'b'], 1);
   const dLabAlRef = d.input('--gamut--sp-ad', { kind: 'color', noneSafe: true, symbolic: false });
-  const wAl = whitenLab(dLabAlRef);
+  const wAl = whitenLab(dLabAlRef, 0, false);
   const deLab = d.rel(
     d.mix('lab', d.rel(wAl, 'lab', ['l', 'a', 'b'], null), w2AlAlarm),
     'lab',
@@ -2903,10 +2950,29 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
         const parseP = (p) => { const idx = p.indexOf(':'); return { lhs: p.slice(0, idx).trim(), val: p.slice(idx + 1).trim() }; };
         const parsed = params.map(parseP);
         const byName = (nm) => parsed.find((p) => p.lhs.startsWith(nm + ' ') || p.lhs === nm);
-        const pB0 = byName('--_b0'), pB2 = byName('--_b2'), pB3 = byName('--_b3'), pB4 = byName('--_b4');
-        const pB5 = byName('--_b5'), pB6 = byName('--_b6'), pB7 = byName('--_b7'), pB9 = byName('--_b9');
-        const pB10 = byName('--_b10'), pB13 = byName('--_b13'), pB14 = byName('--_b14'), pB15 = byName('--_b15');
-        const pB16 = byName('--_b16'), pB17 = byName('--_b17'), pB18 = byName('--_b18'), pB19 = byName('--_b19');
+        const byReason = (reason) => {
+          const idx = fnSched.orderedBarriers.findIndex((id) => dag.nodes[id].op === 'pin' && dag.nodes[id].reason === reason);
+          return idx >= 0 ? byName(`--_b${idx}`) : null;
+        };
+        const pB0 = byReason('fl5-in-lab-once') ?? byName('--_b0');
+        const pB2 = byReason('sp-target-rows') ?? byName('--_b2');
+        const pB3 = byReason('sp-anchor-kb') ?? byName('--_b3');
+        const pB4 = byReason('sp-anchor-k0') ?? byName('--_b4');
+        const pB5 = byReason('sp-k-init') ?? byName('--_b5');
+        const pB6 = byReason('yn-y2') ?? byName('--_b6');
+        const pB7 = byReason('sp-yn0') ?? byName('--_b7');
+        const pB8 = byReason('sp-L0') ?? byName('--_b8');
+        const pB9 = byReason('ciede2000-whitener') ?? byName('--_b9');
+        const pB10 = byReason('sp-jac-c') ?? byName('--_b10');
+        const pB11 = byReason('sp-grad0') ?? byName('--_b11');
+        const pB13 = byReason('sp-jac-m') ?? byName('--_b13');
+        const pB14 = byReason('sp-jac-y') ?? byName('--_b14');
+        const pB15 = byReason('sp-cmy1') ?? byName('--_b15');
+        const pB16 = byReason('sp-Ak') ?? byName('--_b16');
+        const pB17 = byReason('sp-k1') ?? byName('--_b17');
+        const pB18 = byReason('sp-grad2') ?? byName('--_b18');
+        const pB19 = parsed.find((p) => p.val.startsWith('lab(from var(') && p.val.includes('100 - l') && pB18 && p.val.includes(pB18.lhs.split(' ')[0])) ?? byName('--_b19');
+        const bNameOf = (p) => p.lhs.split(' ')[0];
         const ynUs = parsed.filter((p) => p.val.startsWith('calc(1 + 1 * ('));
         if (pB0 && pB2 && pB3 && pB4 && pB5 && pB6 && pB7 && ynUs.length === 3) {
           const [pU3, pU4, pU5] = ynUs;
@@ -2918,87 +2984,91 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
           for (const p of parsed) p.val = foldFnFogra(p.val);
           let fnBodyFolded = foldFnFogra(fnBody);
           pB2.val = pB2.val.replace(/\) \/ 1\)/g, '))');
-          // 1. Fast-path bpc=0 on --_b0
+          // 1. Fast-path bpc=0 on pB0
           if (pB0.val.includes('--gamut-bpc')) {
             pB0.val = `if((not style(--gamut-bpc)) or style(--gamut-bpc: none) or style(--gamut-bpc: 0): lab(from var(--gamut-in, #808080) l a b / 1); else: ${pB0.val})`;
           }
-          // 2. Partition: head params up through --_b2 plus --_b4 (x0) and 7-state --_zk; mid gets --_b3, --_b5..--_b17; end gets --_b18..end
+          // 2. Partition: head params up through first of (pB3, pB9) plus pB4 (x0) and 7-state --_zk; mid gets rest up to pB18; end gets pB18..end
           const ZERO = 'color(srgb-linear 0 0 0)';
           const LAB_ZERO = 'lab(50 0 0)';
+          const LCH_ZERO = 'lch(0 0 0)';
           const skExpr = 'max(0, sign(min(r, g + .04, b)), min(max(0, sign(r)), max(0, sign(max(r, g, b) - 1))), min(max(0, sign(g - 1)), max(0, sign(1 - b))))';
           const c0Expr = 'max(0, sign(-.01 - r)) * max(0, sign(g)) * max(0, sign(b))';
           const y1Expr = 'max(0, sign(b - 1.05)) * max(0, sign(r + .045)) * max(0, sign(.88 - g))';
           const m0Expr = 'max(0, sign(-.05 - g)) * max(0, sign(r)) * max(0, sign(b))';
           const y0Expr = 'max(0, sign(-.25 - b)) * max(0, sign(r)) * max(0, sign(g))';
-          const idxB3 = parsed.indexOf(pB3);
+          const idxSplit = Math.min(parsed.indexOf(pB3), pB9 ? parsed.indexOf(pB9) : Infinity);
           const idxPress = parsed.findIndex((p) => p.lhs.startsWith('--gamut-press'));
-          const headBase = parsed.slice(0, idxB3);
+          const headBase = parsed.slice(0, idxSplit);
           if (idxPress >= 0) headBase.splice(idxPress + 1, 0, { lhs: '--_pf', val: '0' });
           const headParams = [
             ...headBase,
             pB4,
-            { lhs: '--_zk <color>', val: `color(from var(--_b4) srgb-linear max(0, sign(min(r, g, b))) ${skExpr} calc((1 - ${skExpr}) * (${c0Expr} * (2 - ${y1Expr}) + ${m0Expr} * 3 + ${y0Expr} * 4)) / 1)` },
+            { lhs: '--_zk <color>', val: `color(from var(${bNameOf(pB4)}) srgb-linear max(0, sign(min(r, g, b))) ${skExpr} calc((1 - ${skExpr}) * (${c0Expr} * (2 - ${y1Expr}) + ${m0Expr} * 3 + ${y0Expr} * 4)) / 1)` },
           ];
-          const tailAll = parsed.slice(idxB3).filter((p) => p !== pB4);
+          const tailAll = parsed.slice(idxSplit).filter((p) => p !== pB4);
           const zkCond = '(not style(--_zk: color(srgb-linear 1 1 0)))';
           const skipKCond = '((not style(--_zk: color(srgb-linear 1 1 0))) and (not style(--_zk: color(srgb-linear 0 1 0))))';
           const is1DCond = 'style(--_zk: color(srgb-linear 0 0 1))';
           const pinC0Cond = 'style(--_zk: color(srgb-linear 0 0 1)) or style(--_zk: color(srgb-linear 0 0 2))';
+          const pinC0OnlyFn = 'style(--_zk: color(srgb-linear 0 0 2))';
           const pinM0Cond = 'style(--_zk: color(srgb-linear 0 0 3))';
           const pinY0Cond = 'style(--_zk: color(srgb-linear 0 0 4))';
           pB3.val = `if(${zkCond}: ${ZERO}; else: ${pB3.val})`;
           pB5.val = `if(${zkCond}: ${ZERO}; else: ${pB5.val})`;
-          const cmy0_1D = 'color(from var(--_b2) srgb-linear 0 clamp(0, (g + .04792) / -.85306, .98) 1 / .5)';
-          const yn0_1D = 'color(from var(--_b6) srgb-linear calc(1 - .1444 * g) calc(.9063 - .882 * g) calc(.052 * g) / 1)';
-          pB6.val = `if(${is1DCond}: ${cmy0_1D}; ${zkCond}: ${buildCmy0ZeroKCss('--_b2', '--_b4')}; else: ${pB6.val})`;
+          pB6.val = `if(${is1DCond}: ${ZERO}; ${zkCond}: ${buildCmy0ZeroKCss(bNameOf(pB2), bNameOf(pB4))}; else: ${pB6.val})`;
           const ynZeroK = `srgb-linear ${stripYnD1(pU3.val)} ${stripYnD1(pU4.val)} ${stripYnD1(pU5.val)} / 1`;
-          pB7.val = `if(${is1DCond}: ${yn0_1D}; ${zkCond}: color(from var(--_b6) ${ynZeroK}); else: ${pB7.val})`;
+          pB7.val = `if(${is1DCond}: ${ZERO}; ${zkCond}: color(from var(${bNameOf(pB6)}) ${ynZeroK}); else: ${pB7.val})`;
+          if (pB8) pB8.val = `if(${is1DCond}: ${LAB_ZERO}; else: ${pB8.val})`;
           if (pB9) {
-            const wRegWarm = 'lch(from var(--_b0) clamp(10, 100 * (1 + .00975 * c) / (1 + .02925 * c), 100) calc(clamp(10, 33.333 * (1 + .00975 * c), 100) / (1 + .015 * abs(l - 50))) mod(h, 180) / 1)';
-            pB9.val = `if(${pinC0Cond}: ${wRegWarm}; else: ${pB9.val})`;
+            const wRegWarm = `lch(from var(${bNameOf(pB0)}) clamp(10, 100 * (1 + .00975 * c) / (1 + .02925 * c), 100) calc(clamp(10, 33.333 * (1 + .00975 * c), 100) / (1 + .015 * abs(l - 50))) mod(h, 180) / 1)`;
+            pB9.val = `if(${is1DCond}: ${LCH_ZERO}; ${pinC0OnlyFn}: ${wRegWarm}; else: ${pB9.val})`;
           }
           if (pB10) pB10.val = `if(${pinC0Cond}: ${LAB_ZERO}; else: ${pB10.val})`;
-          if (pB13) {
-            const shMM = pB13.val.match(/color-mix\(in lab, (lab\(from color\(from color-mix\(in srgb-linear, var\(--_b7\) 50%, .+? (var\(--_u\d+\)) a b\)), var\(--_b8\)\)/);
-            if (shMM) {
-              const shM_1D = `lab(from color(from var(--_b7) srgb-linear pow(max(0, r + .03177), 1.7) pow(max(0, g + .19404), 1.7) pow(max(0, b - .01145), 1.7)) ${shMM[2]} a b)`;
-              pB13.val = `if(${pinM0Cond}: ${LAB_ZERO}; else: ${pB13.val.replace(shMM[1], `if(${is1DCond}: ${shM_1D}; else: ${shMM[1]})`)})`;
-            } else {
-              pB13.val = `if(${pinM0Cond}: ${LAB_ZERO}; else: ${pB13.val})`;
-            }
-          }
+          if (pB11) pB11.val = `if(${is1DCond}: ${LAB_ZERO}; else: ${pB11.val})`;
+          if (pB13) pB13.val = `if(${is1DCond} or ${pinM0Cond}: ${LAB_ZERO}; else: ${pB13.val})`;
           if (pB14) pB14.val = `if(${is1DCond} or ${pinY0Cond}: ${LAB_ZERO}; else: ${pB14.val})`;
           if (pB16) pB16.val = `if(${skipKCond}: ${LAB_ZERO}; else: ${pB16.val})`;
           if (pB17) pB17.val = `if(${skipKCond}: ${ZERO}; else: ${pB17.val})`;
           if (pB15) {
-            const fnStepM = pB15.val.match(/(color\(from lab\(from color-mix\(in lab, lab\(from color-mix\(in lab, var\(--_b13\), var\(--_b12\)\) 50 var\(--_u\d+\) 0\), lab\(from color-mix\(in lab, var\(--_b13\), var\(--_b11\)\) 50 var\(--_u\d+\) 0\)\) 50 0 0 \/ var\(--_u\d+\)\) srgb-linear )none calc\(alpha - \.5\) none \/ 1\)/);
-            if (fnStepM) {
-              const cmy1_1D = `color(from color-mix(in srgb-linear, alpha(from var(--_b6) / 1), ${fnStepM[1]}0 calc((alpha - .5) * 1.282) 1 / 1)) srgb-linear 0 progress(g, 0, .5) 1 / 1)`;
-              pB15.val = `if(${is1DCond}: ${cmy1_1D}; else: ${pB15.val})`;
-            }
+            const m0LchFn = `lch(from var(${bNameOf(pB0)}) l c mod(h + 60, 360) / clamp(.1, (157.5 - mod(h + 60, 360)) / 64.9, .98))`;
+            const wL1 = 'pow(1 + .015 * abs(l - 50), -2)';
+            const wC1 = 'pow(1 + .02925 * c, -2)';
+            const Lc1 = '(93.372 + alpha * (-51.833 + alpha * (19.842 + alpha * (-43.721 + 30.831 * alpha))))';
+            const Lp1 = '(-51.833 + alpha * (39.684 + alpha * (-131.163 + 123.324 * alpha)))';
+            const Cc1 = '(88.848 + alpha * (-14.728 + alpha * (-89.054 + alpha * (228.791 - 119.775 * alpha))))';
+            const Cp1 = '(-14.728 + alpha * (-178.108 + alpha * (686.373 - 479.1 * alpha)))';
+            const hc1 = '(154.389 + alpha * (-37.749 + alpha * (-46.055 + alpha * (-.308 + 28.017 * alpha))))';
+            const hp1 = '(-37.749 + alpha * (-92.11 + alpha * (-.924 + 112.068 * alpha)))';
+            const wH1 = `(${Cc1} * ${Cc1} * .0003046 * pow(1 + .00975 * c, -2))`;
+            const cmy1_1D = `color(from lch(from ${m0LchFn} 50 0 0 / clamp(0, alpha + (${wL1} * (l - ${Lc1}) * ${Lp1} + ${wC1} * (c - ${Cc1}) * ${Cp1} + ${wH1} * (h - ${hc1}) * ${hp1}) / (${wL1} * ${Lp1} * ${Lp1} + ${wC1} * ${Cp1} * ${Cp1} + ${wH1} * ${hp1} * ${hp1} + .0001) + .0048, 1)) srgb-linear 0 alpha 1 / 1)`;
+            pB15.val = `if(${is1DCond}: ${cmy1_1D}; else: ${pB15.val})`;
           }
           const fmtP = (ps) => ps.map((p) => `${p.lhs}: ${p.val}`).join(', ');
           const idxB18 = pB17 && pB18 ? tailAll.indexOf(pB18) : -1;
-          const b18NeedleA = `color(from color-mix(in srgb-linear, alpha(from var(--_b15) / none), color(from var(--_b17) var(--_r0) / calc(.5 + .5 * r))) srgb-linear var(${pU3.lhs}) var(${pU4.lhs}) var(${pU5.lhs}) / 1)`;
-          const b18NeedleB = `color(from color-mix(in srgb-linear, color(from var(--_b15) srgb-linear r g b / none), color(from var(--_b17) var(--_r0) / calc(.5 + .5 * r))) srgb-linear var(${pU3.lhs}) var(${pU4.lhs}) var(${pU5.lhs}) / 1)`;
+          const b15Name = bNameOf(pB15), b17Name = bNameOf(pB17);
+          const b18NeedleA = `color(from color-mix(in srgb-linear, alpha(from var(${b15Name}) / none), color(from var(${b17Name}) var(--_r0) / calc(.5 + .5 * r))) srgb-linear var(${pU3.lhs}) var(${pU4.lhs}) var(${pU5.lhs}) / 1)`;
+          const b18NeedleB = `color(from color-mix(in srgb-linear, color(from var(${b15Name}) srgb-linear r g b / none), color(from var(${b17Name}) var(--_r0) / calc(.5 + .5 * r))) srgb-linear var(${pU3.lhs}) var(${pU4.lhs}) var(${pU5.lhs}) / 1)`;
           const b18Needle = pB18?.val.includes(b18NeedleA) ? b18NeedleA : pB18?.val.includes(b18NeedleB) ? b18NeedleB : null;
           let replacement;
           if (idxB18 > 0 && b18Needle) {
-            const b18Fast = `color(from var(--_b15) ${ynZeroK})`;
-            const b18Zk = pB18.val.replace(b18Needle, `if(style(--_b17: ${ZERO}): ${b18Fast}; else: ${b18Needle})`);
+            const b18Fast = `color(from var(${b15Name}) ${ynZeroK})`;
+            const b18Zk = pB18.val.replace(b18Needle, `if(style(${b17Name}: ${ZERO}): ${b18Fast}; else: ${b18Needle})`);
             pB18.val = `if(${is1DCond}: ${LAB_ZERO}; else: ${b18Zk})`;
             if (pB19) pB19.val = `if(${is1DCond}: ${LAB_ZERO}; else: ${pB19.val})`;
             // Skip Block 2 + TAC + cmy1DNom in fnBody when 1D edge & default TAC, and fuse FOGRA39 soft-proof (`--_pf: 1`)
             // directly inside --gamut--k-ks-sp-end() so 1D skips cmy1DNom/sqrt/applyYn and skipK skips 4D K-polynomials!
             const tacDefaultCond = '((not style(--gamut-tac)) or style(--gamut-tac: none) or style(--gamut-tac: 3))';
-            const cmy1DNomFn = 'color(from var(--_b15) srgb-linear 0 calc(2 * g / (1.14 + sqrt(max(0, 1.2996 - .56 * g)))) 1 / 1)';
-            const out1DFusedFn = 'color(from var(--_b15) srgb-linear pow(max(0, 1 - .1444 * g), 1.7) pow(max(0, .9063 - .882 * g), 1.7) pow(max(0, .052 * g), 1.7))';
+            const cmy1DNomFn = `color(from var(${b15Name}) srgb-linear 0 calc(2 * g / (1.14 + sqrt(max(0, 1.2996 - .56 * g)))) 1 / 1)`;
+            const out1DFusedFn = `color(from var(${b15Name}) srgb-linear pow(max(0, 1 - .1444 * g), 1.7) pow(max(0, .9063 - .882 * g), 1.7) pow(max(0, .052 * g), 1.7))`;
             const pfDotGain = 'srgb-linear calc(r * (1.14 - .14 * r)) calc(g * (1.14 - .14 * g)) calc(b * (1.14 - .14 * b))';
             const pfPow = 'srgb-linear pow(max(0, r), 1.7) pow(max(0, g), 1.7) pow(max(0, b), 1.7)';
+            const b15Esc = b15Name.replace(/-/g, '\\-');
+            const b17Esc = b17Name.replace(/-/g, '\\-');
             fnBodyFolded = fnBodyFolded
-              .replace(/(--_u\d+:\s*)(color\(from color-mix\(in srgb-linear, color\(from color\(from color-mix\(in srgb-linear, var\(--_b15\),[^;\n]+);/,
+              .replace(new RegExp(`(--_u\\d+:\\s*)(color\\(from color-mix\\(in srgb-linear, color\\(from color\\(from color-mix\\(in srgb-linear, var\\(${b15Esc}\\),[^;\\n]+);`),
                 (_, lhs, expr) => `${lhs}if(style(--_pf: 1) and ${tacDefaultCond} and ${is1DCond}: transparent; ${tacDefaultCond} and ${is1DCond}: ${cmy1DNomFn}; else: ${expr});`)
-              .replace(/(result:\s*)(color-mix\(in srgb-linear, color\(from (var\(--_u\d+\)) srgb-linear r g b \/ none\), color\(from var\(--_b17\)[^;\n]+);/,
+              .replace(new RegExp(`(result:\\s*)(color-mix\\(in srgb-linear, color\\(from (var\\(--_u\\d+\\)) srgb-linear r g b \\/ none\\), color\\(from var\\(${b17Esc}\\)[^;\\n]+);`),
                 (_, lhs, expr, uRef) => {
                   const pfSkipK = `color(from color(from color(from ${uRef} ${pfDotGain}) ${ynZeroK}) ${pfPow})`;
                   const pfFull = `color(from color(from color(from ${expr} ${pfDotGain}) srgb-linear var(${pU3.lhs}) var(${pU4.lhs}) var(${pU5.lhs}) / 1) ${pfPow})`;
@@ -3013,7 +3083,21 @@ export function compileSpectralBundle({ pool = new DagFnPool('--gamut--d') } = {
             }
             const midParams = tailAll.slice(0, idxB18);
             const endParams = tailAll.slice(idxB18);
-            replacement = `@function --gamut--k-ks-sp-end(${fmtP(endParams)}) returns <color> {\n${fnBodyFolded}\n}\n@function --gamut--k-ks-sp-tail(${fmtP(midParams)}) returns <color> {\n  result: --gamut--k-ks-sp-end();\n}\n@function --gamut--ks-sp-core(${fmtP(headParams)}) returns <color> {\n  result: --gamut--k-ks-sp-tail();\n}`;
+            // Outer lT-direct 1D warm-edge fast exit inside --gamut--ks-sp-core(): skips yT, uw, x0, zk, tail, and end completely!
+            const idxB0 = headParams.indexOf(pB0);
+            const coreArgs = headParams.slice(0, idxB0 + 1);
+            const headRest = headParams.slice(idxB0 + 1);
+            const m0LchFn0 = `lch(from var(${bNameOf(pB0)}) l c mod(h + 60, 360) / clamp(.1, (157.5 - mod(h + 60, 360)) / 64.9, .98))`;
+            const wL1 = 'pow(1 + .015 * abs(l - 50), -2)', wC1 = 'pow(1 + .02925 * c, -2)';
+            const Lc1 = '(93.372 + alpha * (-51.833 + alpha * (19.842 + alpha * (-43.721 + 30.831 * alpha))))', Lp1 = '(-51.833 + alpha * (39.684 + alpha * (-131.163 + 123.324 * alpha)))';
+            const Cc1 = '(88.848 + alpha * (-14.728 + alpha * (-89.054 + alpha * (228.791 - 119.775 * alpha))))', Cp1 = '(-14.728 + alpha * (-178.108 + alpha * (686.373 - 479.1 * alpha)))';
+            const hc1 = '(154.389 + alpha * (-37.749 + alpha * (-46.055 + alpha * (-.308 + 28.017 * alpha))))', hp1 = '(-37.749 + alpha * (-92.11 + alpha * (-.924 + 112.068 * alpha)))';
+            const wH1 = `(${Cc1} * ${Cc1} * .0003046 * pow(1 + .00975 * c, -2))`;
+            const m1LchFn0 = `lch(from ${m0LchFn0} 50 0 0 / clamp(0, alpha + (${wL1} * (l - ${Lc1}) * ${Lp1} + ${wC1} * (c - ${Cc1}) * ${Cp1} + ${wH1} * (h - ${hc1}) * ${hp1}) / (${wL1} * ${Lp1} * ${Lp1} + ${wC1} * ${Cp1} * ${Cp1} + ${wH1} * ${hp1} * ${hp1} + .0001) + .0048, 1))`;
+            const lab1dFnCond = `style(${bNameOf(pB0)}: lab(from var(${bNameOf(pB0)}) l a b / sign(min(a - 15, b - 58, 85 - b, b - a - 3, l - 53.4, a + .85 * b - 110, l + .55 * a - 85))))`;
+            const fast1dOutFn = `color(from ${m1LchFn0} srgb-linear pow(max(0, 1 - .1444 * alpha), 1.7) pow(max(0, .9063 - .882 * alpha), 1.7) pow(max(0, .052 * alpha), 1.7) / 1)`;
+            const fast1dCmyFn = `color(from ${m1LchFn0} srgb-linear 0 calc(2 * alpha / (1.14 + sqrt(max(0, 1.2996 - .56 * alpha)))) 1 / .5)`;
+            replacement = `@function --gamut--k-ks-sp-end(${fmtP(endParams)}) returns <color> {\n${fnBodyFolded}\n}\n@function --gamut--k-ks-sp-tail(${fmtP(midParams)}) returns <color> {\n  result: --gamut--k-ks-sp-end();\n}\n@function --gamut--k-ks-sp-head(${fmtP(headRest)}) returns <color> {\n  result: --gamut--k-ks-sp-tail();\n}\n@function --gamut--ks-sp-core(${fmtP(coreArgs)}) returns <color> {\n  result: if(${tacDefaultCond} and ${lab1dFnCond} and style(--_pf: 1): ${fast1dOutFn}; ${tacDefaultCond} and ${lab1dFnCond}: ${fast1dCmyFn}; else: --gamut--k-ks-sp-head());\n}`;
           } else {
             replacement = `@function --gamut--k-ks-sp-tail(${fmtP(tailAll)}) returns <color> {\n${fnBodyFolded}\n}\n@function --gamut--ks-sp-core(${fmtP(headParams)}) returns <color> {\n  result: --gamut--k-ks-sp-tail();\n}`;
           }

@@ -1480,11 +1480,11 @@ function makePaletteSolveEntry() {
       RGB,
       d.add(0.5, d.mul(d.sub(apPole, 0.5), keep)),
     );
-    // Keep bare r/g/b in withT (-18 calc/round/abs across t1..t6); apply pole interpolation once via abs(2*alpha - 1).
+    // Keep bare r/g/b in withT (-18 calc/round/abs across t1..t6); apply pole interpolation once via abs(2*alpha - 1) + round(alpha)*(2 - 2*alpha) (-18 round()).
     const applied = d.rel(
       withT,
       sp,
-      RGB.map((c) => d.add(apPole, d.mul(d.sub(c, apPole), d.abs(d.sub(d.mul(2, 'alpha'), 1))))),
+      RGB.map((c) => d.add(d.mul(c, d.abs(d.sub(d.mul(2, 'alpha'), 1))), d.mul(apPole, d.sub(2, d.mul(2, 'alpha'))))),
       d.sub(0.7, d.mul(0.09, apPole)),
     );
     return d.rel(applied, 'oklab', oriented(negative), 'alpha');
@@ -1503,12 +1503,26 @@ function makePaletteSolveEntry() {
   const a1 = d.pin(projectApca(c1Raw, true, false), { name: 'a1', reason: 'ps-a1' });
   // Read pole tag directly from a1 (already in oklab with alpha = 0.70 light / 0.61 dark),
   // avoiding 6-11 redundant srgb-linear -> oklab conversions (18-33 cbrt) from bgReg!
-  // Factored v0 + (0.7 - alpha) * (dv / 0.09) avoids both catastrophic cancellation and max/sign overhead.
+  // Flattened a0 - slope * alpha removes 18 subtractions + 18 parens across s0..s5 (WebKit +105% on extra parens).
+  // Pick 5-sig-fig (a0, slope) jointly so shipSheet rounding never introduces >1e-5 drift at alpha=0.70 or 0.61.
   const lerpPoleA1 = (v0, v1) => {
     const dv = +(v1 - v0).toFixed(3);
     if (Math.abs(dv) < 1e-6) return d.num(v0, 4);
-    const slope = +(dv / 0.09).toFixed(4);
-    return d.add(d.num(v0, 4), d.mul(d.sub(0.7, 'alpha'), d.num(slope, 5)));
+    const rawSlope = dv / 0.09;
+    const rawA0 = v0 + 0.7 * rawSlope;
+    const q5 = (x) => Number(x.toPrecision(5));
+    const stepS = 10 ** (Math.floor(Math.log10(Math.abs(rawSlope))) - 4);
+    const stepA = 10 ** (Math.floor(Math.log10(Math.max(1e-6, Math.abs(rawA0)))) - 4);
+    let bestS = q5(rawSlope), bestA = q5(rawA0), bestE = Infinity;
+    for (let ds = -2; ds <= 2; ds++) {
+      const s = q5(rawSlope + ds * stepS);
+      for (let da = -2; da <= 2; da++) {
+        const a = q5(rawA0 + da * stepA);
+        const err = Math.max(Math.abs(a - 0.7 * s - v0), Math.abs(a - 0.61 * s - v1));
+        if (err < bestE) { bestE = err; bestS = s; bestA = a; }
+      }
+    }
+    return d.sub(d.num(bestA, 5), d.mul(d.num(bestS, 5), 'alpha'));
   };
   const ancRegs = PALETTE_ANCHORS.light.map((aL, i) => {
     const aD = PALETTE_ANCHORS.dark[i];
@@ -1538,17 +1552,17 @@ function makePaletteSolveEntry() {
     aRegs.push(normal);
   }
 
-  // Stage 1: Direct OkLab Rank-2 L1 4-observer conflict-gated solver (flat 8*l - 4, exact 4-sf 1.875 & bare alpha fallback)
-  const dl8 = d.sub(d.mul(8, 'l'), 4);
+  // Stage 1: Direct OkLab Rank-2 L1 4-observer conflict-gated solver (factored 8 * min(...): removes 2× `8*l` per pair while preserving full float/decimal scale!)
+  const dl1 = d.sub('l', 0.5);
   const residualScale = d.sub(1, sev);
   const protan = d.add(
-    d.abs(d.sub(d.sub(dl8, d.mul(d.num(3.2, 3), 'a')), d.mul(d.num(1.6, 3), 'b'))),
-    d.abs(d.sub(d.mul(d.num(7.6, 3), 'b'), d.mul(d.num(1.2, 3), 'a'))),
+    d.abs(d.sub(d.sub(dl1, d.mul(d.num(0.4, 3), 'a')), d.mul(d.num(0.2, 3), 'b'))),
+    d.abs(d.sub(d.mul(d.num(0.95, 3), 'b'), d.mul(d.num(0.15, 3), 'a'))),
   );
-  const tritan = d.add(d.abs(dl8), d.abs(d.add(d.mul(d.num(8.4, 3), 'a'), d.mul(d.num(3.6, 3), 'b'))));
-  const violation = (p, t) => d.max(0, d.sub(sepEff, d.min(p, t)));
-  const withSeverity = (strength) => violation(d.add(protan, d.mul(strength, d.mul(8, d.abs('a')))),
-    d.add(tritan, d.mul(strength, d.mul(8, d.abs('b')))));
+  const tritan = d.add(d.abs(dl1), d.abs(d.add(d.mul(d.num(1.05, 4), 'a'), d.mul(d.num(0.45, 3), 'b'))));
+  const violation = (p, t) => d.max(0, d.sub(sepEff, d.mul(8, d.min(p, t))));
+  const withSeverity = (strength) => violation(d.add(protan, d.mul(strength, d.abs('a'))),
+    d.add(tritan, d.mul(strength, d.abs('b'))));
   // Missing severity selects the full-strength metric through the CSS fallback.
   const authored = d.input('--gamut-severity', { kind: 'num' });
   d.addModifier('.gamut-palette-solve', [
@@ -2902,9 +2916,11 @@ function appendApcaFastCss(outCss) {
   if (!t0V || !t1V || !t2V || !t3V || !t4V || !t5V || !t6V || !t7V || !t9V || !outV) return outCss;
 
   const qBar = 'max(10, var(--gamut-lc, 60) + 2.7) / 114';
+  const qFast = 'var(--gamut--ta-q)';
   const rawCh = (c) => `max(0, ${c} - .2618 * max(0, .022 - ${c}))`;
   const softCh = (c) => `max(.00448, ${c}, .00448 + .741 * ${c}, .00348 + .83 * ${c})`;
-  const limP1Ch = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(max(0, ${c})))`;
+  const limP1Ch = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(${c}))`;
+  const limP1ChSafe = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(max(0, ${c})))`;
   const encFast = 'srgb calc(1055 * r - .055) calc(1055 * g - .055) calc(1055 * b - .055)';
   const yDot = 'calc(1.34141e-8 * r + 4.5126e-8 * g + 4.55551e-9 * b)';
   const yDotHalf = 'calc(.5 + 6.70705e-9 * r + 2.2563e-8 * g + 2.27775e-9 * b)';
@@ -2926,9 +2942,18 @@ function appendApcaFastCss(outCss) {
     return { dyn, fast: `var(--gamut--ta-q${i + 1}s, color(from var(--gamut--t0) srgb-linear ${dp2[i].a} ${dp2[i].b} none / 1))` };
   });
 
-  // Base rule (Firefox + specialize): exact 1-hop sev=1 Machado dot folding + 3-arg color-mix (zero dead b0/b5/b6/bo wrappers!)
+  // Base rule (Firefox + specialize): exact 1-hop sev=1 Machado dot folding + 3-arg color-mix + strip redundant max(0,...) on t7/t8 >= 0.00448
+  const stripPosMax = (v) => v
+    .replaceAll('pow(max(0, min(r, b)), .56)', 'pow(min(r, b), .56)')
+    .replaceAll('pow(max(0, g, b), .65)', 'pow(max(g, b), .65)')
+    .replaceAll('pow(max(0, r), max(.56, 2 * alpha))', 'pow(r, max(.56, 2 * alpha))')
+    .replaceAll('pow(max(0, g), max(.56, 2 * alpha))', 'pow(g, max(.56, 2 * alpha))')
+    .replaceAll('pow(max(0, b), max(.56, 2 * alpha))', 'pow(b, max(.56, 2 * alpha))')
+    .replaceAll('sqrt(max(0, r))', 'sqrt(r)')
+    .replaceAll('sqrt(max(0, g))', 'sqrt(g)')
+    .replaceAll('sqrt(max(0, b))', 'sqrt(b)');
   const t7M3 = collapseMixN(t7V);
-  const t6M3 = collapseMixN(t6V);
+  const t6M3 = collapseMixN(stripPosMax(t6V));
   const mainRe = /^(\.gamut-apca-text\s*\{\s*)(.+?)(\s*\})$/m;
   const patched = outCss.replace(mainRe, (_m, h, body, tail) => {
     const items = splitTopDeclsC(body).map((d) => {
@@ -2940,6 +2965,7 @@ function appendApcaFastCss(outCss) {
       if (d.k === '--gamut--t1') d.v = baseQ[0].fast;
       else if (d.k === '--gamut--t2') d.v = baseQ[1].fast;
       else if (d.k === '--gamut--t3') d.v = baseQ[2].fast;
+      else d.v = stripPosMax(d.v);
     }
     const all = [...extras, ...items].sort((a, b) => a.k.localeCompare(b.k));
     return `${h}${all.map((d) => `${d.k}: ${d.v};`).join(' ')}${tail}`;
@@ -3002,31 +3028,33 @@ function appendApcaFastCss(outCss) {
   const t7Fast2 = buildT7(false);
   const t7Fast4 = buildT7(true);
 
-  // 2-hop `t4` (`r = pole`, `g = canKeep`) directly from 4-lane `t7`
+  // 2-hop `t4` (`r = pole`, `g = canKeep`) directly from 4-lane `t7` (all t7 channels >= 0.00448; exact .55 fast-path for lc=60)
   const pExpr = 'max(0, sign(1.0461 - r - g))';
-  const t4Fast = `color(from color(from var(--gamut--t7) srgb-linear pow(max(0, min(r, g, b, alpha)), .56) pow(max(0, r, g, b, alpha), .65) 0 / 1) srgb-linear ${pExpr} max(1 - max(0, sign(var(--gamut-lc, 60))), max(0, sign(1 - g + ${pExpr} * (r + g - 1) - ${qBar}))) 0 / 1)`;
+  const t4KeepFast = `max(0, sign(1 - g + ${pExpr} * (r + g - 1) - .55))`;
+  const t4KeepDyn = `max(1 - max(0, sign(var(--gamut-lc, 60))), max(0, sign(1 - g + ${pExpr} * (r + g - 1) - ${qFast})))`;
+  const t4Fast = `color(from color(from var(--gamut--t7) srgb-linear pow(min(r, g, b, alpha), .56) pow(max(r, g, b, alpha), .65) 0 / 1) srgb-linear ${pExpr} if(style(--gamut--ta-q: .55): ${t4KeepFast}; else: ${t4KeepDyn}) 0 / 1)`;
 
   // `t8` holds 1-hop `needB` (`maxR(halfOff) > 0.5`) with explicit `/ 1`!
   const needBExpr = 'color(from var(--gamut--t0) srgb-linear max(0, sign(max(.15229 * r + 1.0526 * g - .20487 * b, .36732 * r + .86065 * g - .22797 * b, 1.25553 * r - .07675 * g - .17878 * b) - .5)) 0 0 / 1)';
 
-  // Unified Log-domain 3-way SIMD `u012` + direct `u3` (shares lnA, a3, u012, u3, uAll across pole 0 & 1 -> -1.9 KB untaken tokens + 0 eager hoisting!)
+  // Unified Log-domain 3-way SIMD `u012` + direct `u3` (all t7 channels >= 0.00448 -> 0 redundant max(0,...), exact qFast=.55 for lc=60)
   const a0S2 = '.4252 * r + 1.4304 * g + .1444 * b';
   const lnA = `color(from var(--gamut--t0) srgb-linear calc(0 - log(max(1e-6, ${a0S2}))) calc(0 - log(max(1e-6, ${dp2[0].a}))) calc(0 - log(max(1e-6, ${dp2[1].a}))) / 1)`;
   const a3 = `color(from var(--gamut--t0) srgb-linear ${dp2[2].a} none none / 1)`;
-  const lnL012P0 = `color(from color(from var(--gamut--t7) srgb-linear pow(max(0, pow(max(0, r), .56) - ${qBar}), 1.7544) pow(max(0, pow(max(0, g), .56) - ${qBar}), 1.7544) pow(max(0, pow(max(0, b), .56) - ${qBar}), 1.7544) / 1) srgb-linear log(max(1e-15, ${rawCh('r')})) log(max(1e-15, ${rawCh('g')})) log(max(1e-15, ${rawCh('b')})) / 1)`;
+  const lnL012P0 = `color(from color(from var(--gamut--t7) srgb-linear pow(max(0, pow(r, .56) - ${qFast}), 1.7544) pow(max(0, pow(g, .56) - ${qFast}), 1.7544) pow(max(0, pow(b, .56) - ${qFast}), 1.7544) / 1) srgb-linear log(max(1e-15, ${rawCh('r')})) log(max(1e-15, ${rawCh('g')})) log(max(1e-15, ${rawCh('b')})) / 1)`;
   // Prevent shipSheet from folding the `/ .325` powered-bg alpha hop so relative-alpha `--gamut-lc` reads `alpha = 0.325` identically to 0.2.1!
-  const lnL012P1 = `color(from color(from color(from var(--gamut--t7) srgb-linear pow(max(0, r), .65) pow(max(0, g), .65) pow(max(0, b), .65) / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, g + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, b + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) / 1) srgb-linear log(max(1e-15, ${limP1Ch('r')})) log(max(1e-15, ${limP1Ch('g')})) log(max(1e-15, ${limP1Ch('b')})) / 1)`;
-  const l3P0 = `color(from color(from var(--gamut--t7) srgb-linear pow(max(0, pow(max(0, alpha), .56) - ${qBar}), 1.7544) 0 0 / 1) srgb-linear none ${rawCh('r')} none / 1)`;
-  const l3P1 = `color(from color(from color(from var(--gamut--t7) srgb-linear pow(max(0, alpha), .65) 0 0 / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) 0 0 / 1) srgb-linear none ${limP1Ch('r')} none / 1)`;
+  const lnL012P1 = `color(from color(from color(from var(--gamut--t7) srgb-linear pow(r, .65) pow(g, .65) pow(b, .65) / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, g + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, b + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) / 1) srgb-linear log(max(1e-15, ${limP1Ch('r')})) log(max(1e-15, ${limP1Ch('g')})) log(max(1e-15, ${limP1Ch('b')})) / 1)`;
+  const l3P0 = `color(from color(from var(--gamut--t7) srgb-linear pow(max(0, pow(alpha, .56) - ${qFast}), 1.7544) 0 0 / 1) srgb-linear none ${rawCh('r')} none / 1)`;
+  const l3P1 = `color(from color(from color(from var(--gamut--t7) srgb-linear pow(alpha, .65) 0 0 / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) 0 0 / 1) srgb-linear none ${limP1Ch('r')} none / 1)`;
 
   // Compact self-contained cold sRGB `else:` branches (ONLY evaluated on 17% bSlope, canKeep=1, or fractional --gamut-severity; 0 base var refs!)
   const t0Cold = 'color(from color-mix(in srgb-linear, color(from var(--gamut-fg, #eb2d2d) srgb-linear clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none), color(from var(--gamut--t4) srgb-linear none none none / calc(.5 + .5 * r))) srgb-linear calc(abs(2 * alpha - 1 - r) * .5) calc(abs(2 * alpha - 1 - g) * .5) calc(abs(2 * alpha - 1 - b) * .5) / alpha)';
   const qCold = (i) => `color(from color(from var(--gamut--t0) ${coldMats[i]}) ${slope})`;
-  const limFin = (c) => `calc(${rawCh(c)} + (2 * alpha - 1) * (1 - (1.88 * ${c} + .12 * sqrt(max(0, ${c})))))`;
-  const limPow = (c) => `pow(max(0, pow(max(0, ${c}), max(.56, 2 * alpha)) + sign(alpha - .3) * ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha))`;
+  const limFin = (c) => `calc(${rawCh(c)} + (2 * alpha - 1) * (1 - (1.88 * ${c} + .12 * sqrt(${c}))))`;
+  const limPow = (c) => `pow(max(0, pow(${c}, max(.56, 2 * alpha)) + sign(alpha - .3) * ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha))`;
   const t5Cold = `color(from color(from color-mix(in srgb-linear, color(from var(--gamut--t7) srgb-linear r g b / none), color(from var(--gamut--t4) srgb-linear none none none / calc(r * .045 + .28))) srgb-linear ${limPow('r')} ${limPow('g')} ${limPow('b')} / calc(sign(alpha - .3) * .25 + .75)) srgb-linear ${limFin('r')} ${limFin('g')} ${limFin('b')} / 1)`;
   const lim1Cold = `color(from color(from color-mix(in srgb-linear, color(from var(--gamut--t7) srgb-linear alpha 0 0 / none), color(from var(--gamut--t4) srgb-linear none none none / calc(r * .045 + .28))) srgb-linear ${limPow('r')} 0 0 / calc(sign(alpha - .3) * .25 + .75)) srgb-linear none none ${limFin('r')} / 1)`;
-  const keepBarFromT7 = `color(from color(from color(from color(from var(--gamut--t7) srgb-linear pow(max(0, min(r, g, b, alpha)), .56) pow(max(0, r, g, b, alpha), .65) 0 / 1) srgb-linear max(0, sign(1.0461 - (r + g))) r g / 1) srgb-linear r min(4, pow(max(0, b + r * (g - b) + (1 - 2 * r) * ${qBar}), 1.613 + .1415 * r)) 0 / 1) srgb-linear none none calc(2 + max(1 - max(0, sign(var(--gamut-lc, 60))), (1 - r) * max(0, sign(1 - g)) + r * max(0, sign(g))) * (max(0, sign(var(--gamut-lc, 60))) * (1 + (1 - r) * (.88 * g + .12 * sqrt(max(0, g))) + r * (1 - ${rawCh('g')})) - 3)) / 1)`;
+  const keepBarFromT7 = `color(from color(from color(from color(from var(--gamut--t7) srgb-linear pow(min(r, g, b, alpha), .56) pow(max(r, g, b, alpha), .65) 0 / 1) srgb-linear max(0, sign(1.0461 - (r + g))) r g / 1) srgb-linear r min(4, pow(max(0, b + r * (g - b) + (1 - 2 * r) * ${qBar}), 1.613 + .1415 * r)) 0 / 1) srgb-linear none none calc(2 + max(1 - max(0, sign(var(--gamut-lc, 60))), (1 - r) * max(0, sign(1 - g)) + r * max(0, sign(g))) * (max(0, sign(var(--gamut-lc, 60))) * (1 + (1 - r) * (.88 * g + .12 * sqrt(max(0, g))) + r * (1 - ${rawCh('g')})) - 3)) / 1)`;
   const q0Cold = `color(from var(--gamut--t0) ${slope} / 1)`;
   const u012Cold = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, ${uObs(q0Cold, 'color(from var(--gamut--t5) srgb-linear none none r / 1)', 0)}, ${uObs('var(--gamut--t1)', 'color(from var(--gamut--t5) srgb-linear none none g / 1)', 1)}), ${uObs('var(--gamut--t2)', 'color(from var(--gamut--t5) srgb-linear none none b / 1)', 2)}) srgb-linear min(r, g, b) none none)`;
   const keepCold = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, color(from color-mix(in srgb-linear, color-mix(in srgb-linear, color(from var(--gamut--t0) srgb-linear calc(${a0S2}) none none / 1), color(from var(--gamut--t1) srgb-linear none r none / 1)), color(from var(--gamut--t2) srgb-linear none none r / 1)) srgb-linear min(r, g, b) none none), color(from var(--gamut--t3) srgb-linear none r none / 1)), ${keepBarFromT7}) srgb-linear none none max(0, sign(min(r, g) - b)))`;
@@ -3041,32 +3069,38 @@ function appendApcaFastCss(outCss) {
   const p1 = 'style(--gamut--t4: color(srgb-linear 1 0 0))';
   const f0 = 'style(--gamut--ta-p: 0)';
   const f1 = 'style(--gamut--ta-p: 1)';
+  const fpAny = 'style(--gamut--ta-p)';
   const nb0 = 'style(--gamut--t8: color(srgb-linear 0 0 0))';
   const lf0 = 'style(--gamut--ta-f: 0)';
   const lf1 = 'style(--gamut--ta-f: 1)';
-  const lf01 = `${lf0} or ${lf1}`;
+  const lfAny = 'style(--gamut--ta-f)';
 
-  const u012Fast = `color(from color-mix(in srgb-linear, if(${lf0}: ${lnL012P0}; else: ${lnL012P1}), ${lnA}) srgb-linear min(1, exp(2 * min(r, g, b))) none none / 1)`;
-  const u3Fast = `color(from color-mix(in srgb-linear, ${a3}, if(${lf0}: ${l3P0}; else: ${l3P1})) srgb-linear none clamp(0, g / max(1e-6, r), 1) none / 1)`;
-  const uAllFast = `color(from color-mix(in srgb-linear, ${u012Fast}, ${u3Fast}) srgb-linear none none none / min(r, g))`;
-  const fastOut = `color-mix(in srgb-linear, color(from color-mix(in srgb-linear, var(--gamut--t0), ${uAllFast}) srgb-linear if(${lf0}: calc((4 * alpha - 1) * r) calc((4 * alpha - 1) * g) calc((4 * alpha - 1) * b); else: calc(1 + (2 - 4 * alpha) * r) calc(1 + (2 - 4 * alpha) * g) calc(1 + (2 - 4 * alpha) * b)) / 1) 100%, var(--gamut-bg, #12161e) 0%)`;
+  const mkFastOut = (lnL, l3, chOut) => {
+    const u012 = `color(from color-mix(in srgb-linear, ${lnL}, ${lnA}) srgb-linear min(1, exp(2 * min(r, g, b))) none none / 1)`;
+    const u3 = `color(from color-mix(in srgb-linear, ${a3}, ${l3}) srgb-linear none clamp(0, g / max(1e-6, r), 1) none / 1)`;
+    const uAll = `color(from color-mix(in srgb-linear, ${u012}, ${u3}) srgb-linear none none none / min(r, g))`;
+    return `color-mix(in srgb-linear, color(from color-mix(in srgb-linear, var(--gamut--t0), ${uAll}) srgb-linear ${chOut} / 1) 100%, var(--gamut-bg, #12161e) 0%)`;
+  };
+  const fastOutP0 = mkFastOut(lnL012P0, l3P0, 'calc((4 * alpha - 1) * r) calc((4 * alpha - 1) * g) calc((4 * alpha - 1) * b)');
+  const fastOutP1 = mkFastOut(lnL012P1, l3P1, 'calc(1 + (2 - 4 * alpha) * r) calc(1 + (2 - 4 * alpha) * g) calc(1 + (2 - 4 * alpha) * b)');
 
   const mix3Block = `@supports (not (color: if(style(--a: b): red))) and (color: color-mix(in srgb-linear, red, red, red)) {\n  .gamut-apca-text { --gamut--t6: ${t6M3}; --gamut--t7: ${t7M3}; }\n}`;
   const ifBlock = `${IF_SUPPORTS} {\n  .gamut-apca-text {\n`
     + `    ${resetBaseUnreg}\n`
-    + `    --gamut--ta-f: if(${f0} and ${nb0}: 0; ${f1} and ${nb0}: 1);\n`
-    + `    --gamut--ta-p: if(${wtCond} or style(--gamut-severity): initial; ${p0}: 0; ${p1}: 1);\n`
+    + `    --gamut--ta-q: if(style(--gamut-lc: 60): .55; style(--gamut-lc): calc(max(10, var(--gamut-lc) + 2.7) / 114); else: .55);\n`
+    + `    --gamut--ta-f: if(${f0} and ${nb0}: 0; ${f1} and ${nb0}: 1; else: initial);\n`
+    + `    --gamut--ta-p: if(${wtCond} or style(--gamut-severity): initial; ${p0}: 0; ${p1}: 1; else: initial);\n`
     + `    --gamut--t9: color(from var(--gamut-bg, #12161e) srgb-linear clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1);\n`
     + `    --gamut--t7: ${t7Fast2};\n`
     + `    --gamut--t4: ${t4Fast};\n`
     + `    --gamut--t0: if(${f0}: color(from var(--gamut-fg, #eb2d2d) srgb-linear calc(clamp(0, r, 1) * .5) calc(clamp(0, g, 1) * .5) calc(clamp(0, b, 1) * .5) / .5); ${f1}: color(from var(--gamut-fg, #eb2d2d) srgb-linear calc(.5 - clamp(0, r, 1) * .5) calc(.5 - clamp(0, g, 1) * .5) calc(.5 - clamp(0, b, 1) * .5) / 1); else: ${t0Cold});\n`
-    + `    --gamut--t8: if(${f0} or ${f1}: ${needBExpr}; else: initial);\n`
-    + `    --gamut--t1: if(${lf01}: initial; else: ${qCold(0)});\n`
-    + `    --gamut--t2: if(${lf01}: initial; else: ${qCold(1)});\n`
-    + `    --gamut--t3: if(${lf01}: initial; else: ${qCold(2)});\n`
-    + `    --gamut--t5: if(${lf01}: initial; else: ${t5Cold});\n`
-    + `    --gamut--t6: if(${lf01}: initial; else: ${t6Cold});\n`
-    + `    --gamut-text: if(${lf01}: ${fastOut}; else: ${outCold});\n`
+    + `    --gamut--t8: if(${fpAny}: ${needBExpr}; else: initial);\n`
+    + `    --gamut--t1: if(${lfAny}: initial; else: ${qCold(0)});\n`
+    + `    --gamut--t2: if(${lfAny}: initial; else: ${qCold(1)});\n`
+    + `    --gamut--t3: if(${lfAny}: initial; else: ${qCold(2)});\n`
+    + `    --gamut--t5: if(${lfAny}: initial; else: ${t5Cold});\n`
+    + `    --gamut--t6: if(${lfAny}: initial; else: ${t6Cold});\n`
+    + `    --gamut-text: if(${lf0}: ${fastOutP0}; ${lf1}: ${fastOutP1}; else: ${outCold});\n`
     + `  }\n}`;
   const ifMix4Block = `${IF_SUPPORTS} and (color: color-mix(in srgb-linear, red, red, red)) {\n  .gamut-apca-text { --gamut--t7: ${t7Fast4}; }\n}`;
   // Nest `@supports (color: if(...))` inside `@container` so Firefox skips it AND bound-controls trims it when stripping if()!
@@ -3241,6 +3275,14 @@ function appendPaletteFastCss(outCss) {
     const bgAlphaExpr = 'color(from var(--gamut--t0) srgb-linear none none none / r)';
     const t0D = decls.find((d) => d.k === '--gamut--t0');
     if (t0D) {
+      // IACVT default --gamut-lc: 60 fast-path in t0 (cuts max/sign/div/max when --gamut-lc is unset; 63.648/114 = exact 60/114 + .032)
+      const lcDyn = '1 + max(0, sign(var(--gamut-lc, 60))) * (g + (1 - 2 * g) * min(1, pow(max(0, r + (2 * g - 1) * max(.1, var(--gamut-lc, 60) / 114 + .032) + .01 * g), 1.754 - .141 * g)) - 1)';
+      if (t0D.v.includes(lcDyn)) {
+        const lcAuthored = lcDyn.replaceAll('var(--gamut-lc, 60)', 'var(--gamut-lc)');
+        const lcDefault = 'calc(g + (1 - 2 * g) * min(1, pow(max(0, r + (2 * g - 1) * 63.648 / 114 + .01 * g), 1.754 - .141 * g)))';
+        decls.push({ k: '--gamut--tp-lc', v: `calc(${lcAuthored})` });
+        t0D.v = t0D.v.replace(lcDyn, `var(--gamut--tp-lc, ${lcDefault})`);
+      }
       const mT0 = /^(.+ srgb-linear )(.+)( 0 0 \/ calc\([^)]+\)\))$/.exec(t0D.v);
       if (mT0) {
         mozDecls.push(`--gamut--t0: ${t0D.v};`);
@@ -3276,7 +3318,7 @@ function appendPaletteFastCss(outCss) {
         }
       }
     }
-    // Move dead `violPair` macro AND dead `span` macro (`max(1.875 + ..., 4.75 * ...)`) out of base `.gamut-palette-solve`!
+    // Move dead `violPair` macro AND dead `span` macro (`max(.234375 + ..., 4.75 * ...)`) out of base `.gamut-palette-solve`!
     const deadMacros = [];
     for (const d of [...decls]) {
       const isDeadViol = d.k.startsWith('--gamut--tp-rm') && d.v.endsWith(' 0 0') && d.v.includes('--gamut--tp-severity-metric');
@@ -3329,8 +3371,8 @@ function appendPaletteFastCss(outCss) {
           const ch = i < 3 ? '(l + a + b)' : ['l', 'a', 'b'][i - 3];
           const kFast = i < 3 ? '14850' : '29700';
           const kSep = i < 3 ? '562.5' : '1125';
-          const fastProg = `clamp(0, alpha / max(1e-6, 125.4 * alpha - ${kFast} * ${ch}) - 1 / 99, 1)`;
-          const sepProg = `clamp(0, var(${spKey}) / max(1e-6, 99 * (var(${spKey}) + var(--gamut--tp-gap) - ${kSep} * ${ch})) - 1 / 99, 1)`;
+          const fastProg = `clamp(0, alpha / max(1e-6, 125.4 * alpha - ${kFast} * ${ch}) - .010101, 1)`;
+          const sepProg = `clamp(0, var(${spKey}) / max(1e-6, 99 * (var(${spKey}) + var(--gamut--tp-gap) - ${kSep} * ${ch})) - .010101, 1)`;
           if (i === 0) {
             extra.push({ k: '--gamut--tp-f0', v: fastProg });
             extra.push({ k: '--gamut--tp-g12', v: sepProg });
@@ -3527,8 +3569,9 @@ function appendPaletteFastCss(outCss) {
 function buildApcaSrgbFastFn() {
   const rawCh = (c) => `max(0, ${c} - .2618 * max(0, .022 - ${c}))`;
   const softCh = (c) => `max(.00448, ${c}, .00448 + .741 * ${c}, .00348 + .83 * ${c})`;
-  const limP1Ch = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(max(0, ${c})))`;
+  const limP1Ch = (c) => `calc(1 - .88 * ${c} - .12 * sqrt(${c}))`;
   const qBar = 'max(10, var(--lc) + 2.7) / 114';
+  const qFast = 'var(--qb)';
   const encFast = 'srgb calc(1055 * r - .055) calc(1055 * g - .055) calc(1055 * b - .055)';
   const yDot = 'calc(1.34141e-8 * r + 4.5126e-8 * g + 4.55551e-9 * b)';
   const yDotHalf = 'calc(.5 + 6.70705e-9 * r + 2.2563e-8 * g + 2.27775e-9 * b)';
@@ -3553,24 +3596,24 @@ function buildApcaSrgbFastFn() {
   const o3 = `color(from color(from color(from var(--bg) if(style(--sv): ${dynMats[2]}; else: ${fullMats[2]}) / 1) ${encFast} / 1) srgb-linear none none none / ${yDotHalf})`;
   const yb0Expr = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, ${o0}, ${o1}), color-mix(in srgb-linear, ${o2}, ${o3})) srgb-linear ${softCh('r')} ${softCh('g')} ${softCh('b')} / max(.00448, 8 * alpha - 7, 5.928 * alpha - 5.18252, 6.64 * alpha - 5.80652))`;
   const pExpr = 'max(0, sign(1.0461 - r - g))';
-  const poleFast = `color(from color(from var(--yb0) srgb-linear pow(max(0, min(r, g, b, alpha)), .56) pow(max(0, r, g, b, alpha), .65) 0 / 1) srgb-linear ${pExpr} max(1 - max(0, sign(var(--lc))), max(0, sign(1 - g + ${pExpr} * (r + g - 1) - ${qBar}))) 0 / 1)`;
+  const poleFast = `color(from color(from var(--yb0) srgb-linear pow(min(r, g, b, alpha), .56) pow(max(r, g, b, alpha), .65) 0 / 1) srgb-linear ${pExpr} if(style(--qb: .55): max(0, sign(1 - g + ${pExpr} * (r + g - 1) - .55)); else: max(1 - max(0, sign(var(--lc))), max(0, sign(1 - g + ${pExpr} * (r + g - 1) - ${qFast})))) 0 / 1)`;
   const needBExpr = 'color(from var(--off) srgb-linear max(0, sign(max(.15229 * r + 1.0526 * g - .20487 * b, .36732 * r + .86065 * g - .22797 * b, 1.25553 * r - .07675 * g - .17878 * b) - .5)) 0 0 / 1)';
 
   // Unified Log-SIMD output on halfOff (`--off` = 0.5 * flip(fg))
   const lnA012 = `color(from var(--off) srgb-linear calc(0 - log(max(1e-6, ${a0S2}))) calc(0 - log(max(1e-6, ${dp2[0].a}))) calc(0 - log(max(1e-6, ${dp2[1].a}))) / 1)`;
   const a3S2 = `color(from var(--off) srgb-linear ${dp2[2].a} none none / 1)`;
-  const lnL012P0 = `color(from color(from var(--yb0) srgb-linear pow(max(0, pow(max(0, r), .56) - ${qBar}), 1.7544) pow(max(0, pow(max(0, g), .56) - ${qBar}), 1.7544) pow(max(0, pow(max(0, b), .56) - ${qBar}), 1.7544) / 1) srgb-linear log(max(1e-15, ${rawCh('r')})) log(max(1e-15, ${rawCh('g')})) log(max(1e-15, ${rawCh('b')})) / 1)`;
-  const lnL012P1 = `color(from color(from color(from var(--yb0) srgb-linear pow(max(0, r), .65) pow(max(0, g), .65) pow(max(0, b), .65) / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, g + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, b + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) / 1) srgb-linear log(max(1e-15, ${limP1Ch('r')})) log(max(1e-15, ${limP1Ch('g')})) log(max(1e-15, ${limP1Ch('b')})) / 1)`;
-  const l3P0 = `color(from color(from var(--yb0) srgb-linear pow(max(0, pow(max(0, alpha), .56) - ${qBar}), 1.7544) 0 0 / 1) srgb-linear none ${rawCh('r')} none / 1)`;
-  const l3P1 = `color(from color(from color(from var(--yb0) srgb-linear pow(max(0, alpha), .65) 0 0 / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha)) 0 0 / 1) srgb-linear none ${limP1Ch('r')} none / 1)`;
+  const lnL012P0 = `color(from color(from var(--yb0) srgb-linear pow(max(0, pow(r, .56) - ${qFast}), 1.7544) pow(max(0, pow(g, .56) - ${qFast}), 1.7544) pow(max(0, pow(b, .56) - ${qFast}), 1.7544) / 1) srgb-linear log(max(1e-15, ${rawCh('r')})) log(max(1e-15, ${rawCh('g')})) log(max(1e-15, ${rawCh('b')})) / 1)`;
+  const lnL012P1 = `color(from color(from color(from var(--yb0) srgb-linear pow(r, .65) pow(g, .65) pow(b, .65) / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, g + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) pow(max(0, b + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) / 1) srgb-linear log(max(1e-15, ${limP1Ch('r')})) log(max(1e-15, ${limP1Ch('g')})) log(max(1e-15, ${limP1Ch('b')})) / 1)`;
+  const l3P0 = `color(from color(from var(--yb0) srgb-linear pow(max(0, pow(alpha, .56) - ${qFast}), 1.7544) 0 0 / 1) srgb-linear none ${rawCh('r')} none / 1)`;
+  const l3P1 = `color(from color(from color(from var(--yb0) srgb-linear pow(alpha, .65) 0 0 / calc(.325 + 1e-9 * r)) srgb-linear pow(max(0, r + ${qFast}), max(1.6, 2.6355 - 3.1467 * alpha)) 0 0 / 1) srgb-linear none ${limP1Ch('r')} none / 1)`;
 
   // Compact cold general branch (17% bSlope, canKeep=1, or fractional --gamut-severity)
   const offGen = 'color(from color-mix(in srgb-linear, color(from var(--fg) srgb-linear clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / none), color(from var(--pole) srgb-linear none none none / calc(.5 + .5 * r))) srgb-linear calc(abs(2 * alpha - 1 - r) * .5) calc(abs(2 * alpha - 1 - g) * .5) calc(abs(2 * alpha - 1 - b) * .5) / alpha)';
-  const limFin = (c) => `calc(${rawCh(c)} + (2 * alpha - 1) * (1 - (1.88 * ${c} + .12 * sqrt(max(0, ${c})))))`;
-  const limPow = (c) => `pow(max(0, pow(max(0, ${c}), max(.56, 2 * alpha)) + sign(alpha - .3) * ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha))`;
+  const limFin = (c) => `calc(${rawCh(c)} + (2 * alpha - 1) * (1 - (1.88 * ${c} + .12 * sqrt(${c}))))`;
+  const limPow = (c) => `pow(max(0, pow(${c}, max(.56, 2 * alpha)) + sign(alpha - .3) * ${qBar}), max(1.6, 2.6355 - 3.1467 * alpha))`;
   const lim0Gen = `color(from color(from color-mix(in srgb-linear, color(from var(--yb0) srgb-linear r g b / none), color(from var(--pole) srgb-linear none none none / calc(r * .045 + .28))) srgb-linear ${limPow('r')} ${limPow('g')} ${limPow('b')} / calc(sign(alpha - .3) * .25 + .75)) srgb-linear ${limFin('r')} ${limFin('g')} ${limFin('b')} / 1)`;
   const lim1Gen = `color(from color(from color-mix(in srgb-linear, color(from var(--yb0) srgb-linear alpha 0 0 / none), color(from var(--pole) srgb-linear none none none / calc(r * .045 + .28))) srgb-linear ${limPow('r')} 0 0 / calc(sign(alpha - .3) * .25 + .75)) srgb-linear none none ${limFin('r')} / 1)`;
-  const keepBarFromYb0 = `color(from color(from color(from color(from var(--yb0) srgb-linear pow(max(0, min(r, g, b, alpha)), .56) pow(max(0, r, g, b, alpha), .65) 0 / 1) srgb-linear max(0, sign(1.0461 - (r + g))) r g / 1) srgb-linear r min(4, pow(max(0, b + r * (g - b) + (1 - 2 * r) * ${qBar}), 1.613 + .1415 * r)) 0 / 1) srgb-linear none none calc(2 + max(1 - max(0, sign(var(--lc))), (1 - r) * max(0, sign(1 - g)) + r * max(0, sign(g))) * (max(0, sign(var(--lc))) * (1 + (1 - r) * (.88 * g + .12 * sqrt(max(0, g))) + r * (1 - ${rawCh('g')})) - 3)) / 1)`;
+  const keepBarFromYb0 = `color(from color(from color(from color(from var(--yb0) srgb-linear pow(min(r, g, b, alpha), .56) pow(max(r, g, b, alpha), .65) 0 / 1) srgb-linear max(0, sign(1.0461 - (r + g))) r g / 1) srgb-linear r min(4, pow(max(0, b + r * (g - b) + (1 - 2 * r) * ${qBar}), 1.613 + .1415 * r)) 0 / 1) srgb-linear none none calc(2 + max(1 - max(0, sign(var(--lc))), (1 - r) * max(0, sign(1 - g)) + r * max(0, sign(g))) * (max(0, sign(var(--lc))) * (1 + (1 - r) * (.88 * g + .12 * sqrt(max(0, g))) + r * (1 - ${rawCh('g')})) - 3)) / 1)`;
   const q0Gen = `color(from var(--off) ${slope} / 1)`;
   const u012Gen = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, ${uObs(q0Gen, 'color(from var(--lim0) srgb-linear none none r / 1)', 0)}, ${uObs('var(--q1)', 'color(from var(--lim0) srgb-linear none none g / 1)', 1)}), ${uObs('var(--q2)', 'color(from var(--lim0) srgb-linear none none b / 1)', 2)}) srgb-linear min(r, g, b) none none)`;
   const keepK = `color(from color-mix(in srgb-linear, color-mix(in srgb-linear, color(from color-mix(in srgb-linear, color-mix(in srgb-linear, color(from var(--off) srgb-linear calc(.4252 * r + 1.4304 * g + .1444 * b) none none / 1), color(from var(--q1) srgb-linear none r none / 1)), color(from var(--q2) srgb-linear none none r / 1)) srgb-linear min(r, g, b) none none), color(from var(--q3) srgb-linear none r none / 1)), ${keepBarFromYb0}) srgb-linear none none max(0, sign(min(r, g) - b)))`;
@@ -3582,35 +3625,41 @@ function buildApcaSrgbFastFn() {
   const p1 = 'style(--pole: color(srgb-linear 1 0 0))';
   const f0 = 'style(--pm: 0)';
   const f1 = 'style(--pm: 1)';
+  const fpAny = 'style(--pm)';
   const nb0 = 'style(--nb: color(srgb-linear 0 0 0))';
   const lf0 = 'style(--lf: 0)';
   const lf1 = 'style(--lf: 1)';
-  const lf01 = `${lf0} or ${lf1}`;
+  const lfAny = 'style(--lf)';
 
-  const u012Fast = `color(from color-mix(in srgb-linear, if(${lf0}: ${lnL012P0}; else: ${lnL012P1}), ${lnA012}) srgb-linear min(1, exp(2 * min(r, g, b))) none none / 1)`;
-  const u3Fast = `color(from color-mix(in srgb-linear, ${a3S2}, if(${lf0}: ${l3P0}; else: ${l3P1})) srgb-linear none clamp(0, g / max(1e-6, r), 1) none / 1)`;
-  const uAllFast = `color(from color-mix(in srgb-linear, ${u012Fast}, ${u3Fast}) srgb-linear none none none / min(r, g))`;
-  const fastOut = `color-mix(in srgb-linear, color(from color-mix(in srgb-linear, var(--off), ${uAllFast}) srgb-linear if(${lf0}: calc((4 * alpha - 1) * r) calc((4 * alpha - 1) * g) calc((4 * alpha - 1) * b); else: calc(1 + (2 - 4 * alpha) * r) calc(1 + (2 - 4 * alpha) * g) calc(1 + (2 - 4 * alpha) * b)) / 1) 100%, var(--gamut-bg, #12161e) 0%)`;
+  const mkFastOut = (lnL, l3, chOut) => {
+    const u012 = `color(from color-mix(in srgb-linear, ${lnL}, ${lnA012}) srgb-linear min(1, exp(2 * min(r, g, b))) none none / 1)`;
+    const u3 = `color(from color-mix(in srgb-linear, ${a3S2}, ${l3}) srgb-linear none clamp(0, g / max(1e-6, r), 1) none / 1)`;
+    const uAll = `color(from color-mix(in srgb-linear, ${u012}, ${u3}) srgb-linear none none none / min(r, g))`;
+    return `color-mix(in srgb-linear, color(from color-mix(in srgb-linear, var(--off), ${uAll}) srgb-linear ${chOut} / 1) 100%, var(--gamut-bg, #12161e) 0%)`;
+  };
+  const fastOutP0 = mkFastOut(lnL012P0, l3P0, 'calc((4 * alpha - 1) * r) calc((4 * alpha - 1) * g) calc((4 * alpha - 1) * b)');
+  const fastOutP1 = mkFastOut(lnL012P1, l3P1, 'calc(1 + (2 - 4 * alpha) * r) calc(1 + (2 - 4 * alpha) * g) calc(1 + (2 - 4 * alpha) * b)');
 
   return `@function --gamut--apca-srgb(--gamut-bg: initial, --gamut-fg: initial, --gamut-lc: initial, --gamut-severity: initial, --bg <color>: transparent, --yb0 <color>: transparent, --pole <color>: transparent, --off <color>: transparent, --nb <color>: transparent, --q1 <color>: transparent, --q2 <color>: transparent, --q3 <color>: transparent, --lim0 <color>: transparent, --u <color>: transparent) returns <color> {\n`
     + `  result: transparent;\n`
     + `  @supports (color: if(style(--a: b): red)) and (color: alpha(from red / 0.5)) and (not (-moz-orient: inline)) {\n`
     + `    --fg: if(style(--gamut-fg: none) or (not style(--gamut-fg)): #eb2d2d; else: var(--gamut-fg));\n`
     + `    --lc: if(style(--gamut-lc: none) or (not style(--gamut-lc)): 60; else: var(--gamut-lc));\n`
+    + `    --qb: if(style(--lc: 60): .55; else: calc(max(10, var(--lc) + 2.7) / 114));\n`
     + `    --sv: if(style(--gamut-severity: none) or (not style(--gamut-severity)) or style(--gamut-severity: 1): initial; else: clamp(0, var(--gamut-severity), 1));\n`
     + `    --bg: color(from var(--gamut-bg, #12161e) srgb-linear clamp(0, r, 1) clamp(0, g, 1) clamp(0, b, 1) / 1);\n`
     + `    --yb0: ${yb0Expr};\n`
     + `    --pole: ${poleFast};\n`
-    + `    --pm: if(style(--sv): initial; ${p0}: 0; ${p1}: 1);\n`
+    + `    --pm: if(style(--sv): initial; ${p0}: 0; ${p1}: 1; else: initial);\n`
     + `    --off: if(${f0}: color(from var(--fg) srgb-linear calc(clamp(0, r, 1) * .5) calc(clamp(0, g, 1) * .5) calc(clamp(0, b, 1) * .5) / .5); ${f1}: color(from var(--fg) srgb-linear calc(.5 - clamp(0, r, 1) * .5) calc(.5 - clamp(0, g, 1) * .5) calc(.5 - clamp(0, b, 1) * .5) / 1); else: ${offGen});\n`
-    + `    --nb: if(${f0} or ${f1}: ${needBExpr}; else: transparent);\n`
-    + `    --lf: if(${f0} and ${nb0}: 0; ${f1} and ${nb0}: 1);\n`
-    + `    --q1: if(${lf01}: transparent; else: color(from color(from var(--off) ${coldMats[0]}) ${slope}));\n`
-    + `    --q2: if(${lf01}: transparent; else: color(from color(from var(--off) ${coldMats[1]}) ${slope}));\n`
-    + `    --q3: if(${lf01}: transparent; else: color(from color(from var(--off) ${coldMats[2]}) ${slope}));\n`
-    + `    --lim0: if(${lf01}: transparent; else: ${lim0Gen});\n`
-    + `    --u: if(${lf01}: transparent; else: ${uGen});\n`
-    + `    result: if(${lf01}: ${fastOut}; else: ${unflipGen});\n`
+    + `    --nb: if(${fpAny}: ${needBExpr}; else: transparent);\n`
+    + `    --lf: if(${f0} and ${nb0}: 0; ${f1} and ${nb0}: 1; else: initial);\n`
+    + `    --q1: if(${lfAny}: transparent; else: color(from color(from var(--off) ${coldMats[0]}) ${slope}));\n`
+    + `    --q2: if(${lfAny}: transparent; else: color(from color(from var(--off) ${coldMats[1]}) ${slope}));\n`
+    + `    --q3: if(${lfAny}: transparent; else: color(from color(from var(--off) ${coldMats[2]}) ${slope}));\n`
+    + `    --lim0: if(${lfAny}: transparent; else: ${lim0Gen});\n`
+    + `    --u: if(${lfAny}: transparent; else: ${uGen});\n`
+    + `    result: if(${lf0}: ${fastOutP0}; ${lf1}: ${fastOutP1}; else: ${unflipGen});\n`
     + `  }\n`
     + `}`;
 }
@@ -4097,14 +4146,15 @@ export function nativePolarity(sheet, postcss) {
   // t1 holds the original background after compositing over Canvas.
   // Read opaque input in linear sRGB directly. Round trips through
   // sRGB shift Chrome's answer at the crossover. For alpha use t1.
-  // Keep both lanes opaque or a zero alpha erases the luminance.
-  const Y = 'calc(.212639006*r + .715168679*g + .072192315*b + .05)';
+  // Compute polarity directly from WCAG luminance (never native contrast-color(),
+  // which splits 3-way on out-of-gamut oklch() negative sRGB channels).
+  const Y = 'calc(max(0,.212639006*r + .715168679*g + .072192315*b) + .05)';
   const luma = 'color(from color-mix(in srgb-linear,color(from var(--gamut--t1) srgb-linear ' + Y +
     ' none none/1),color(from var(--gamut-bg,Canvas) srgb-linear none ' + Y + ' round(down,alpha)/1)) srgb-linear none calc(r + b*(g - r)) none/1)';
   const ratioLane = 'color(from color(from var(--gamut--t8) xyz 0 0 0/calc(x/32)) srgb-linear none none calc(alpha*32)/1)';
-  const pair = 'color-mix(in srgb-linear,color-mix(in srgb-linear,color(from contrast-color(var(--gamut--t1)) srgb-linear round(r) none none/1),' + luma + '),' + ratioLane + ')';
+  const pair = 'color-mix(in srgb-linear,' + luma + ',' + ratioLane + ')';
   const whiteWins = 'sign(b)*min(1,sign(max(1.05,g)/clamp(.05,g,1.05) - max(1,b - 1)) + 1)';
-  const dir = 'max(r + max(0,sign(.003 - abs(g - .229129)))*(min(1,1 + sign(.2291288 - g)) - r),' + whiteWins + ')';
+  const dir = 'max(min(1,1 + sign(.2291288 - g)),' + whiteWins + ')';
   const fast = 'color(from color(from ' + pair + ' srgb-linear 0 0 0/' + dir + ') srgb alpha alpha alpha/1)';
   // This declaration carries the presence test to the output without
   // mixing the winner. A zero-percent mix loses a transparent winner's

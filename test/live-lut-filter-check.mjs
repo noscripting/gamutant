@@ -111,10 +111,10 @@ for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) {
   // what is drawn after the lookup, and a profile's table: on a flood and on a real <img>
   for (const [label, opt] of drawn) {
     const solid = compileLiveLut({ ...opt, id: 'p' }), pic = compileLiveLut({ ...opt, id: 'pic', source: true }), still = compileLiveLut({ ...opt, id: 'still', source: picUri });
-    // Firefox leaves a displacement undone when its map comes from the element (Filter Effects 1, feDisplacementMap:
-    // a map tainted by SourceGraphic), so the filter on an element is Chrome's and WebKit's; a still picture read by
-    // <feImage> is all three's
-    const onElement = name !== 'Firefox';
+    // WebKit counts every child of <filter> toward its 200-node limit.
+    if (pic.primitives > 196 || pic.bytes > 300000 || pic.filter().includes('<feDisplacementMap')) {
+      bad.push(`${label} live lookup needs displacement or exceeds 196 primitives / 300000 bytes (${pic.primitives} / ${pic.bytes})`);
+    }
     const cellAt = (html, i) => `<div style="position:absolute;left:${(i % COLS) * W}px;top:${Math.floor(i / COLS) * W}px">${html}</div>`;
     await page.setContent(`<!doctype html><meta charset="utf-8"><style>* { margin: 0 } body { background: #808080 } svg, img { display: block }</style>`
       + PIC.map((c, i) => cellAt(solid.markup({ id: `p${i}`, style: `--gamut-in: ${css(c)}` }), i)).join('')
@@ -135,10 +135,9 @@ for (const e of pick(['Chrome', 'WebKit', 'Firefox'])) {
       if (eS <= TOL) okS++; else bad.push(`${name} ${label} solid ${css(c)}: painted ${pxS.join(' ')}, the filter's arithmetic gives ${solid.evalBytes(c).join(' ')}, off by ${eS.toFixed(1)}`);
       const pxI = block(PIC.length + 1, i), eI = off(still, c, pxI); worstI = Math.max(worstI, eI);
       if (eI <= TOL) okI++; else bad.push(`${name} ${label} still picture block ${css(c)}: painted ${pxI.join(' ')}, the filter's arithmetic gives ${still.evalBytes(c).join(' ')}, off by ${eI.toFixed(1)}`);
-      if (!onElement) return;
       const pxP = block(PIC.length, i), eP = off(pic, c, pxP); worstP = Math.max(worstP, eP);
       if (eP <= TOL) okP++; else bad.push(`${name} ${label} <img> block ${css(c)}: painted ${pxP.join(' ')}, the filter's arithmetic gives ${pic.evalBytes(c).join(' ')}, off by ${eP.toFixed(1)}`); });
-    console.log(`${name} ${label}: ${okS} of ${PIC.length} solid (worst ${worstS.toFixed(2)}), ${okI} of ${PIC.length} blocks of a still picture (worst ${worstI.toFixed(2)}), ${onElement ? `${okP} of ${PIC.length} blocks of an <img> the filter is put on (worst ${worstP.toFixed(2)})` : "the filter on an <img> skipped: Firefox does no displacement by a map read from the element"}; ${solid.primitives} primitives, ${solid.bytes} B`);
+    console.log(`${name} ${label}: ${okS} of ${PIC.length} solid (worst ${worstS.toFixed(2)}), ${okI} of ${PIC.length} blocks of a still picture (worst ${worstI.toFixed(2)}), ${okP} of ${PIC.length} blocks of an <img> the filter is put on (worst ${worstP.toFixed(2)}); element ${pic.primitives} primitives, ${pic.bytes} B`);
   }
   await browser.close();
 }

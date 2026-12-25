@@ -663,6 +663,71 @@ export function validateFont(bytes) {
     }
   }
 
+  if (tables.avar) {
+    const av = tables.avar;
+    if (av.length < 8) {
+      errors.push(`avar table too short (${av.length} < 8)`);
+    } else {
+      const adv = new DataView(av.buffer, av.byteOffset, av.byteLength);
+      const maj = adv.getUint16(0, false);
+      const min = adv.getUint16(2, false);
+      const axisCount = adv.getUint16(6, false);
+      if (!((maj === 1 || maj === 2) && min === 0)) {
+        errors.push(`avar version invalid (${maj}.${min}, expected 1.0 or 2.0)`);
+      } else {
+        if (tables.fvar && tables.fvar.length >= 10) {
+          const fvarAxes = new DataView(tables.fvar.buffer, tables.fvar.byteOffset, tables.fvar.byteLength).getUint16(8, false);
+          if (axisCount !== fvarAxes) {
+            errors.push(`avar axisCount (${axisCount}) does not match fvar.axisCount (${fvarAxes})`);
+          }
+        }
+        let off = 8;
+        for (let a = 0; a < axisCount; a++) {
+          if (off + 2 > av.length) {
+            errors.push(`avar axis ${a} positionMapCount out of bounds (${off} >= ${av.length})`);
+            break;
+          }
+          const cnt = adv.getUint16(off, false);
+          off += 2;
+          if (off + cnt * 4 > av.length) {
+            errors.push(`avar axis ${a} (${cnt} pairs) exceeds table length (${av.length})`);
+            break;
+          }
+          if (cnt > 0) {
+            let hasNeg1 = false;
+            let hasZero = false;
+            let hasPos1 = false;
+            let prevFrom = -Infinity;
+            let prevTo = -Infinity;
+            let badFrom = false;
+            let badTo = false;
+            for (let p = 0; p < cnt; p++) {
+              const from = adv.getInt16(off + p * 4, false);
+              const to = adv.getInt16(off + p * 4 + 2, false);
+              if (from === -16384 && to === -16384) hasNeg1 = true;
+              if (from === 0 && to === 0) hasZero = true;
+              if (from === 16384 && to === 16384) hasPos1 = true;
+              if (p > 0 && !badFrom && from <= prevFrom) {
+                badFrom = true;
+                errors.push(`avar axis ${a} fromCoordinate not strictly increasing at pair ${p} (${prevFrom} -> ${from}; Firefox OTS drops table)`);
+              }
+              if (p > 0 && !badTo && to < prevTo) {
+                badTo = true;
+                errors.push(`avar axis ${a} toCoordinate decreases at pair ${p} (${prevTo} -> ${to}; Firefox OTS drops table)`);
+              }
+              prevFrom = from;
+              prevTo = to;
+            }
+            if (!(hasNeg1 && hasZero && hasPos1)) {
+              errors.push(`avar axis ${a} missing required (-1,-1)/(0,0)/(+1,+1) anchor(s) (Firefox OTS drops table)`);
+            }
+          }
+          off += cnt * 4;
+        }
+      }
+    }
+  }
+
   if (tables.gvar) {
     const gv = tables.gvar;
     if (gv.length < 20) {

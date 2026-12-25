@@ -797,6 +797,107 @@ function buildOkhslFromCore({ forFn = false, forClass = false } = {}) {
   return d;
 }
 
+// Firefox single-origin unary .gamut-okhsl-from.gamut-current chain:
+// Servo resolves each color-mix() arm recursively on symbolic currentColor (O(2^D)).
+// Carrying L in `l`, unclamped C/s in `a`, scratch (and exact negative -Ctri below cusp) in `b`,
+// hue in `alpha`, and 1-deep outer alpha carry keeps currentColor linear O(D) with 0 misses
+// across 1,000 seeded okhslFromCases + 360 circle hues in Firefox 162 (~200 ms for 32 elements).
+function buildFirefoxUnaryOkhslDecls() {
+  const decls = [];
+  const sl = (name, s) => {
+    const p = `--gamut--ou-${name}`;
+    decls.push(`${p}: calc(${s})`);
+    return `var(${p})`;
+  };
+  const vx = sl('x', 'cos(alpha * 1turn)');
+  const vy = sl('y', 'sin(alpha * 1turn)');
+  const vR = sl('r', `max(0, sign(.4 - .50001 - .18817 * ${vx} - .080936 * ${vy}))`);
+  const vG = sl('g', `clamp(0, sign(${vx} * .18144 - .11945 * ${vy} + .4 - .49999) - sign(.4 - .50001 - .18817 * ${vx} - .080936 * ${vy}), 1)`);
+  const vpoly = (k, s) => sl(k, s.replaceAll(/\b(R|G|x|y)\b/g, (t) => ({ R: vR, G: vG, x: vx, y: vy })[t]));
+
+  const vs0 = vpoly('s0', 'R*(1.19 + x*(1.77 + .76*x + .57*y) + .6*y) + G*(.74 + x*(-.46 + .12*x - .14*y) + .08*y) + (1 - (R + G))*(1.36 + x*(-.03 - .5*x) - 1.15*y)');
+  const vRf = sl('rf', 'mod(round(down, l * 4, 1), 2)');
+  const vGf = sl('gf', 'round(down, l * 2, 1)');
+  const vpolyF = (k, s) => sl(k, s.replaceAll(/\b(R|G|x|y)\b/g, (t) => ({ R: vRf, G: vGf, x: vx, y: vy })[t]));
+  const vc1 = vpolyF('u', 'x*(-.0802133 + R*2.02448 - G*.667465) + (-2.16134 + R*2.95404 + G*2.16177)*y');
+  const vc2 = vpolyF('v', 'x*((.00517607 + R*.600204 - G*.178079)*x + (.384488 + R*.321683 - G*.645179)*y) + (2.84512 - R*2.2835 - G*3.46285)*y*y');
+  const vc3 = vpolyF('w', 'x*(x*((-.000657382 + R*.258193 - G*.0811387)*x + (-.0519028 + R*.466393 - G*.0720763)*y) + (-.763926 + R*.890522 + G*.843147)*y*y) + (-3.67825 + R*3.22254 + G*4.40006)*y*y*y');
+  const vF = sl('f', `1 + b*(3*${vc1} + b*(3*${vc2} + b*${vc3}))`);
+  const vFp = sl('fp', `${vc1} + b*(2*${vc2} + b*${vc3})`);
+  const vFpp = sl('fpp', `${vc2} + b*${vc3}`);
+  const vS = sl('s', `b - ${vF}*${vFp}/max(1e-30, 3*${vFp}*${vFp} - ${vF}*${vFpp})`);
+
+  const vL = sl('l', 'clamp(1e-6, l, .999999)');
+  const vpow = (lum, t) => [[.3963377774, .2158037573], [-.1055613458, -.0638541728], [-.0894841775, -1.291485548]]
+    .map(([i, j]) => `pow(${lum} + ${t}*(${i}*${vx} + ${j}*${vy}), 3)`);
+  const vpeak = (n, lum, t) => {
+    const [aa, gg, bb] = vpow(lum, t);
+    return sl(n, `max(0, 4.0767416621*${aa} - 3.3077115913*${gg} + .2309699292*${bb}, -1.2684380046*${aa} + 2.6097574011*${gg} - .3413193965*${bb}, -.0041960863*${aa} - .7034186147*${gg} + 1.707614701*${bb})`);
+  };
+  const vlc = sl('lc', `pow(1 / max(1, ${vpeak('mx0', '1', 'b')}), 1 / 3)`);
+  const vT = sl('t', `b * min(${vL}, ${vlc} * (1 - ${vL}) / max(1e-30, 1 - ${vlc})) * (2 * max(0, sign(${vL} - ${vlc})) - 1)`);
+
+  const vp = vpeak('p', vL, 'b'), vq = vpeak('q', vL, '1.25 * b'), vD = sl('d', `pow(${vL}, 3)`);
+  const vA = sl('a', `(1 - ${vD}) * .3125`);
+  const vBq = sl('bq', `${vp} * 1.5625 - (${vq} + .5625 * ${vD})`);
+  const vCq = sl('cq', `${vq} - 1.25 * ${vp} + .25 * ${vD}`);
+  const vkPos = sl('kp', `round(nearest, 2000 * clamp(1e-6, 1.25 * ${vA} / max(1e-30, ${vBq} + sqrt(max(0, ${vBq}*${vBq} + 4*${vCq}*${vA}))), 1), 1)`);
+  const vKT = sl('kt', `max(0, sign(-1 * b)) * b + max(0, sign(b)) * (round(nearest, b * 16384, 1) * 2048 + ${vkPos})`);
+  const vK = sl('k', 'max(0, sign(-1 * b)) + max(0, sign(b)) * mod(b, 2048) * .0008');
+  const vct = sl('ct', 'max(0, sign(-1 * b)) * (-1 * b) + max(0, sign(b)) * (round(down, b, 2048) / 33554432)');
+
+  const vsa = vpoly('sa', '.115 + 1/max(1e-6, 7.45 + 4.16*y + x*(-2.2 + 1.75*y + x*(-2.14 - 10*y + x*(-4.25 + 5.39*y + 4.7*x))))');
+  const vta = vpoly('ta', '.112 + 1/max(1e-6, 1.61 - .681*y + x*(.404 + .901*y + x*(-.271 + .612*y + x*(-.454*y - .147*x))))');
+  const vm = sl('m', `${vL} * ${vsa}`), vn = sl('n', `(1 - ${vL}) * ${vta}`);
+  const vM = sl('cm', `.9 * ${vK} * ${vm} * ${vn} / max(1e-30, sqrt(hypot(${vm}*${vm}, ${vn}*${vn})))`);
+  const vmx = sl('mx', `${vK} * ${vct}`);
+  const vz = sl('z', `.8 * ${vL} * (1 - ${vL}) / max(1e-30, hypot(${vL}, 2 * (1 - ${vL})))`);
+
+  const vng = sl('ng', 'max(0, sign(a - 1e-4))');
+  const vlo = sl('lo', `clamp(0, ${vng} * a / max(1e-30, ${vz} + (1.25 - ${vz} / max(1e-30, ${vM})) * a), 1)`);
+  const vda = sl('da', `${vng} * (a - ${vM} + 1) - 1`);
+  const vslp = sl('slp', `1 + .3125 * ${vM} * ${vM} / max(1e-30, ${vz}) * (1 / max(1e-30, ${vda}) - 1 / max(1e-30, ${vmx} - ${vM}))`);
+  const vinv1 = sl('i1', `${vlo} + 2 * max(0, sign(${vda}))`);
+  const vinv2 = sl('i2', 'mod(a, 2) + round(down, a, 2) / 2 * (.8 + .2 * sign(b) / max(1e-8, abs(b)) - mod(a, 2))');
+
+  const vcLo = sl('clo', `a * ${vz} / max(1e-30, 1 - (1.25 - ${vz} / max(1e-30, ${vM})) * a)`);
+  const vcHi = sl('chi', `${vM} + 1 / max(1e-30, 3.2 * (1 - a) * ${vz} / max(1e-30, max(0, sign(.8 - a)), (a - .8) * ${vM} * ${vM}) + 1 / max(1e-30, ${vmx} - ${vM}))`);
+  const vsw = sl('sw', 'max(0, sign(.8 - clamp(0, a, 1)))');
+  const vfwd = sl('fwd', `clamp(0, ${vsw} * ${vcLo} + (1 - ${vsw}) * ${vcHi}, 1)`);
+
+  const lopt = 'var(--gamut--sn0)', sopt = 'var(--gamut--sn1)';
+  const vLnew = sl('ln', `l + max(0, sign(${lopt} - .5)) * (max(0, ${lopt} - 1) - l)`);
+  const vSnew = sl('sn', `(a + max(0, sign(${sopt} - .5)) * (${sopt} - 3 - a)) * max(0, sign(min(${vLnew}, 1 - ${vLnew}) - 1e-4))`);
+  const vPole = sl('pl', 'min(1, 1e6 * l, 1e6 * (1 - l))');
+
+  let expr = 'oklab(from var(--gamut-in, black) l hypot(a, b) 0 / calc(mod(atan2(b, a) / 1turn, 1) * max(0, sign(hypot(a, b) - 1e-4))))';
+  const hop = (ll, aa, bb, al = 'alpha') => { expr = `oklab(from ${expr} ${ll} ${aa} ${bb} / ${al})`; };
+  const edge = () => {
+    hop(`calc((min(l, .999999) + ${vR} + 2 * ${vG}) * .25)`, 'a', vs0);
+    hop('calc(mod(l * 4, 1))', 'a', vS);
+    hop('l', 'a', vT);
+    hop('l', 'a', vKT);
+  };
+  edge();
+  hop('l', vinv1, vslp);
+  hop('l', vinv2, '0');
+  hop(vLnew, vSnew, '0');
+  edge();
+  hop('l', vfwd, '0');
+  hop('l', `calc(${vx} * a * ${vPole})`, `calc(${vy} * a * ${vPole})`, 'none');
+  const finalExpr = `oklab(from color-mix(in oklab, ${expr}, oklab(from var(--gamut-in, black) none none none / calc(.5 + .5 * alpha))) l a b / calc(2 * alpha - 1))`;
+  if (finalExpr.split('var(--gamut-in, black)').length !== 3 || finalExpr.split('color-mix(').length !== 2) {
+    throw new Error('okhsl-from Firefox unary chain must carry --gamut-in only in the unary spine + 1-deep alpha carry');
+  }
+  const off = [
+    ...Array.from({ length: 13 }, (_, i) => `--gamut--sc${i}: initial`),
+    '--gamut--q-src: initial',
+    '--gamut--ok-mid: initial',
+    '--gamut--ok-c: initial',
+  ];
+  return [...off, ...decls, `--gamut-out: ${finalExpr}`];
+}
+
 function buildOkhslFromDag() {
   return {
     dag: buildOkhslFromCore({ forFn: false, forClass: false }),
@@ -3464,12 +3565,14 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
         const fD65Pq = fD65.map((row) => row.map((v) => v / 10000));
         const coneInvD65Pq = coneInvD65.map((row) => row.map((v) => (v * 10000) / 203));
         const n0Str = fZ(n0, 7);
+        const invN0Str = fZ(1 / n0, 7);
         const iw0Str = fZ(iw0, 7);
+        const invIw0Str = fZ(1 / iw0, 7);
         const pqEncBody = `xyz ${['x', 'y', 'z'].map((c) => `pow(2413 / 2392 - 6615 / 38272 / (1 + 299 / 16 * pow(max(0, ${c}), 1305 / 8192)), 42891 / 320)`).join(' ')}`;
         const pqDec1Hop = `xyz ${['x + y', 'x', 'x + z'].map((e) => `pow(max(0, 6615 / 715208 / max(1e-9, 2413 / 2392 - pow(max(0, ${e}), 320 / 42891)) - 16 / 299), 8192 / 1305)`).join(' ')}`;
-        const jFwdInline = `100 * pow(max(0, y - 3.70352e-11) / ${iw0Str}, ${n0Str})`;
+        const jFwdInline = `100 * pow(max(0, y - 3.70352e-11) * ${invIw0Str}, ${n0Str})`;
         const jEditFast = `max(0, (var(--gamut-zcam-j, ${jFwdInline}) + var(--gamut-zcam-dj, 0)) * var(--gamut-zcam-j-scale, 1))`;
-        const izInvFast = `calc(${iw0Str} * pow(${jEditFast} * .01, 1 / ${n0Str}) + 3.70352e-11)`;
+        const izInvFast = `calc(${iw0Str} * pow(${jEditFast} * .01, ${invN0Str}) + 3.70352e-11)`;
         const s2Fast = `color(from var(--gamut--z-qg0) xyz ${fD65Pq.map((r) => `calc(${dotCss(r, 7)})`).join(' ')})`;
         const s3Fast = `color(from ${s2Fast} ${pqEncBody})`;
         const s46Fast = `color(from ${s3Fast} xyz ${izInvFast} calc(x - y) calc(z - y))`;
@@ -3574,6 +3677,18 @@ export function compileSpacesBundle({ pool = new DagFnPool('--gamut--d') } = {})
           .sort((a, b) => (a[0] < b[0] ? -1 : 1))
           .map(([k, v]) => `${k}: ${v}`);
       }
+    }
+
+    if (partName === 'okhsl-from') {
+      lines.push({
+        kind: 'atblock',
+        header: '@supports (-moz-orient: inline)',
+        items: [{
+          kind: 'rule',
+          sel: '.gamut-okhsl-from:where(.gamut-current)',
+          decls: buildFirefoxUnaryOkhslDecls(),
+        }],
+      });
     }
 
     // Keep base `--gamut-out` directly on `.gamut-lut-cine` / `.gamut-lut-kodak` so `native-color.mjs`

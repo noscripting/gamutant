@@ -6,7 +6,7 @@
 // compileGpuLut16Trilinear() (gpu-lut.mjs) keeps each blue slice as a 30 px picture already blended along red and
 // green, and <feDisplacementMap> reads it at the nearest pixel, so a color lands up to half a pixel from where it
 
-// oklab-alpha-transplant.mjs). Here the atlas holds the table's nodes themselves, two pixels a node, and the filter
+// oklab-alpha-transplant.mjs). For floods and fixed images the atlas holds the table's nodes themselves, two pixels a node, and the filter
 // reads the eight corners of the cell and blends them:
 //   - a 256-entry discrete table turns a channel's byte into its node's address (4 n + 1, so that half of it plus
 //     half of the coordinate ramp is a whole byte and the read lands on the line between the node's two pixels,
@@ -75,6 +75,52 @@ const ct = (input, result, r, g, b = '0') => `<feComponentTransfer in="${input}"
 const arith = (a, b, k, result) => `<feComposite in="${a}" in2="${b}" operator="arithmetic" k1="${k[0]}" k2="${k[1]}" k3="${k[2]}" k4="${k[3]}"${result ? ` result="${result}"` : ''}/>`;
 const spread = (input, ch, result) => { const row = [0, 1, 2].map((i) => (i === ch ? 1 : 0)).join(' '); return `<feColorMatrix in="${input}" type="matrix" values="${row} 0 0  ${row} 0 0  ${row} 0 0  0 0 0 0 1" result="${result}"/>`; };
 
+// Each red-green corner fits in a byte. Fetch the 16 blue planes with component
+// tables. Two disjoint sets of masks select the even and odd neighbors. Using
+// only opaque or empty masks keeps intermediate products out of the lookup.
+function planeCorners(nodes, gray) {
+  const p = [], src = 'SourceGraphic';
+  const red = [0, 1].map(k => table(b => n0(b) + k));
+  const green = [0, 1].map(k => table(b => 16 * (n0(b) + k)));
+  const corners = ['00', '10', '01', '11'];
+  const matrix = (input, out, rows) => `<feColorMatrix in="${input}" values="${rows}" result="${out}"/>`;
+  for (const c of corners) {
+    p.push(ct(src, 'i' + c, red[c[0]], green[c[1]]),
+      matrix('i' + c, 'j' + c, '1 1 0 0 0  1 1 0 0 0  1 1 0 0 0  0 0 0 0 1'));
+  }
+  p.push(matrix(src, 'blue', '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0'));
+  for (let b = 0; b < 16; b++) {
+    const mask = Array.from({ length: 256 }, (_, i) => +(b === n0(i) || b === n0(i) + 1)).join(' ');
+    p.push(`<feComponentTransfer in="blue" result="m${b}"><feFuncA type="discrete" tableValues="${mask}"/></feComponentTransfer>`);
+    // A thousandth is .255 byte. Round upward so both truncation and
+    // rounding read the node. Emit each plane once in the generator.
+    const channels = (gray ? [0] : [0, 1, 2]).map(k => Array.from({ length: 256 }, (_, i) => {
+      const byte = Math.round(nodes[(b * 256 + i) * 3 + k]);
+      return String(Math.ceil(byte * 1000 / 255) / 1000).replace(/^0\./, '.');
+    }).join(' '));
+    for (const c of corners) p.push(ct('j' + c, 'v', ...(gray ? [channels[0], '0', '0'] : channels)),
+      `<feComposite in="v" in2="m${b}" operator="in" result="q${c}-${b}"/>`);
+  }
+  for (const k of [0, 1]) {
+    // When the lower plane is odd, swap the two blue weights.
+    const t = table(i => Math.abs(k * 255 - 15 * (i - 17 * n0(i))));
+    const u = table(i => Math.abs((k ^ (n0(i) & 1)) * 255 - 15 * (i - 17 * n0(i))));
+    if (gray) {
+      const wName = 'r' + (1 - k);
+      p.push(ct(src, wName, t, t, u), spread(wName, 1, 'g' + (1 - k)), spread(wName, 2, 'b' + (1 - k)));
+    } else {
+      p.push(ct(src, 'w', t, t, u), ...['r', 'g', 'b'].map((ch, i) => spread('w', i, ch + (1 - k))));
+    }
+  }
+  for (const s of [0, 1]) {
+    for (const c of corners) {
+      const planes = Array.from({ length: 8 }, (_, i) => `<feMergeNode in="q${c}-${2*i+s}"/>`);
+      p.push(`<feMerge result="s${c}${s}">${planes.join('')}</feMerge>`);
+    }
+  }
+  return p;
+}
+
 // icc: the bytes of an ICC profile; the table is the profile's proof of sRGB (direction 'proof': to the device and
 // back) or, for an RGB profile, its device numbers shown in sRGB (direction 'device'), at intent 0, 1 or 2.
 // alarm: { threshold, scale, color: [r, g, b] in bytes } for the soft-proof-alarm preset (1.5, 15, #ff00cc).
@@ -96,36 +142,48 @@ export function compileLiveLut({ cube, lutFn, preset, icc, intent = 1, direction
     nodes = new Float32Array(G ** 3 * 3);
     for (let b = 0; b < G; b++) for (let g = 0; g < G; g++) for (let r = 0; r < G; r++) nodes.set(fn([r / 15, g / 15, b / 15]).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255)), ((b * G + g) * G + r) * 3);
   }
-  const node = (r, g, b) => { const o = ((b * G + g) * G + r) * 3; return [nodes[o], nodes[o + 1], nodes[o + 2]]; };
-  // the atlas: slice b at tile (b & 3, b >> 2), node (r, g) the 2x2 pixels at (2 r, 2 g) of it
-  const lutUri = encodeRgbaPngUri(W, W, (x, y) => [...node((x & 31) >> 1, (y & 31) >> 1, ((y >> 5) << 2) | (x >> 5)).map(Math.round), 255]);
-  const rampUri = makeProceduralRampUri(W, W);
-  const img = (uri, result) => `<feImage href="${uri}" xlink:href="${uri}" x="0" y="0" width="${W}" height="${W}" preserveAspectRatio="none" result="${result}"/>`;
-  const times = (a, b, result) => `<feBlend in="${a}" in2="${b}" mode="multiply" result="${result}"/>`;
-  const flood = (p, result) => `<feFlood style="flood-color:var(${p})" flood-opacity="1" result="${result}"/>`;
-  const live = typeof source === 'string' ? img(source, 'pic') : source ? '' : inputs.length === 1 ? flood(inputs[0], 'live')
-    // two floods blended across the width by two opaque ramps and <feBlend mode="multiply"> (an alpha "in" then "over"
-    // is cut down twice in Firefox 162)
-    : flood(inputs[0], 'fa') + flood(inputs[1], 'fb') + img(encodeRgbaPngUri(W, W, (x) => { const t = Math.round((x / (W - 1)) * 255); return [t, 255 - t, 0, 255]; }), 'ft')
-      + spread('ft', 0, 't1') + spread('ft', 1, 't0') + times('fa', 't0', 'fat') + times('fb', 't1', 'fbt') + arith('fat', 'fbt', [0, 1, 1, 0], 'live');
   const src = typeof source === 'string' ? 'pic' : source ? 'SourceGraphic' : 'live';
-  const prims = [img(rampUri, 'ramp'), img(lutUri, 'lut'), live,
-    // addresses of the four red-green corners, and of the two blue slices
-    ct(src, 'i00', T.lo, T.lo), ct(src, 'i10', T.hi, T.lo), ct(src, 'i01', T.lo, T.hi), ct(src, 'i11', T.hi, T.hi),
-    spread(src, 2, 'bbb'), ct('bbb', 'o0', T.x0, T.y0), ct('bbb', 'o1', T.x1, T.y1),
-    // weights, each on all three channels
-    ct(src, 'w1', T.w1, T.w1, T.w1), ct(src, 'w0', T.w0, T.w0, T.w0),
-    ...[['w1', 'r1', 0], ['w0', 'r0', 0], ['w1', 'g1', 1], ['w0', 'g0', 1], ['w1', 'b1', 2], ['w0', 'b0', 2]].map(([w, name, ch]) => spread(w, ch, name))];
+  const times = (a, b, result) => `<feBlend in="${a}" in2="${b}" mode="multiply" result="${result}"/>`;
+  const atlasCorners = () => {
+    const node = (r, g, b) => { const o = ((b * G + g) * G + r) * 3; return [nodes[o], nodes[o + 1], nodes[o + 2]]; };
+    // the atlas: slice b at tile (b & 3, b >> 2), node (r, g) the 2x2 pixels at (2 r, 2 g) of it
+    const lutUri = encodeRgbaPngUri(W, W, (x, y) => [...node((x & 31) >> 1, (y & 31) >> 1, ((y >> 5) << 2) | (x >> 5)).map(Math.round), 255]);
+    const rampUri = makeProceduralRampUri(W, W);
+    const img = (uri, result) => `<feImage href="${uri}" xlink:href="${uri}" x="0" y="0" width="${W}" height="${W}" preserveAspectRatio="none" result="${result}"/>`;
+    const flood = (p, result) => `<feFlood style="flood-color:var(${p})" flood-opacity="1" result="${result}"/>`;
+    const live = typeof source === 'string' ? img(source, 'pic') : inputs.length === 1 ? flood(inputs[0], 'live')
+      // two floods blended across the width by two opaque ramps and <feBlend mode="multiply"> (an alpha "in" then "over"
+      // is cut down twice in Firefox 162)
+      : flood(inputs[0], 'fa') + flood(inputs[1], 'fb') + img(encodeRgbaPngUri(W, W, (x) => { const t = Math.round((x / (W - 1)) * 255); return [t, 255 - t, 0, 255]; }), 'ft')
+        + spread('ft', 0, 't1') + spread('ft', 1, 't0') + times('fa', 't0', 'fat') + times('fb', 't1', 'fbt') + arith('fat', 'fbt', [0, 1, 1, 0], 'live');
+    const prims = [img(rampUri, 'ramp'), img(lutUri, 'lut'), live,
+      // addresses of the four red-green corners, and of the two blue slices
+      ct(src, 'i00', T.lo, T.lo), ct(src, 'i10', T.hi, T.lo), ct(src, 'i01', T.lo, T.hi), ct(src, 'i11', T.hi, T.hi),
+      spread(src, 2, 'bbb'), ct('bbb', 'o0', T.x0, T.y0), ct('bbb', 'o1', T.x1, T.y1),
+      // weights, each on all three channels
+      ct(src, 'w1', T.w1, T.w1, T.w1), ct(src, 'w0', T.w0, T.w0, T.w0),
+      ...[['w1', 'r1', 0], ['w0', 'r0', 0], ['w1', 'g1', 1], ['w0', 'g0', 1], ['w1', 'b1', 2], ['w0', 'b0', 2]].map(([w, name, ch]) => spread(w, ch, name))];
+    for (const s of [0, 1]) {
+      for (const c of ['00', '10', '01', '11']) prims.push(arith(`i${c}`, `o${s}`, [0, 1, 1, 0], `u${c}${s}`), arith(`u${c}${s}`, 'ramp', [0, 0.5, 0.5, 0], `d${c}${s}`),
+        `<feDisplacementMap in="lut" in2="d${c}${s}" scale="255" xChannelSelector="R" yChannelSelector="G" result="s${c}${s}"/>`);
+    }
+    return prims;
+  };
+  let gray = true;
+  for (let i = 0; i < nodes.length; i += 3) if (nodes[i] !== nodes[i + 1] || nodes[i] !== nodes[i + 2]) { gray = false; break; }
+  const prims = source === true ? planeCorners(nodes, gray) : atlasCorners();
   // a product is <feBlend mode="multiply">, which rounds to the nearest byte in Chrome 159, WebKit 27.2 and Firefox 162;
   // <feComposite operator="arithmetic" k1="1"> cuts it down in WebKit and Firefox, a step a blend and three blends deep
 
   const lerp = (a, b, w, result) => times(a, `${w}0`, `${result || 'z'}a`) + times(b, `${w}1`, `${result || 'z'}b`) + arith(`${result || 'z'}a`, `${result || 'z'}b`, [0, 1, 1, 0], result);
   for (const s of [0, 1]) {
-    for (const c of ['00', '10', '01', '11']) prims.push(arith(`i${c}`, `o${s}`, [0, 1, 1, 0], `u${c}${s}`), arith(`u${c}${s}`, 'ramp', [0, 0.5, 0.5, 0], `d${c}${s}`),
-      `<feDisplacementMap in="lut" in2="d${c}${s}" scale="255" xChannelSelector="R" yChannelSelector="G" result="s${c}${s}"/>`);
     prims.push(lerp(`s00${s}`, `s10${s}`, 'r', `a0${s}`), lerp(`s01${s}`, `s11${s}`, 'r', `a1${s}`), lerp(`a0${s}`, `a1${s}`, 'g', `c${s}`));
   }
-  prims.push(lerp('c0', 'c1', 'b', post ? 'de' : ''));
+  if (source === true && gray) {
+    prims.push(lerp('c0', 'c1', 'b', 'de0'), spread('de0', 0, post ? 'de' : ''));
+  } else {
+    prims.push(lerp('c0', 'c1', 'b', post ? 'de' : ''));
+  }
   // after the lookup: the interpolated de, a byte b for de = 20 b / 255, through 256-entry tables
   const deAt = (b) => (b * DE_MAX) / 255, maskByte = (b) => Math.round(255 * maskOfDe(deAt(b), al));
   if (post === 'heatmap') prims.push(ct('de', '', ...[0, 1, 2].map((c) => table((b) => Math.round(255 * heatOfDe(deAt(b))[c])))));
@@ -145,7 +203,7 @@ export function compileLiveLut({ cube, lutFn, preset, icc, intent = 1, direction
   const evalBytes = (rgb, { raw = false } = {}) => { const n = rgb.map(n0), w = rgb.map((x, i) => 15 * (x - 17 * n[i])), P = (a, k) => Math.round((a * k) / 255), L = (a, b, k) => Math.min(255, P(a, 255 - k) + P(b, k));
     const v = [0, 1, 2].map((c) => { const at = (i, j, k) => nodes[(((n[2] + k) * G + n[1] + j) * G + n[0] + i) * 3 + c];
       return L(L(L(at(0, 0, 0), at(1, 0, 0), w[0]), L(at(0, 1, 0), at(1, 1, 0), w[0]), w[1]), L(L(at(0, 0, 1), at(1, 0, 1), w[0]), L(at(0, 1, 1), at(1, 1, 1), w[0]), w[1]), w[2]); }); return raw ? v : after(v, rgb, true); };
-  return { id, filter, markup, cube: nodes, width: W, height: W, primitives: (body.match(/<fe(?!Func)/g) ?? []).length, bytes: filter().length, eval: (rgbBytes) => after(evalLiveLutJs(rgbBytes, nodes), rgbBytes, false), evalBytes,
+  return { id, filter, markup, cube: nodes, width: W, height: W, primitives: (body.match(/<fe(?!Func|MergeNode)/g) ?? []).length, bytes: filter().length, eval: (rgbBytes) => after(evalLiveLutJs(rgbBytes, nodes), rgbBytes, false), evalBytes,
     // for the two presets drawn after the lookup: what is painted where the lookup gives the byte `de` (de = 20 de / 255)
     post: post ? (de, rgbBytes) => after([de], rgbBytes, true) : null };
 }

@@ -198,6 +198,21 @@ for (const p of names) {
 }
 const mix = cuts[BUNDLES.mix.file];
 const mixBr = brotliCompressSync(mix, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+const baseMix = postcss.parse(mix);
+let livePalette = 0;
+baseMix.walkAtRules('supports', rule => {
+  if (rule.params !== '(-moz-orient:inline)') return;
+  const live = rule.nodes.find(n => n.selector === '.gamut-palette-step:where(.gamut-current)');
+  if (!live) return;
+  livePalette++;
+  const out = live.nodes.find(n => n.prop === '--gamut-out')?.value ?? '';
+  if ((out.match(/color-mix\(/g) ?? []).length !== 1 || !out.includes('color(srgb 1 1 1)'))
+    bad.push('live palette: expected a single mix with white');
+  rule.remove();
+});
+if (livePalette !== 1) bad.push(`expected one Firefox live palette, found ${livePalette}`);
+const baseBr = brotliCompressSync(baseMix.toString(), { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+if (baseBr > SIZE_LIMITS.mixBaseBr11) bad.push(`shared mix: ${baseBr} B br11 exceeds ${SIZE_LIMITS.mixBaseBr11}`);
 if (mixBr > SIZE_LIMITS.mixBr11) bad.push(`mix: ${mixBr} B br11 exceeds ${SIZE_LIMITS.mixBr11}`);
 for (const [name, text, max] of [
   ['mix', mix, SIZE_LIMITS.mixRegisters],

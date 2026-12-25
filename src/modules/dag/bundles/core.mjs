@@ -1126,11 +1126,20 @@ export function buildColorEqualDag() {
   const maxDiff = d.max(d.abs(d.sub(l, 0.5)), d.abs(a), d.abs(b));
   const chL = d.rel(diffLab(oa, ob), 'oklab', [d.mul(4, maxDiff), 0, 0], 1);
   const chA = d.rel(diffLab(pa, pb), 'oklab', [0, d.mul(d.num(0.04, 4), maxDiff), 0], 1);
-  const dAO = diffAl(oa, ob, [0, 0, d.mul(4, d.abs(a))]);
-  const dA = diffAl(eqA, eqB, [0, d.mul(4, d.abs(a)), 0]);
+  const dAO = diffAl(oa, ob, [0, 0, d.mul(8, d.abs(a))]);
+  const dA = diffAl(eqA, eqB, [0, d.mul(8, d.abs(a)), 0]);
+  // Unclamped XYZ difference: WebKit and Firefox pre-clamp HDR L > 1 in color-mix(in oklab),
+  // which otherwise collapses distinct HDR colors (e.g. srgb-linear 1 vs 2 vs 4) to oklab(1 0 0).
+  const diffXyz = d.mix(
+    'xyz-d65',
+    d.rel(eqA, 'xyz-d65', ['x', 'y', 'z'], 1),
+    d.rel(eqB, 'xyz-d65', [d.neg('x'), d.neg('y'), d.neg('z')], 1),
+  );
+  const hdrFlag = d.max(0, d.sign(d.sub(d.max(d.abs('x'), d.abs('y'), d.abs('z')), d.num(0.0001, 5))));
+  const chX = d.rel(diffXyz, 'xyz-d65', [hdrFlag, hdrFlag, hdrFlag], 1);
 
   const eqRaw = d.rel(
-    d.mix('oklab', d.mix('oklab', chL, chA), d.mix('oklab', dAO, dA)),
+    d.mix('oklab', d.mix('oklab', chL, chA), d.mix('oklab', d.mix('oklab', dAO, dA), chX)),
     'oklab',
     [d.clamp(0, d.add(d.sign(d.sub(d.num(0.000005, 6), d.max(l, a, b))), 1), 1), 0, 0],
     1,

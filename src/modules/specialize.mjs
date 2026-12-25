@@ -469,7 +469,7 @@ export function fixedCall(name, got, decls, rules) {
       : value.slice(11, value.lastIndexOf(') ' + t + ' r g b/') + 1);
     const [solution] = operands(innerMix, mix);
     const out = unwrapAlpha(solution, t, 'none');
-    const fill = extra.find(([,v]) => v.startsWith('color-mix(in xyz,') && v.includes('oklab(from var(--gamut-in)'))?.[0];
+    const fill = extra.find(([,v]) => v.startsWith('color-mix(in xyz,') && (v.includes('oklab(from var(--gamut-in)') || v.includes('srgb-linear calc(r + 0)')))?.[0];
     if (!fill) return;
     const raw = 'var(--gamut-in,transparent)';
     const direct = (p, v) => (p === OUT ? out : v).replaceAll('var(' + fill + ',' + raw + ')', 'var(--gamut-in)');
@@ -631,10 +631,14 @@ function bindGradient(sheet, canonical, profile) {
       continue;
     }
     if (isIfSupports) {
-      let hiProp = null, gpProp = null, oaProp = null;
+      let hiProp = null, mxProp = null, gpProp = null, oaProp = null;
+      const mxRepl = hue === 'shorter'
+        ? 'in oklch,var(--gamut-gradient-from,black),var(--gamut-gradient-to,white)'
+        : `in ${arcSpace},oklch(from var(--gamut-gradient-from,black) l c h),oklch(from var(--gamut-gradient-to,white) l c h)`;
       rule.walkDecls(d=>{
         if (d.value.includes('--gamut-gradient-hue')) {
-          if (d.value.includes('not style(--gamut-gradient-hue):oklch')) hiProp = d.prop;
+          if (d.value.includes('var(--gamut-gradient-from')) mxProp = d.prop;
+          else if (d.value.includes('not style(--gamut-gradient-hue):oklch') || d.value.includes('var(--gamut-gradient-hue) hue')) hiProp = d.prop;
           d.remove();
         } else if (d.value.startsWith('color(from color-mix(in srgb,var(--gamut-gradient-from')) {
           gpProp = d.prop;
@@ -652,6 +656,7 @@ function bindGradient(sheet, canonical, profile) {
         }
       }
       rule.walkDecls(d=>{
+        if (mxProp) d.value = d.value.replaceAll(`var(${mxProp})`, mxRepl);
         if (hiProp) d.value = d.value.replaceAll(`var(${hiProp})`, arcSpace);
         d.value = d.value.replace(/var\((--gamut--\w+)\)/g,(ref,p)=>weights.get(p) ?? ref)
           .replaceAll('var(--gamut--fg-tgt)',target);
@@ -698,32 +703,63 @@ function fastInside(sheet, part, canonical, postcss, bound) {
     k0Prop = resolveBase(k1Prop).match(/color-mix\(in srgb-linear,var\((--gamut--v\d+)\),/)?.[1] ?? k0Prop;
     const cmy0Prop = resolveBase(cmy1Prop).match(/(?:color\(from|alpha\(from) var\((--gamut--v\d+)\)/)?.[1];
     if (cmy0Prop) first = `var(${cmy0Prop})`;
-    for (const [p, v] of byProp) {
-      if (p.startsWith('--gamut--v') && v.includes('--gamut-bpc')) lTProp = p;
-      if (p.startsWith('--gamut--v') && v.startsWith('lab(from color(from var(') && v.includes('calc(55 - .1*l)')) nL0Prop = p;
+    for (const [p] of byProp) {
+      if (!/^--gamut--v\d+$/.test(p)) continue;
+      const rv = resolveBase(p);
+      if (rv.includes('--gamut-bpc')) lTProp = p;
+      if ((rv.startsWith('lab(from color(from var(') || rv.startsWith('color-mix(in lab,lab(from color(from var(')) && rv.includes('calc(55 - .1*l)')) nL0Prop = p;
     }
     yn0Prop = resolveBase(nL0Prop).match(/color\(from var\((--gamut--v\d+)\)/)?.[1] ?? null;
     const ltIdx = Number(lTProp.slice('--gamut--v'.length));
     if (Number.isFinite(ltIdx)) pressStage2Max = ltIdx - 1;
   }
   const yn0InStage2 = press && yn0Prop && /^--gamut--v(\d+)$/.test(yn0Prop) && Number(yn0Prop.slice('--gamut--v'.length)) <= pressStage2Max;
+  const nL0Raw = press ? resolveBase(nL0Prop) : '';
+  const nL0Prefix = 'color-mix(in lab,', nL0Suffix = '/none),var(--gamut--es-wl))';
+  const nL0Flag = (nL0Raw.startsWith(nL0Prefix) && nL0Raw.endsWith(nL0Suffix))
+    ? `${nL0Raw.slice(nL0Prefix.length, -nL0Suffix.length)})`
+    : `var(${nL0Prop})`;
+  if (press && nL0Raw.includes('--gamut--es-wl') && nL0Flag === `var(${nL0Prop})`) throw Error('Missing pure nL0: ' + nL0Raw);
   const flag=press
-    ? 'lab(from color-mix(in lab,var('+nL0Prop+'),lab(from var('+lTProp+') calc(45 + .1*l) a b)) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,.1*a,.1*b) - .0025))))'
+    ? 'lab(from color-mix(in lab,'+nL0Flag+',lab(from var('+lTProp+') calc(45 + .1*l) a b)) 0 0 0/calc(1 - max(0,sign(hypot(l - 50,.1*a,.1*b) - .0025))))'
     : 'color(from var(--gamut--v1) srgb 0 0 0)';
+  let pressIfMap = null, pressZkProp = null, pressG0Val = null;
+  if (press) {
+    sheet.walkRules(r => {
+      if (pressIfMap) return;
+      if (r.parent?.type === 'atrule' && r.parent.name === 'supports' && /^\(color:\s*if\(style\(--a:\s*b\):\s*red\)\)$/.test(r.parent.params.trim()) && r.selectors.includes(selector)) {
+        pressIfMap = new Map(r.nodes.filter(d => d.type === 'decl').map(d => [d.prop, d.value]));
+        pressZkProp = [...pressIfMap].find(([, v]) => v.includes('sign(min(r,g,b))'))?.[0] ?? null;
+        const rawG0 = pressZkProp ? byProp.get(pressZkProp) : null;
+        if (rawG0 && /^lab\(from var\(--gamut--v\d+\) calc\(100 - l\) calc\(a\*-1\) calc\(b\*-1\)\)$/.test(rawG0)) pressG0Val = rawG0;
+      }
+    });
+  }
+  const inlineG0 = (v) => (pressZkProp && pressG0Val && v.includes(`var(${pressZkProp})`) ? v.replaceAll(`var(${pressZkProp})`, pressG0Val) : v);
   const guard=(yes,no)=>'if('+test+':'+yes+';else:'+no+')';
   const guardDecls = (rule) => {
     const out = [];
+    const usePressIf = press && rule === base && pressIfMap;
     rule.walkDecls(({prop,value})=>{
       if (press && prop==='--gamut-cmyk-cmy') {
-        const src = value === 'var(--gamut-cmyk-cmyb)' ? (byProp.get('--gamut-cmyk-cmyb') ?? value) : value;
-        const a=src.indexOf('color(from color-mix(in srgb-linear,var('+cmy1Prop+'),');
-        const bm=a>=0 ? src.slice(a).match(/ var\(--gamut--e\w+\)\/none\)/) : null;
-        const b=bm ? a+bm.index : -1;
-        if(a<0 || b<=a) throw Error('Missing press update');
+        let src = (usePressIf && pressIfMap.has(prop)) ? pressIfMap.get(prop)
+          : (value === 'var(--gamut-cmyk-cmyb)' ? (byProp.get('--gamut-cmyk-cmyb') ?? value) : value);
+        if (src.includes('var(--gamut-cmyk-cmyb)') && byProp.has('--gamut-cmyk-cmyb')) src = src.replaceAll('var(--gamut-cmyk-cmyb)', byProp.get('--gamut-cmyk-cmyb'));
+        if (src.includes('var(--gamut--c2b)') && byProp.has('--gamut--c2b')) src = src.replaceAll('var(--gamut--c2b)', byProp.get('--gamut--c2b'));
+        const needle = 'color(from color-mix(in srgb-linear,var(' + cmy1Prop + '),';
+        const a = src.indexOf(needle);
+        if (a < 0) throw Error('Missing press update');
+        let depth = 0, b = -1;
+        for (let i = a + 'color('.length - 1; i < src.length; i++) {
+          if (src[i] === '(') depth++;
+          else if (src[i] === ')' && --depth === 0) { b = i + 1; break; }
+        }
+        if (b <= a) throw Error('Missing press update');
         out.push(prop+':'+src.slice(0,a)+guard(first,src.slice(a,b))+src.slice(b));
       } else if (press ? (prop !== yn0Prop && /^--gamut--v(\d+)$/.test(prop) && Number(prop.slice('--gamut--v'.length)) <= pressStage2Max) : /^--gamut--v[23467]$/.test(prop)) {
         const fallback=press && prop===k1Prop?'var('+k0Prop+')':press && prop===cmy1Prop?first:'transparent';
-        out.push(prop+':'+guard(fallback,value));
+        const expr = (usePressIf && pressIfMap.has(prop)) ? pressIfMap.get(prop) : inlineG0(value);
+        out.push(prop+':'+guard(fallback,expr));
       }
     });
     return out;
